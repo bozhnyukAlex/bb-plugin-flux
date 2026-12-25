@@ -1,0 +1,222 @@
+.flux-root {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  width: 100%;
+  min-height: 0;
+  isolation: isolate;
+  color: #e3ebf2;
+  background: #090c13;
+  font:
+    13px system-ui,
+    sans-serif;
+  --foreground: #e3ebf2;
+  --input: #324754;
+  --state-hover: #243341;
+  --state-active: #203846;
+}
+.flux-root button {
+  color: inherit;
+  cursor: pointer;
+}
+.flux-root button:hover {
+  background: #213343;
+}
+.flux-root button[aria-pressed="true"] {
+  color: #65f4d0;
+}
+.flux-root button:focus-visible,
+.flux-map [data-node]:focus-visible {
+  outline: 2px solid #65f4d0;
+  outline-offset: 1px;
+}
+.flux-bar,
+.flux-bottom,
+.flux-zoom,
+.flux-error {
+  display: flex;
+  align-items: center;
+}
+.flux-bar,
+.flux-bottom {
+  background: #0d121b;
+  padding: 12px 14px;
+  gap: 4px;
+}
+.flux-heading,
+.flux-info {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+}
+.flux-heading strong {
+  font-size: 15px;
+  letter-spacing: -0.25px;
+}
+.flux-heading small,
+.flux-info small {
+  color: #90aabc;
+  font-size: 12px;
+}
+.flux-bar {
+  border-bottom: 1px solid #23303e;
+}
+.flux-heading strong,
+.flux-heading small,
+.flux-info strong,
+.flux-info small {
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.flux-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.flux-map {
+  display: block;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  overscroll-behavior: contain;
+}
+.flux-map:active {
+  cursor: grabbing;
+}
+.flux-map [data-node]:hover {
+  filter: brightness(1.22);
+}
+.flux-map [data-node] {
+  transition: filter 0.15s;
+}
+.flux-zoom {
+  position: absolute;
+  bottom: 12px;
+  left: 12px;
+  border: 1px solid #30404e;
+  border-radius: 12px;
+  background: #0d1521e8;
+  color: #acc4d7;
+  font:
+    11px ui-monospace,
+    Menlo,
+    monospace;
+}
+.flux-zoom > span {
+  display: flex;
+  min-width: 32px;
+  justify-content: center;
+}
+.flux-error {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  right: 10px;
+  justify-content: space-between;
+  background: #391d28;
+  padding: 4px 10px;
+  color: #ffbacd;
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.flux-bottom {
+  border-top: 1px solid #223041;
+  gap: 14px;
+  min-height: 65px;
+}
+.flux-info {
+  font-size: 13px;
+  line-height: 1.45;
+  color: #b1c6d6;
+  overflow-wrap: anywhere;
+  max-height: 88px;
+  overflow: auto;
+}
+.flux-info strong {
+  color: #76efce;
+}
+.flux-bottom button,
+.flux-start button {
+  color: #85f3d9;
+  border: 1px solid #285a54;
+  background: #0f2828;
+}
+.flux-start {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 14px;
+  color: #a6bacf;
+  background: radial-gradient(ellipse at center, #162e3e, #090c13 72%);
+  text-align: center;
+  padding: 16px;
+}
+.flux-start > svg {
+  width: 42px;
+  height: 42px;
+  color: #60ebcd;
+}
+.flux-start strong {
+  font-size: 18px;
+  color: #e3ebf2;
+}
+@starting-style {
+  .flux-map[data-animate="true"] [data-node],
+  .flux-map[data-animate="true"] [data-link] {
+    opacity: 0;
+  }
+}
+.flux-map[data-animate="true"] [data-node],
+.flux-map[data-animate="true"] [data-link] {
+  transition:
+    transform 0.32s ease,
+    filter 0.15s,
+    opacity 0.18s;
+}
+.flux-map[data-animate="true"] [data-link] path {
+  transition: d 0.32s ease;
+}
+.flux-map[data-animate="true"] [data-link] g {
+  transition: transform 0.32s ease;
+}
+.flux-map [data-node]:active {
+  filter: brightness(1.25);
+}
+.flux-map [data-column]:hover rect {
+  opacity: 0.2;
+}
+.flux-map [data-node]:has([data-column]):hover {
+  filter: none;
+}
+.flux-map[data-direction="in"] .flux-world {
+  animation: flux-enter 0.36s cubic-bezier(0.15, 0.82, 0.22, 1);
+}
+.flux-map[data-direction="out"] .flux-world {
+  animation: flux-leave 0.3s ease-out;
+}
+@keyframes flux-enter {
+  from {
+    opacity: 0;
+    transform: scale(0.24);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+@keyframes flux-leave {
+  from {
+    opacity: 0;
+    transform: scale(1.38);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}

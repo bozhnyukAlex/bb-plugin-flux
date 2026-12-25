@@ -1,0 +1,205 @@
+import { z } from "zod";
+
+const id = z.string().regex(/^[a-zA-Z0-9_-]{1,48}$/);
+const title = z.string().trim().min(1).max(64);
+const coord = z.number().min(-50000).max(50000);
+const color = z.enum(["ice", "mint", "gold", "violet", "rose"]);
+const base = z.strictObject({
+  id,
+  parent: id.optional(),
+  inside: z.string().trim().min(1).max(120).optional(),
+  x: coord,
+  y: coord,
+  title,
+  color,
+  detail: z.string().max(80).optional(),
+});
+const node = z.discriminatedUnion("kind", [
+  base.extend({
+    kind: z.literal("table"),
+    columns: z
+      .array(
+        z.strictObject({
+          name: z.string().trim().min(1).max(64),
+          type: z.string().trim().min(1).max(40),
+          key: z.enum(["PK", "UQ", "FK"]).optional(),
+          nullable: z.boolean().optional(),
+        }),
+      )
+      .min(1)
+      .max(100),
+  }),
+  base.extend({
+    kind: z.enum([
+      "client",
+      "service",
+      "database",
+      "compute",
+      "function",
+      "class",
+    ]),
+  }),
+  base.extend({
+    kind: z.literal("chart"),
+    unit: z.string().max(12),
+    values: z.array(z.number().min(-1e15).max(1e15)).min(2).max(480),
+    start: z.string().max(20),
+    end: z.string().max(20),
+  }),
+]);
+const link = z.strictObject({
+  id,
+  from: id,
+  to: id,
+  fromColumn: z.string().min(1).max(64).optional(),
+  toColumn: z.string().min(1).max(64).optional(),
+  label: z.string().max(24).optional(),
+  motion: z.enum(["flow", "fast", "still"]).optional(),
+});
+const revision = z.number().int().nonnegative();
+export const scene = z
+  .strictObject({
+    rev: revision,
+    title,
+    source: z.string().trim().min(1).max(96),
+    nodes: z.array(node).max(120),
+    links: z.array(link).max(250),
+    say: z.string().max(240),
+  })
+  .superRefine(({ nodes, links }, ctx) => {
+    const index = new Map(nodes.map((n) => [n.id, n]));
+    if (
+      new Set([...index.keys(), ...links.map((l) => l.id)]).size !==
+      nodes.length + links.length
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        message: "Nodes and links must have unique IDs",
+      });
+    }
+    for (const n of nodes) {
+      if (
+        n.kind === "table" &&
+        new Set(n.columns.map((c) => c.name)).size !== n.columns.length
+      )
+        ctx.addIssue({
+          code: "custom",
+          message: "Duplicate column name in " + n.id,
+        });
+      const visited = new Set([n.id]);
+      let p = n.parent;
+      while (p) {
+        if (visited.has(p) || !index.has(p)) {
+          ctx.addIssue({
+            code: "custom",
+            message: "Cycle or missing parent for " + n.id,
+          });
+          break;
+        }
+        visited.add(p);
+        p = index.get(p)?.parent;
+      }
+    }
+    for (const l of links) {
+      const a = index.get(l.from),
+        b = index.get(l.to);
+      if (
+        l.from === l.to ||
+        !a ||
+        !b ||
+        a.parent !== b.parent ||
+        (l.fromColumn &&
+          (a.kind !== "table" ||
+            !a.columns.some((c) => c.name === l.fromColumn))) ||
+        (l.toColumn &&
+          (b.kind !== "table" || !b.columns.some((c) => c.name === l.toColumn)))
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          message: "Check the endpoints of link " + l.id,
+        });
+      }
+    }
+  });
+
+export const patch = z
+  .strictObject({
+    rev: revision,
+    title: title.optional(),
+    source: scene.shape.source.optional(),
+    nodes: z.array(node).max(120).optional(),
+    links: z.array(link).max(250).optional(),
+    move: z
+      .array(base.pick({ id: true, x: true, y: true }))
+      .max(120)
+      .optional(),
+    drop: z.array(id).max(370).optional(),
+    say: scene.shape.say.optional(),
+  })
+  .refine(
+    (p) =>
+      p.title ||
+      p.source ||
+      p.nodes?.length ||
+      p.links?.length ||
+      p.move?.length ||
+      p.drop?.length ||
+      p.say !== undefined,
+    "Empty patch",
+  );
+
+export type Scene = z.infer<typeof scene>;
+export type Item = Scene["nodes"][number];
+export type Table = Extract<Item, { kind: "table" }>;
+export type Link = Scene["links"][number];
+export type Patch = z.infer<typeof patch>;
+export const empty: Scene = {
+  rev: 0,
+  title: "Flux",
+  source: "This thread",
+  say: "",
+  nodes: [],
+  links: [],
+};
+
+function upsert<T extends { id: string }>(items: T[], put: T[] = []) {
+  const byId = new Map(items.map((item) => [item.id, item]));
+  if (new Set(put.map((n) => n.id)).size !== put.length)
+    throw Error("Duplicate ID in patch");
+  for (const item of put) byId.set(item.id, item);
+  return [...byId.values()];
+}
+
+export function apply(s: Scene, p: Patch): Scene {
+  if (s.rev !== p.rev)
+    throw Error(
+      "The map has changed. Run bb flux read, review the changes, and retry the patch.",
+    );
+  const drops = new Set(p.drop);
+  for (const key of drops) {
+    if (![...s.nodes, ...s.links].some((n) => n.id === key))
+      throw Error("Object not found · " + key);
+    for (const child of s.nodes) if (child.parent === key) drops.add(child.id);
+  }
+  const nodes = upsert(
+    s.nodes.filter((n) => !drops.has(n.id)),
+    p.nodes,
+  );
+  for (const pos of p.move ?? []) {
+    const index = nodes.findIndex((n) => n.id === pos.id);
+    if (index < 0) throw Error("Node not found · " + pos.id);
+    nodes[index] = { ...nodes[index], ...pos };
+  }
+  const links = upsert(
+    s.links.filter((l) => ![l.id, l.from, l.to].some((key) => drops.has(key))),
+    p.links,
+  );
+  return scene.parse({
+    rev: s.rev + 1,
+    title: p.title ?? s.title,
+    source: p.source ?? s.source,
+    say: p.say ?? s.say,
+    nodes,
+    links,
+  });
+}

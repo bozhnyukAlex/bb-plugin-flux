@@ -1,0 +1,33 @@
+const paths = {
+  Back: "M20 12H4M11 5l-7 7 7 7",
+  MessageCircle:
+    "M20 15a4 4 0 0 1-4 4H9l-6 3V7a4 4 0 0 1 4-4h9a4 4 0 0 1 4 4ZM8 9h7M8 13h4",
+  VolumeX: "M3 9h4l5-5v16l-5-5H3ZM16 9l6 6M16 15l6-6",
+  Volume2: "M3 9h4l5-5v16l-5-5H3ZM16 8q4 4 0 8M19 5q6 7 0 14",
+  Scan: "M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6M8 8h8v8H8Z",
+  Maximize: "M3 10V3h7m4 0h7v7m0 4v7h-7m-4 0H3v-7",
+  Plus: "M5 12h14M12 5v14",
+  Minus: "M5 12h14",
+  Play: "M6 3l14 9-14 9Z",
+  Pause: "M8 4v16M16 4v16",
+  X: "M5 5l14 14m0-14L5 19",
+  Layers: "M12 2 22 7 12 12 2 7ZM2 12l10 5 10-5M2 17l10 5 10-5",
+};
+export type IconName = keyof typeof paths;
+export function Icon({ name }: { name: IconName }) {
+  return (
+    <svg
+      width="17"
+      height="17"
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d={paths[name]} />
+    </svg>
+  );
+}

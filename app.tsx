@@ -1,0 +1,32 @@
+import { definePluginApp, experimental_lazy } from "@get-bb/plugin-sdk/app";
+import "./app.css";
+
+const tab = {
+  id: "flux",
+  context: { kind: "thread" },
+  availability: "action",
+} as const;
+export default definePluginApp((app) => {
+  app.slots.experimental_tab({
+    ...tab,
+    title: "Flux",
+    icon: "flux/layers",
+    layout: "flush",
+    component: experimental_lazy(() => import("./panel")),
+  });
+  app.slots.experimental_threadAction({
+    id: "open-flux",
+    title: "Flux",
+    group: "flux",
+    placement: "header",
+    icon: "flux/layers",
+    item: ({ panel }) => ({
+      label: "Flux",
+      detail: "Open the thread map",
+      icon: "flux/layers",
+      run: () => {
+        panel.toggleTab({ tab });
+      },
+    }),
+  });
+});

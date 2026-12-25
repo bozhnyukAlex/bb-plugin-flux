@@ -1,0 +1,68 @@
+import type { Patch } from "./scene";
+
+export const demo: Omit<Patch, "rev"> = {
+  title: "Request path",
+  source: "Demo · sample data",
+  say: "The gateway checks the cache and sends the request to the model. The chart at the bottom left shows gateway latency.",
+  nodes: [
+    {
+      id: "client",
+      kind: "client",
+      title: "Client",
+      detail: "web",
+      x: 112,
+      y: 103,
+      color: "ice",
+    },
+    {
+      id: "gateway",
+      kind: "service",
+      title: "AI Gateway",
+      detail: "POST /chat",
+      x: 370,
+      y: 294,
+      color: "mint",
+    },
+    {
+      id: "cache",
+      kind: "database",
+      title: "Redis",
+      detail: "Response cache",
+      x: 626,
+      y: 103,
+      color: "gold",
+    },
+    {
+      id: "model",
+      kind: "compute",
+      title: "Inference",
+      detail: "GPU · 4 replicas",
+      x: 617,
+      y: 531,
+      color: "violet",
+    },
+    {
+      id: "p95",
+      kind: "chart",
+      x: 182,
+      y: 551,
+      title: "Gateway · p95",
+      detail: "Last 30 minutes",
+      unit: "ms",
+      color: "mint",
+      start: "14:00",
+      end: "14:30",
+      values: [
+        144, 140, 146, 153, 148, 142, 161, 168, 156, 158, 165, 161, 172, 226,
+        279, 262, 289, 199, 176, 168, 164, 162, 165, 156, 148, 167, 163, 182,
+        168, 170, 184,
+      ],
+    },
+  ],
+  links: [
+    { id: "api", from: "client", to: "gateway", label: "HTTPS" },
+    { id: "hit", from: "gateway", to: "cache", label: "GET" },
+    { id: "miss", from: "gateway", to: "model", label: "gRPC", motion: "fast" },
+    { id: "metric", from: "gateway", to: "p95", motion: "still" },
+  ],
+};
