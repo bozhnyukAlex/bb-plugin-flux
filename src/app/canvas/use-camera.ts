@@ -1,0 +1,126 @@
+import { type RefObject, useEffect, useRef, useState } from "react";
+
+import type { Item } from "../../shared/scene";
+import { type Camera, fit, type Point, zoom } from "./geometry";
+
+export type Level = {
+  id?: string;
+  back?: Level;
+  view?: Camera | null;
+  origin?: Point;
+  direction?: "in" | "out";
+  changedAt?: number;
+};
+
+type CameraOptions = {
+  svg: RefObject<SVGSVGElement | null>;
+  level: Level;
+  navigate: (to: Level) => void;
+  fitRequest: number;
+  visible: Item[];
+  counts: ReadonlyMap<string, number>;
+};
+
+export function useCamera({
+  svg,
+  level,
+  navigate,
+  fitRequest,
+  visible,
+  counts,
+}: CameraOptions) {
+  const [size, resize] = useState({ width: 1, height: 1 });
+  const [view, setView] = useState<Camera | null>(level.view ?? null);
+  const [lastFit, setLastFit] = useState(fitRequest);
+  if (fitRequest !== lastFit) {
+    setLastFit(fitRequest);
+    setView(null);
+  }
+  const gesture = useRef<{ at: number; view: Camera | null } | null>(null);
+  const settling = useRef(level.changedAt);
+
+  const usable = {
+    width: size.width,
+    height: Math.max(1, size.height - 46),
+  };
+  const fitted = fit(visible, usable);
+  const cam = view ?? fitted;
+
+  useEffect(() => {
+    const el = svg.current;
+    if (!el) return;
+    const observer = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect;
+      if (width > 0 && height > 0) resize({ width, height });
+    });
+    observer.observe(el);
+    const fullscreen = () => setView(null);
+    document.addEventListener("fullscreenchange", fullscreen);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener("fullscreenchange", fullscreen);
+    };
+  }, [svg]);
+
+  function enter(n: Item, previous: Camera | null = view) {
+    if (!counts.has(n.id)) return;
+    const origin = { x: cam.x + n.x * cam.k, y: cam.y + n.y * cam.k };
+    navigate({
+      id: n.id,
+      back: { id: level.id, back: level.back, view: previous },
+      origin,
+    });
+  }
+  function magnify(factor: number, p: Point, target?: Item) {
+    const now = performance.now();
+    const next = zoom(cam, p, factor, fitted.k);
+    if (!gesture.current || now - gesture.current.at > 320)
+      gesture.current = { at: now, view };
+    gesture.current.at = now;
+    if (factor < 1 && level.back && next.k <= fitted.k * 0.8) {
+      navigate(level.back);
+      return;
+    }
+    const threshold = Math.min(
+      3,
+      Math.max(fitted.k * 1.85, Math.min(size.width, size.height) / 480),
+    );
+    if (factor > 1 && target && counts.has(target.id) && next.k >= threshold) {
+      enter(target, gesture.current.view);
+      return;
+    }
+    setView(next);
+  }
+
+  function wheelZoom(factor: number, p: Point, target?: Item) {
+    // Stay at the overview until this wheel burst ends or changes direction.
+    const now = performance.now();
+    if (
+      settling.current !== undefined &&
+      now - settling.current < 280 &&
+      (level.direction === "in" ? factor > 1 : factor < 1)
+    ) {
+      settling.current = now;
+      return;
+    }
+    settling.current = undefined;
+    magnify(factor, p, target);
+  }
+
+  function step(k: number, focus?: Item) {
+    const at = focus
+      ? { x: cam.x + focus.x * cam.k, y: cam.y + focus.y * cam.k }
+      : { x: size.width / 2, y: size.height / 2 };
+    magnify(k, at, focus);
+  }
+
+  return {
+    cam,
+    setView,
+    enter,
+    wheelZoom,
+    step,
+    focus: (node: Item) => setView(fit([node], usable)),
+    fitAll: () => setView(null),
+  };
+}

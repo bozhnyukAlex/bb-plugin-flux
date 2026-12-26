@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { expect, test as baseTest } from "@playwright/test";
 
-import { renderFrame } from "../../src/app/canvas/map";
+import { renderFrame } from "../../src/app/canvas/snapshot";
 import plugin from "../../src/server";
 import { browserWindows } from "../../src/server/browser";
 import { board } from "../../src/server/history";
