@@ -8,8 +8,8 @@ const paths = {
   Globe:
     "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M2 12h20M12 2c-5 5-5 15 0 20 5-5 5-15 0-20Z",
   Back: "M20 12H4M11 5l-7 7 7 7",
-  MessageCircle:
-    "M20 15a4 4 0 0 1-4 4H9l-6 3V7a4 4 0 0 1 4-4h9a4 4 0 0 1 4 4ZM8 9h7M8 13h4",
+  Mic: "M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0ZM5 11a7 7 0 0 0 14 0M12 18v4M9 22h6",
+  ArrowUp: "M12 20V4m-7 7 7-7 7 7",
   VolumeX: "M3 9h4l5-5v16l-5-5H3ZM16 9l6 6M16 15l6-6",
   Volume2: "M3 9h4l5-5v16l-5-5H3ZM16 8q4 4 0 8M19 5q6 7 0 14",
   Scan: "M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6M8 8h8v8H8Z",

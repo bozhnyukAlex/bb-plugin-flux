@@ -1,5 +1,4 @@
 import {
-  experimental_useTabVisible,
   useRealtime,
   useRealtimeConnectionState,
   useRpc,
@@ -19,14 +18,20 @@ import { renderFrame } from "./canvas/snapshot";
 
 type SceneOptions = {
   threadId: string;
+  visible: boolean;
   svg: RefObject<SVGSVGElement | null>;
   onSay?: (text: string) => void;
   report: (error: unknown) => void;
 };
 
-export function useScene({ threadId, svg, onSay, report }: SceneOptions) {
+export function useScene({
+  threadId,
+  visible,
+  svg,
+  onSay,
+  report,
+}: SceneOptions) {
   const rpc = useRpc<typeof rpcContract>();
-  const visible = experimental_useTabVisible();
   const connection = useRealtimeConnectionState();
   const [scene, setScene] = useState<BoardState>();
   const pending = useRef<Promise<BoardState | undefined> | null>(null);
@@ -102,5 +107,5 @@ export function useScene({ threadId, svg, onSay, report }: SceneOptions) {
     return request;
   }
 
-  return { scene, send, visible, connected: connection === "connected" };
+  return { scene, send, connected: connection === "connected" };
 }

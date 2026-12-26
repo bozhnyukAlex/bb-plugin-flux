@@ -1,0 +1,125 @@
+.flux-voice {
+  --voice-accent: #63f5d0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex: none;
+  gap: 10px;
+  min-width: max-content;
+}
+.flux-voice[data-recording="true"] {
+  width: min(68%, 450px);
+  min-width: 0;
+}
+.flux-voice time {
+  color: var(--voice-accent);
+  font:
+    12px ui-monospace,
+    Menlo,
+    monospace;
+}
+.flux-voice canvas {
+  flex: 1;
+  width: 0;
+  min-width: 0;
+  height: 40px;
+  color: var(--voice-accent);
+  mask-image: linear-gradient(90deg, transparent, black 16%);
+}
+.flux-bottom .flux-voice button {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 33px;
+  height: 33px;
+  border-radius: 50%;
+  border: none;
+  background: #192934;
+  color: #b9cddd;
+  transition:
+    background 0.16s,
+    transform 0.15s,
+    box-shadow 0.3s;
+}
+.flux-bottom .flux-voice button:hover {
+  background: #263e4d;
+}
+.flux-bottom .flux-voice .flux-mic {
+  width: 42px;
+  height: 42px;
+  background: var(--voice-accent);
+  color: #08231e;
+  box-shadow:
+    0 0 0 5px #63f5d010,
+    0 1px 18px #42fbc221;
+}
+.flux-mic svg {
+  width: 21px;
+  height: 21px;
+}
+.flux-bottom .flux-voice .flux-mic:hover {
+  background: #9affe7;
+  box-shadow:
+    0 0 0 6px #63f5d017,
+    0 0 30px #43ffcc35;
+}
+.flux-bottom .flux-voice .flux-mic[aria-disabled="true"] {
+  background: transparent;
+  color: var(--voice-accent);
+  box-shadow: none;
+  cursor: progress;
+}
+.flux-voice-wait,
+.flux-voice-wait::before,
+.flux-voice-wait::after {
+  width: 4px;
+  height: 13px;
+  border-radius: 8px;
+  background: currentColor;
+}
+.flux-voice-wait {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.flux-voice-wait::before,
+.flux-voice-wait::after {
+  content: "";
+  flex: none;
+  margin: 0 6px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .flux-voice button:active {
+    transform: scale(0.94);
+  }
+  .flux-voice[data-recording="true"] canvas {
+    animation: flux-record 0.28s ease-out;
+  }
+  .flux-voice-wait::before,
+  .flux-voice-wait::after {
+    animation: flux-wait 0.5s infinite alternate;
+  }
+  .flux-voice-wait::after {
+    animation-delay: -0.5s;
+  }
+}
+@keyframes flux-record {
+  from {
+    opacity: 0;
+    clip-path: inset(0 0 0 100%);
+  }
+  to {
+    opacity: 1;
+    clip-path: inset(0);
+  }
+}
+@keyframes flux-wait {
+  from {
+    transform: scaleY(0.26);
+    opacity: 0.5;
+  }
+  to {
+    transform: scaleY(1.45);
+  }
+}

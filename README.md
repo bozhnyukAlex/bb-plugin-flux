@@ -16,7 +16,7 @@ bb plugin install https://github.com/bozhnyukAlex/bb-plugin-flux.git
 
 1. Open **Flux** from the thread header or the **+** menu in the side panel.
 2. On an empty canvas, click **Show request path**. Drag Redis to a new position and watch its connections follow.
-3. Select **AI Gateway** and click **Ask**. Flux includes the node’s ID in your BB draft. Type or dictate a request and send it.
+3. Select **AI Gateway** and click the microphone at the bottom of the map. Speak your request, then click the arrow to send or **×** to discard it.
 
 > Move the chart to the right of Redis. Speed up the flow to Inference.
 
@@ -28,7 +28,7 @@ bb plugin install https://github.com/bozhnyukAlex/bb-plugin-flux.git
 - **Interactive widgets.** Ask the agent to combine inputs, buttons, sliders, menus, toggles, and calculated values. A widget can change how nearby nodes and links look. Drag its title bar to move it. Use ↻ to reset it.
 - **Browser windows.** Open, move, and resize interactive pages such as GitLab or Grafana alongside your diagram.
 - **Shared history.** Undo or redo each edit by you or the agent. Use ⌘Z and ⇧⌘Z on macOS, or Ctrl+Z and Ctrl+Shift+Z on Windows and Linux. Zooming and panning leave history untouched.
-- **Voice.** Use BB’s microphone to dictate requests. The speaker button reads short agent updates aloud using a local English voice.
+- **Voice.** Flux records from the default microphone and uses BB’s configured voice service to transcribe your request when you click send. The transcript goes to the current thread with the target you selected when recording began. If the agent is busy, BB queues the message. Your chat draft and fullscreen view stay in place. The speaker button reads short agent updates aloud using a local English voice.
 
 Widget layouts and starting values belong to the shared map. Your input stays in the panel until you reset the widget, change its controls or starting values, remove it, or reopen the panel. Typing and clicking leave map history untouched. In a text field, ⌘Z or Ctrl+Z edits the text.
 

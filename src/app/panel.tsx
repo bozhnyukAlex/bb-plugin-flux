@@ -1,4 +1,4 @@
-import { useComposer } from "@get-bb/plugin-sdk/app";
+import { experimental_useTabVisible } from "@get-bb/plugin-sdk/app";
 import { useCallback, useRef, useState } from "react";
 
 import type { HistoryStep } from "../server/history";
@@ -13,11 +13,12 @@ import { Icon } from "./components/ui/icon";
 import { NodeGallery, placeSample } from "./gallery";
 import { useScene } from "./use-scene";
 import { useSpeech } from "./use-speech";
+import { useVoice, VoiceControls } from "./voice/voice";
 import { useWidgets } from "./widgets/use-widgets";
 
 function Board({ threadId }: { threadId: string }) {
   const isMac = navigator.platform.startsWith("Mac");
-  const composer = useComposer();
+  const visible = experimental_useTabVisible();
   const [error, setError] = useState("");
   const [selected, select] = useState<string>();
   const [level, setLevel] = useState<Level>({});
@@ -33,10 +34,15 @@ function Board({ threadId }: { threadId: string }) {
     [],
   );
   const speech = useSpeech(report);
-  const { scene, visible, connected, send } = useScene({
+  const voice = useVoice(threadId, visible, report);
+  const { scene, connected, send } = useScene({
     threadId,
+    visible,
     svg,
-    onSay: speech.announce,
+    onSay(text) {
+      voice.notify({ title: "Agent", detail: text });
+      if (!voice.listening) speech.announce?.(text);
+    },
     report,
   });
   const widgets = useWidgets(scene?.nodes ?? []);
@@ -77,20 +83,21 @@ function Board({ threadId }: { threadId: string }) {
   ) {
     setLevel(level.back ?? {});
   }
-  async function ask() {
-    if (document.fullscreenElement === host.current)
-      await document.exitFullscreen();
+  function dictate() {
+    if (speech.enabled) window.speechSynthesis.cancel();
     const subject = active ?? parent;
-    composer.insert(
+    const target = sample
+      ? `Use the gallery example from bb flux vector ${sample.id} as a starting point.`
+      : subject
+        ? `The target node ID is ${subject.id}.`
+        : "The user is at the top level of the map.";
+    void voice.start(
+      sample?.title ?? subject?.title ?? "Flux",
+      `Voice request from the current Flux canvas. Use the Flux skill. ${target} Include a short answer in the scene's say field.`,
       sample
-        ? `In Flux, use “${sample.title}” (bb flux vector ${sample.id}) as a starting point and `
-        : subject
-          ? `On the Flux canvas, for “${subject.title}” (id=${subject.id}), `
-          : "On the Flux canvas, ",
-      { at: "end", block: true },
+        ? () => choose((current) => (current === sample ? undefined : current))
+        : undefined,
     );
-    if (sample) choose(undefined);
-    composer.focus();
   }
   return (
     <div
@@ -181,6 +188,7 @@ function Board({ threadId }: { threadId: string }) {
         )}
         <Tool
           icon={speech.enabled ? "Volume2" : "VolumeX"}
+          disabled={voice.listening}
           pressed={speech.enabled}
           title={
             speech.enabled ? "Turn off speech" : "Read agent updates aloud"
@@ -235,7 +243,7 @@ function Board({ threadId }: { threadId: string }) {
           <div className="flux-start">
             <Icon name="Layers" />
             <strong>What would you like to explore?</strong>
-            <span>Dictate a request in BB or open the example.</span>
+            <span>Use the microphone below or open the example.</span>
             <Button
               variant="outline"
               onClick={() => {
@@ -258,8 +266,18 @@ function Board({ threadId }: { threadId: string }) {
         )}
       </div>
       <div className="flux-bottom">
-        <div className="flux-info">
-          {sample ? (
+        <div className="flux-info" role="status">
+          {voice.take ? (
+            <>
+              <strong>{voice.take.title}</strong>
+              <small>{voice.status}</small>
+            </>
+          ) : voice.notice ? (
+            <>
+              <strong>{voice.notice.title}</strong>
+              <span>{voice.notice.detail}</span>
+            </>
+          ) : sample ? (
             <>
               <strong>
                 {sample.title} · {sample.layers.length}{" "}
@@ -284,11 +302,11 @@ function Board({ threadId }: { threadId: string }) {
             </span>
           ) : (
             <span>
-              {scene?.say || "Select a node and ask the agent a question"}
+              {scene?.say || "Use the microphone to ask about this map"}
             </span>
           )}
         </div>
-        {sample && (
+        {sample && !voice.take && (
           <Button
             size="sm"
             variant="outline"
@@ -298,14 +316,11 @@ function Board({ threadId }: { threadId: string }) {
             Add to map
           </Button>
         )}
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() => void ask().catch(report)}
-        >
-          <Icon name="MessageCircle" />
-          Ask
-        </Button>
+        <VoiceControls
+          take={voice.take}
+          start={dictate}
+          cancel={voice.cancel}
+        />
       </div>
     </div>
   );
