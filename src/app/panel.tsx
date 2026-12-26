@@ -12,10 +12,10 @@ import type { BoardState, HistoryStep } from "../server/history";
 import { demo } from "../shared/examples/demo";
 import { vectors } from "../shared/examples/vectors";
 import type { Patch, VectorNode } from "../shared/scene";
-import { colors } from "./canvas/artwork";
 import { Drawing } from "./canvas/drawing";
 import { halfWidth } from "./canvas/geometry";
 import { type Level, MapView, renderFrame, Tool } from "./canvas/map";
+import { colors } from "./canvas/palette";
 import { Button } from "./components/ui/button";
 import { Icon } from "./components/ui/icon";
 

@@ -16,8 +16,9 @@ import {
 import { BrowserWindow } from "../browser/browser-window";
 import { Button } from "../components/ui/button";
 import { Icon, type IconName } from "../components/ui/icon";
-import { InsideBadge, Tile, Wire } from "./artwork";
 import { type Camera, fit, type Point, zoom } from "./geometry";
+import { InsideBadge, Tile } from "./nodes/tile";
+import { Wire } from "./wire";
 
 export function Tool({
   icon,
