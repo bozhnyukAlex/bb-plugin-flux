@@ -63,7 +63,7 @@ export function Wire({
           );
         })}
       {link.label && (
-        <g transform={"translate(" + x + " " + (y - 19) + ")"}>
+        <g data-label="" transform={"translate(" + x + " " + (y - 19) + ")"}>
           <rect
             x={-length / 2}
             y="-12"

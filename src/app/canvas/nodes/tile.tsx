@@ -2,7 +2,7 @@ import { useId } from "react";
 
 import type { Item } from "../../../shared/scene";
 import { Drawing } from "../drawing";
-import { tableHeight, tableWidth } from "../geometry";
+import { halfHeight, halfWidth } from "../geometry";
 import { mono, shorten } from "../labels";
 import { colors, ink } from "../palette";
 import { Chart } from "./chart";
@@ -11,21 +11,17 @@ import { TableCard } from "./table-card";
 
 export function InsideBadge({ item, count }: { item: Item; count: number }) {
   const x =
-    "width" in item
-      ? item.width / 2 - 25
-      : item.kind === "table"
-        ? tableWidth / 2 - 25
-        : item.kind === "chart"
-          ? 121
-          : 66;
+    "width" in item || item.kind === "table"
+      ? halfWidth(item) - 25
+      : item.kind === "chart"
+        ? 121
+        : 66;
   const y =
-    "height" in item
-      ? -item.height / 2 - 8
-      : item.kind === "table"
-        ? -tableHeight(item) / 2 - 8
-        : item.kind === "chart"
-          ? -87
-          : -52;
+    "width" in item || item.kind === "table"
+      ? -halfHeight(item) - 8
+      : item.kind === "chart"
+        ? -87
+        : -52;
   return (
     <g
       data-inside=""
@@ -70,7 +66,7 @@ export function Tile({
   active,
   play,
 }: {
-  item: Item;
+  item: Exclude<Item, { kind: "widget" }>;
   active: boolean;
   play: boolean;
 }) {
@@ -169,6 +165,7 @@ export function Tile({
             {shorten(n.title, 17)}
           </text>
           <text
+            data-detail=""
             textAnchor="middle"
             y="89"
             fontFamily={mono}

@@ -38,6 +38,7 @@ export function TableCard({ n, active }: { n: Table; active: boolean }) {
           {shorten(n.title, 26)}
         </text>
         <text
+          data-detail=""
           x="50"
           y="46"
           fontFamily="system-ui,sans-serif"

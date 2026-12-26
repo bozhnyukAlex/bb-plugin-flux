@@ -13,6 +13,7 @@ import { Icon } from "./components/ui/icon";
 import { NodeGallery, placeSample } from "./gallery";
 import { useScene } from "./use-scene";
 import { useSpeech } from "./use-speech";
+import { useWidgets } from "./widgets/use-widgets";
 
 function Board({ threadId }: { threadId: string }) {
   const isMac = navigator.platform.startsWith("Mac");
@@ -38,6 +39,7 @@ function Board({ threadId }: { threadId: string }) {
     onSay: speech.announce,
     report,
   });
+  const widgets = useWidgets(scene?.nodes ?? []);
 
   function step(direction: HistoryStep["direction"]) {
     host.current?.focus({ preventScroll: true });
@@ -105,11 +107,17 @@ function Board({ threadId }: { threadId: string }) {
           e.nativeEvent.isComposing ||
           e.altKey ||
           !(e.ctrlKey || (isMac && e.metaKey)) ||
-          e.code !== "KeyZ" ||
-          (e.target as Element).closest(
-            "input,textarea,select,[contenteditable],canvas",
-          )
+          e.code !== "KeyZ"
         )
+          return;
+        const target = e.target as Element;
+        if (target.closest(".flux-widget")) {
+          // Otherwise Chrome can undo the last text edit from a focused button.
+          e.stopPropagation();
+          if (!target.matches('input[type="text"]')) e.preventDefault();
+          return;
+        }
+        if (target.closest("input,textarea,select,[contenteditable],canvas"))
           return;
         e.preventDefault();
         e.stopPropagation();
@@ -204,6 +212,7 @@ function Board({ threadId }: { threadId: string }) {
       <div className="flux-stage">
         {scene && (
           <MapView
+            widgets={widgets}
             fitRequest={fitRequest}
             covered={!!sample || !scene.nodes.length}
             threadId={threadId}
@@ -264,7 +273,9 @@ function Board({ threadId }: { threadId: string }) {
               <small>
                 {active.kind === "browser"
                   ? "Drag the title bar to move. Drag the bottom-right corner to resize."
-                  : active.detail}
+                  : active.kind === "widget"
+                    ? "Undo edits the map. ↻ resets this widget."
+                    : widgets.render(active).detail}
               </small>
             </>
           ) : tables ? (

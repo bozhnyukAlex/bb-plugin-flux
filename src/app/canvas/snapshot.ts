@@ -28,8 +28,13 @@ export async function renderFrame(svg: SVGSVGElement) {
     }
     effect.remove();
   });
-  // Keep the frame on the map, never include the signed-in page in agent snapshots.
-  clone.querySelectorAll("foreignObject").forEach((el) => el.remove());
+  // Keep frames and static labels, excluding browser content, form input and
+  // any text mirrored from a widget into another object.
+  clone
+    .querySelectorAll(
+      "foreignObject, [data-bound-text] :is([data-detail],[data-label],title)",
+    )
+    .forEach((el) => el.remove());
   const { width, height } = svg.getBoundingClientRect();
   const scale = Math.min(2, 1440 / width, 1440 / height);
   clone.setAttribute("width", String(width));

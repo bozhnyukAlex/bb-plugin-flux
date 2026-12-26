@@ -1,0 +1,108 @@
+.flux-widget {
+  height: 100%;
+  overflow: hidden;
+  border-radius: 14px;
+  background: #0e1723;
+  color-scheme: dark;
+}
+.flux-widget-bar,
+.flux-widget-row {
+  display: flex;
+  align-items: center;
+}
+.flux-widget-bar {
+  gap: 8px;
+  background: #142431;
+  padding: 0 6px 0 14px;
+  border-bottom: 1px solid #2a3d50;
+  font-size: 16px;
+}
+.flux-widget-bar strong,
+.flux-widget-row span,
+.flux-widget-row output {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.flux-widget-bar strong {
+  flex: 1;
+  color: #e3ebf2;
+  font-size: 15px;
+}
+.flux-widget-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  cursor: default;
+}
+.flux-widget-row > * {
+  flex: 1;
+  min-width: 0;
+}
+.flux-widget-row label,
+.flux-widget-output {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.flux-widget-row label span,
+.flux-widget-output span {
+  color: #a1bbce;
+  font-size: 13px;
+  line-height: 18px;
+}
+.flux-widget-row .flux-widget-toggle {
+  flex-direction: row;
+  align-items: center;
+  cursor: pointer;
+}
+.flux-widget-row input,
+.flux-widget-row select,
+.flux-widget-row button {
+  min-width: 0;
+  color: #edf6ff;
+  font-size: 16px;
+  height: 40px;
+  border-radius: 9px;
+  cursor: pointer;
+  accent-color: #65f4d0;
+}
+.flux-widget-row input[type="text"],
+.flux-widget-row select,
+.flux-widget-row button {
+  background: #09131e;
+  border: 1px solid #304658;
+  padding: 0 10px;
+}
+.flux-widget-row input[type="text"] {
+  cursor: text;
+  user-select: text;
+}
+.flux-widget-row input[type="checkbox"] {
+  width: 18px;
+  flex-shrink: 0;
+}
+.flux-widget-row :is(input, select):focus-visible {
+  outline: 2px solid #65f4d0;
+  outline-offset: 1px;
+}
+.flux-widget-row button {
+  background: #182839;
+}
+.flux-widget-row button[aria-pressed="true"] {
+  border-color: #3ba990;
+  background: #143934;
+}
+.flux-widget-row output {
+  line-height: 40px;
+  font-size: 28px;
+  text-align: right;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+}
+.flux-widget-row output[data-long="true"] {
+  font-size: 17px;
+}
+.flux-widget-label {
+  color: #e3ebf2;
+  font-size: 15px;
+}

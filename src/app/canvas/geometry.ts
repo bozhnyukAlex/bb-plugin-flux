@@ -1,4 +1,5 @@
 import type { Item, Link, Table } from "../../shared/scene";
+import { widgetHeight } from "../widgets/layout";
 export type Point = { x: number; y: number };
 export type Size = { width: number; height: number };
 export type Camera = Point & { k: number };
@@ -14,7 +15,8 @@ export function halfWidth(n: Item) {
   if ("width" in n) return n.width / 2;
   return n.kind === "table" ? tableWidth / 2 : n.kind === "chart" ? 152 : 106;
 }
-function halfHeight(n: Item) {
+export function halfHeight(n: Item) {
+  if (n.kind === "widget") return widgetHeight(n) / 2;
   if ("height" in n) return n.height / 2;
   return n.kind === "table" ? tableHeight(n) / 2 : 106;
 }

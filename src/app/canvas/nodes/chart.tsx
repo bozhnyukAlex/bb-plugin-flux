@@ -68,7 +68,14 @@ export function Chart({ n }: { n: Extract<Item, { kind: "chart" }> }) {
           {n.unit}
         </tspan>
       </text>
-      <text x="126" y="-23" fill="#b3c5cd" textAnchor="end" fontSize="14">
+      <text
+        data-detail=""
+        x="126"
+        y="-23"
+        fill="#b3c5cd"
+        textAnchor="end"
+        fontSize="14"
+      >
         {shorten(n.detail ?? "", 14)}
       </text>
       <g fontSize="13" fontFamily={mono} fill="#a2b9c9">

@@ -35,6 +35,8 @@ type GestureOptions = {
   send: (patch: Patch) => Promise<void>;
 };
 
+export const interactiveTarget = "button,canvas,.flux-widget-body";
+
 const offset = (el: SVGSVGElement, p: { clientX: number; clientY: number }) => {
   const r = el.getBoundingClientRect();
   return { x: p.clientX - r.left, y: p.clientY - r.top };
@@ -101,7 +103,7 @@ export function useGestures({
     const tile = target.closest("[data-node]");
     const key = tile?.getAttribute("data-node");
     const node = key ? byId.get(key) : undefined;
-    if (target.closest("button,canvas")) {
+    if (target.closest(interactiveTarget)) {
       if (node) select(node.id);
       return;
     }

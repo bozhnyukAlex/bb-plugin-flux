@@ -25,14 +25,19 @@ bb plugin install https://github.com/bozhnyukAlex/bb-plugin-flux.git
 - **Nested diagrams.** Zoom in over a node with a numbered badge to explore its contents. Zoom out to return to the original layout.
 - **Charts.** Plot metrics next to a service and hover over the line to inspect individual samples.
 - **Animated drawings.** Pick a design from the **Node gallery** or ask the agent to draw one from scratch and animate individual layers.
+- **Interactive widgets.** Ask the agent to combine inputs, buttons, sliders, menus, toggles, and calculated values. A widget can change how nearby nodes and links look. Drag its title bar to move it. Use ↻ to reset it.
 - **Browser windows.** Open, move, and resize interactive pages such as GitLab or Grafana alongside your diagram.
 - **Shared history.** Undo or redo each edit by you or the agent. Use ⌘Z and ⇧⌘Z on macOS, or Ctrl+Z and Ctrl+Shift+Z on Windows and Linux. Zooming and panning leave history untouched.
 - **Voice.** Use BB’s microphone to dictate requests. The speaker button reads short agent updates aloud using a local English voice.
+
+Widget layouts and starting values belong to the shared map. Your input stays in the panel until you reset the widget, change its controls or starting values, remove it, or reopen the panel. Typing and clicking leave map history untouched. In a text field, ⌘Z or Ctrl+Z edits the text.
 
 ## Example prompts
 
 - “Trace the checkout request from the HTTP handler to the database write. Label each function.”
 - “Read the migrations and draw an ER diagram inside PostgreSQL.”
+- “Build a calculator with two inputs and four operation buttons.”
+- “Add Success and Failure buttons. On failure, turn the API red and stop the flow on its incoming link.”
 - “Open the Order API latency dashboard from Grafana next to the service.”
 
 The examples use sample data. For your own system, give the agent access to the relevant code or metrics.

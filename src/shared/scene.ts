@@ -1,11 +1,13 @@
 import { z } from "zod";
 
 import { vectorFields } from "./vector";
+import { widgetError, widgetFields } from "./widget";
 
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,48}$/);
 const title = z.string().trim().min(1).max(64);
 const coord = z.number().min(-50000).max(50000);
 const color = z.enum(["ice", "mint", "gold", "violet", "rose"]);
+const motion = z.enum(["flow", "fast", "still"]);
 export const browserBounds = {
   minWidth: 360,
   maxWidth: 1920,
@@ -42,6 +44,10 @@ const base = z.strictObject({
 });
 const node = z.discriminatedUnion("kind", [
   base.extend(vectorFields),
+  base.extend(widgetFields).superRefine((n, ctx) => {
+    const error = widgetError(n, color.options, motion.options);
+    if (error) ctx.addIssue({ code: "custom", message: n.id + ": " + error });
+  }),
   base.extend({
     kind: z.literal("browser"),
     url: pageUrl,
@@ -86,7 +92,7 @@ const link = z.strictObject({
   fromColumn: z.string().min(1).max(64).optional(),
   toColumn: z.string().min(1).max(64).optional(),
   label: z.string().max(24).optional(),
-  motion: z.enum(["flow", "fast", "still"]).optional(),
+  motion: motion.optional(),
 });
 const revision = z.number().int().nonnegative();
 export const position = base.pick({ id: true, x: true, y: true });
@@ -101,6 +107,8 @@ export const scene = z
   })
   .superRefine(({ nodes, links }, ctx) => {
     const index = new Map(nodes.map((n) => [n.id, n]));
+    const edges = new Map(links.map((l) => [l.id, l]));
+    const bound = new Set<string>();
     if (
       new Set([...index.keys(), ...links.map((l) => l.id)]).size !==
       nodes.length + links.length
@@ -111,6 +119,31 @@ export const scene = z
       });
     }
     for (const n of nodes) {
+      if (n.kind === "widget") {
+        for (const { target, property } of n.bindings ?? []) {
+          const item = index.get(target);
+          const edge = edges.get(target);
+          const valid = item
+            ? item.parent === n.parent &&
+              item.kind !== "widget" &&
+              item.kind !== "browser" &&
+              (property === "color" ||
+                property === "visible" ||
+                (property === "detail" && item.kind !== "vector"))
+            : edge &&
+              index.get(edge.from)?.parent === n.parent &&
+              (property === "label" ||
+                property === "motion" ||
+                property === "visible");
+          const key = target + "." + property;
+          if (!valid || bound.has(key))
+            ctx.addIssue({
+              code: "custom",
+              message: "Invalid or duplicate binding: " + key + " in " + n.id,
+            });
+          bound.add(key);
+        }
+      }
       if (
         n.kind === "table" &&
         new Set(n.columns.map((c) => c.name)).size !== n.columns.length
@@ -183,6 +216,7 @@ export type Item = Scene["nodes"][number];
 export type Table = Extract<Item, { kind: "table" }>;
 export type BrowserNode = Extract<Item, { kind: "browser" }>;
 export type VectorNode = Extract<Item, { kind: "vector" }>;
+export type WidgetNode = Extract<Item, { kind: "widget" }>;
 export type Link = Scene["links"][number];
 export type Patch = z.infer<typeof patch>;
 export const empty: Scene = {
@@ -217,8 +251,16 @@ export function apply(s: Scene, p: Patch): Scene {
       throw Error("Object not found · " + key);
     for (const child of s.nodes) if (child.parent === key) drops.add(child.id);
   }
+  for (const link of s.links)
+    if (drops.has(link.from) || drops.has(link.to)) drops.add(link.id);
   const nodes = upsert(
-    s.nodes.filter((n) => !drops.has(n.id)),
+    s.nodes
+      .filter((n) => !drops.has(n.id))
+      .map((n) =>
+        n.kind === "widget" && n.bindings && drops.size
+          ? { ...n, bindings: n.bindings.filter((b) => !drops.has(b.target)) }
+          : n,
+      ),
     p.nodes,
   );
   for (const pos of p.move ?? []) {
@@ -227,7 +269,7 @@ export function apply(s: Scene, p: Patch): Scene {
     nodes[index] = { ...nodes[index], ...pos };
   }
   const links = upsert(
-    s.links.filter((l) => ![l.id, l.from, l.to].some((key) => drops.has(key))),
+    s.links.filter((l) => !drops.has(l.id)),
     p.links,
   );
   return scene.parse({

@@ -3,12 +3,15 @@ import { type RefObject, useId, useState } from "react";
 import type { Patch, Scene } from "../../shared/scene";
 import { BrowserWindow } from "../browser/browser-window";
 import { Tool } from "../components/tool";
+import type { useWidgets } from "../widgets/use-widgets";
+import { Widget } from "../widgets/widget";
 import { InsideBadge, Tile } from "./nodes/tile";
 import { type Level, useCamera } from "./use-camera";
-import { useGestures } from "./use-gestures";
+import { interactiveTarget, useGestures } from "./use-gestures";
 import { Wire } from "./wire";
 
 type Props = {
+  widgets: ReturnType<typeof useWidgets>;
   fitRequest: number;
   covered: boolean;
   threadId: string;
@@ -24,6 +27,7 @@ type Props = {
 };
 
 export function MapView({
+  widgets,
   fitRequest,
   covered,
   threadId,
@@ -57,7 +61,8 @@ export function MapView({
   const { nodes, byId, preview, handlers } = useGestures({
     svg,
     camera,
-    visible,
+    // Keep the camera stable when a control hides part of the diagram.
+    visible: visible.filter((n) => !widgets.hidden.has(n.id)),
     rev: s.rev,
     selected,
     select,
@@ -113,18 +118,27 @@ export function MapView({
             {s.links.map((l) => {
               const a = byId.get(l.from),
                 b = byId.get(l.to);
-              if (!a || !b) return null;
+              if (!a || !b || widgets.hidden.has(l.id)) return null;
               return (
                 <g
                   data-link={l.id}
+                  data-bound-text={widgets.hasText(l.id) || undefined}
                   key={l.id}
                   opacity={
-                    !selected || a.id === selected || b.id === selected
+                    !selected ||
+                    focus?.kind === "widget" ||
+                    a.id === selected ||
+                    b.id === selected
                       ? 1
                       : 0.18
                   }
                 >
-                  <Wire a={a} b={b} link={l} play={play} />
+                  <Wire
+                    a={a}
+                    b={widgets.render(b)}
+                    link={widgets.render(l)}
+                    play={play}
+                  />
                 </g>
               );
             })}
@@ -132,10 +146,17 @@ export function MapView({
               <g
                 key={n.id}
                 data-node={n.id}
-                role={n.kind === "browser" ? "group" : "button"}
+                data-bound-text={widgets.hasText(n.id) || undefined}
+                role={
+                  n.kind === "browser" || n.kind === "widget"
+                    ? "group"
+                    : "button"
+                }
                 aria-label={n.title}
                 aria-pressed={
-                  n.kind === "browser" ? undefined : selected === n.id
+                  n.kind === "browser" || n.kind === "widget"
+                    ? undefined
+                    : selected === n.id
                 }
                 tabIndex={0}
                 transform={"translate(" + n.x + " " + n.y + ")"}
@@ -143,7 +164,7 @@ export function MapView({
                   if (e.detail === 0) select(n.id);
                 }}
                 onDoubleClick={(e) => {
-                  if (!(e.target as Element).closest("button,canvas"))
+                  if (!(e.target as Element).closest(interactiveTarget))
                     camera.enter(n);
                 }}
                 onKeyDown={(e) => {
@@ -155,7 +176,20 @@ export function MapView({
                   }
                 }}
               >
-                <Tile item={n} active={selected === n.id} play={play} />
+                {n.kind === "widget" ? (
+                  <Widget
+                    node={n}
+                    active={selected === n.id}
+                    values={widgets.values(n)}
+                    update={(change) => widgets.update(n, change)}
+                  />
+                ) : (
+                  <Tile
+                    item={widgets.render(n)}
+                    active={selected === n.id}
+                    play={play}
+                  />
+                )}
                 {n.kind === "browser" && visibleTab && (
                   <BrowserWindow
                     key={n.url}

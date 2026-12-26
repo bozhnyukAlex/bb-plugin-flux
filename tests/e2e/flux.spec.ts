@@ -17,6 +17,7 @@ import {
   type Patch,
   type Scene,
 } from "../../src/shared/scene";
+import { calculator, scenario } from "../widgets";
 
 const isMac = process.platform === "darwin";
 const undoLabel = isMac ? "Undo · ⌘Z" : "Undo · Ctrl+Z";
@@ -534,4 +535,133 @@ test("the gallery keeps the map intact and adds a layered drawing that can pause
   await expect
     .poll(async () => Math.abs((await position()) - resumed))
     .toBeGreaterThan(1);
+});
+
+test("widget controls keep local undo, dragging and map history independent", async ({
+  page,
+  flux,
+}, testInfo) => {
+  const { BB_SERVER_URL: base, BB_THREAD_ID: id } = process.env;
+  if (!id || !base)
+    throw Error("Run this test in a BB thread with Flux installed");
+  const child = {
+    id: "child",
+    kind: "service",
+    title: "Inside",
+    parent: calculator.id,
+    x: 0,
+    y: 0,
+    color: "ice",
+  } as const;
+  await flux.patch({ rev: 0, nodes: [calculator, child] });
+  await page.goto(new URL("/threads/" + id, base).href, {
+    waitUntil: "domcontentloaded",
+  });
+  await page.getByRole("button", { name: "Flux", exact: true }).click();
+  const root = page.locator(".flux-root");
+  const widget = root.getByRole("group", { name: "Calculator" });
+  const a = widget.getByLabel("First");
+  const result = widget.locator("output");
+  await expect(result).toHaveText("21");
+  await expect(widget.getByRole("button", { name: "÷" })).toBeInViewport({
+    ratio: 0.99,
+  });
+  await expect(result).toBeInViewport({ ratio: 0.99 });
+  await a.click();
+  await expect(a).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.type("12,5");
+  await expect(result).toHaveText("15.5");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(a).toHaveValue("18");
+  await page.keyboard.press("ControlOrMeta+Shift+z");
+  await expect(a).toHaveValue("12,5");
+  await widget.getByRole("button", { name: "×" }).click();
+  await expect(result).toHaveText("37.5");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(widget).toBeVisible();
+  await expect(result).toHaveText("37.5");
+  expect(flux.current.rev).toBe(1);
+  await root.screenshot({ path: testInfo.outputPath("calculator.png") });
+  await widget.locator("[data-inside]").click();
+  await root.getByLabel("Up one level").click();
+  await expect(result).toHaveText("37.5");
+  await root.getByLabel("Zoom out").click();
+  const bar = (await widget.locator(".flux-widget-bar").boundingBox())!;
+  await page.mouse.move(bar.x + 36, bar.y + 18);
+  await page.mouse.down();
+  await page.mouse.move(bar.x + 69, bar.y + 28, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(() => flux.current.rev).toBe(2);
+  expect(flux.current.nodes[0].x).toBeGreaterThan(0);
+  await root.getByLabel(undoLabel).click();
+  await expect.poll(() => flux.current.rev).toBe(3);
+  expect(flux.current.nodes).toEqual([calculator, child]);
+  await expect(result).toHaveText("37.5");
+  await widget.getByLabel("Second").fill("0");
+  await widget.getByRole("button", { name: "÷" }).click();
+  await expect(result).toHaveText("Division by zero");
+  await root.getByLabel(redoLabel).click();
+  await expect.poll(() => flux.current.rev).toBe(4);
+  await expect(result).toHaveText("Division by zero");
+  await widget.getByLabel("Reset widget").click();
+  await expect(result).toHaveText("21");
+  expect(flux.current.rev).toBe(4);
+  await a.fill("10");
+  await root.getByLabel(undoLabel).click();
+  await expect(result).toHaveText("13");
+  await root.getByLabel(undoLabel).click();
+  await expect(widget).toHaveCount(0);
+  await root.getByLabel(redoLabel).click();
+  await expect(result).toHaveText("21");
+});
+
+test("interactive diagram updates neighboring nodes and wires without persisting input", async ({
+  page,
+  flux,
+}, testInfo) => {
+  const { BB_SERVER_URL: base, BB_THREAD_ID: id } = process.env;
+  if (!id || !base)
+    throw Error("Run this test in a BB thread with Flux installed");
+  await flux.patch(scenario);
+  const original = flux.current;
+  await page.goto(new URL("/threads/" + id, base).href, {
+    waitUntil: "domcontentloaded",
+  });
+  await page.getByRole("button", { name: "Flux", exact: true }).click();
+  const root = page.locator(".flux-root");
+  const widget = root.getByRole("group", { name: "Client" });
+  const api = root.locator('[data-node="api"]');
+  const wire = root.locator('[data-link="call"]');
+  const dots = wire.locator("animateMotion");
+  await expect(dots).toHaveCount(2);
+  await widget.getByRole("button", { name: "Failure" }).click();
+  await expect(dots).toHaveCount(0);
+  await expect(wire).toHaveText("503 Unavailable");
+  await expect(api.locator("g[color]").first()).toHaveAttribute(
+    "color",
+    "#ff8499",
+  );
+  const path = widget.getByLabel("Path");
+  await path.dblclick();
+  await expect(path).toBeFocused();
+  const frame = () => root.locator(".flux-map").evaluate(renderFrame);
+  const before = await frame();
+  await path.fill("/orders/123");
+  await expect(api.locator("[data-detail]")).toHaveText("/orders/123");
+  expect((await frame()) === before).toBe(true);
+  await root.screenshot({ path: testInfo.outputPath("diagram.png") });
+  await widget.getByLabel("Flow").selectOption("flow");
+  await expect(dots.first()).toHaveAttribute("dur", "3.3s");
+  const slider = widget.getByRole("slider", { name: "Clients" });
+  await slider.press("ArrowRight");
+  await expect(slider).toHaveValue("3");
+  await widget.getByLabel("Show API").click();
+  await expect(api).toHaveCount(0);
+  await expect(wire).toHaveCount(0);
+  await widget.getByLabel("Reset widget").click();
+  await expect(api.locator("[data-detail]")).toHaveText("/orders");
+  await expect(wire).toHaveText("200 OK");
+  await expect(slider).toHaveValue("2");
+  expect(flux.current).toEqual(original);
 });
