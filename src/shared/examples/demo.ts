@@ -1,4 +1,4 @@
-import type { Patch } from "./scene";
+import type { Patch } from "../scene";
 
 export const demo: Omit<Patch, "rev"> = {
   title: "Request path",

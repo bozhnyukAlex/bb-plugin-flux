@@ -1,6 +1,6 @@
 import { useId, useState } from "react";
 import { Drawing } from "./drawing";
-import type { Item, Link, Table } from "./scene";
+import type { Item, Link, Table } from "../../shared/scene";
 import { route, tableHeight, tableWidth, rowHeight, rowY } from "./geometry";
 
 export const colors = {

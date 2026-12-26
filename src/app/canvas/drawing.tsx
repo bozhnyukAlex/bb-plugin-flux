@@ -1,6 +1,6 @@
 import { memo, useId, useLayoutEffect, useRef, type ReactNode } from "react";
-import type { VectorNode } from "./scene";
-import type { Animation, Paint, Shape } from "./vector";
+import type { VectorNode } from "../../shared/scene";
+import type { Animation, Paint, Shape } from "../../shared/vector";
 
 function pigment(value: string) {
   return value === "accent" ? "currentColor" : value;

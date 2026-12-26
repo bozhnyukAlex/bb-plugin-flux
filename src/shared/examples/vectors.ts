@@ -1,5 +1,5 @@
-import type { VectorNode } from "./scene";
-import type { Animation, Layer, Paint, Shape } from "./vector";
+import type { VectorNode } from "../scene";
+import type { Animation, Layer, Paint, Shape } from "../vector";
 
 // These are plain scene data, shared by the picker and "bb flux vector".
 // Coordinates are relative to the centre, positive Y points down.

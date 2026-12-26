@@ -3,7 +3,12 @@ import { join } from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { BrowserContext, CDPSession, Page } from "playwright-core";
 import { z } from "zod";
-import { browserBar, browserSize, type BrowserNode, type Scene } from "./scene";
+import {
+  browserBar,
+  browserSize,
+  type BrowserNode,
+  type Scene,
+} from "../shared/scene";
 
 const point = z.strictObject({
   x: z.number().min(0).max(1),

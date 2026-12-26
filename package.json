@@ -19,8 +19,8 @@
         "layers": "./assets/flux.svg"
       }
     },
-    "server": "./server.ts",
-    "app": "./app.tsx"
+    "server": "./src/server/index.ts",
+    "app": "./src/app/index.tsx"
   },
   "bbMarketplace": {},
   "dependencies": {
@@ -65,9 +65,9 @@
   "scripts": {
     "build": "bb plugin build",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run scene.test.ts",
-    "format": "prettier --check \"*.{ts,tsx,css,mjs}\" skills",
+    "test": "vitest run tests/unit",
+    "format": "prettier --check \"src/**/*.{ts,tsx,css}\" \"tests/**/*.{ts,tsx}\" \"*.mjs\" skills",
     "lint": "eslint . --max-warnings=0",
-    "e2e": "playwright test flux.spec.ts"
+    "e2e": "playwright test tests/e2e"
   }
 }

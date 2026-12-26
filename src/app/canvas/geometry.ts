@@ -1,4 +1,4 @@
-import type { Item, Link, Table } from "./scene";
+import type { Item, Link, Table } from "../../shared/scene";
 export type Point = { x: number; y: number };
 export type Size = { width: number; height: number };
 export type Camera = Point & { k: number };

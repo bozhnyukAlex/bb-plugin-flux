@@ -13,10 +13,10 @@ import {
   type BrowserNode,
   type Patch,
   type Scene,
-} from "./scene";
-import { BrowserWindow } from "./browser-window";
-import { Button } from "./components/ui/button";
-import { Icon, type IconName } from "./components/ui/icon";
+} from "../../shared/scene";
+import { BrowserWindow } from "../browser/browser-window";
+import { Button } from "../components/ui/button";
+import { Icon, type IconName } from "../components/ui/icon";
 
 export function Tool({
   icon,

@@ -9,7 +9,7 @@ import {
   scene,
   type Patch,
   type Scene,
-} from "./scene";
+} from "../shared/scene";
 
 export const historyStep = z.strictObject({
   rev: scene.shape.rev,

@@ -1,0 +1,195 @@
+.flux-root {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  width: 100%;
+  min-height: 0;
+  isolation: isolate;
+  color: #e3ebf2;
+  background: #090c13;
+  font:
+    13px system-ui,
+    sans-serif;
+  --foreground: #e3ebf2;
+  --input: #324754;
+  --state-hover: #243341;
+  --state-active: #203846;
+}
+.flux-root button {
+  color: inherit;
+  cursor: pointer;
+}
+.flux-root button:hover {
+  background: #213343;
+}
+.flux-root button:disabled {
+  opacity: 0.35;
+  pointer-events: none;
+}
+.flux-root:focus {
+  outline: none;
+}
+.flux-root button[aria-pressed="true"] {
+  color: #65f4d0;
+}
+.flux-root button:focus-visible,
+.flux-map [data-node]:focus-visible {
+  outline: 2px solid #65f4d0;
+  outline-offset: 1px;
+}
+.flux-bar,
+.flux-bottom,
+.flux-zoom,
+.flux-error {
+  display: flex;
+  align-items: center;
+}
+.flux-bar,
+.flux-bottom {
+  background: #0d121b;
+  padding: 12px 14px;
+  gap: 4px;
+}
+.flux-heading,
+.flux-info {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+}
+.flux-heading strong {
+  font-size: 15px;
+  letter-spacing: -0.25px;
+}
+.flux-heading small,
+.flux-info small {
+  color: #90aabc;
+  font-size: 12px;
+}
+.flux-bar {
+  border-bottom: 1px solid #23303e;
+}
+.flux-heading strong,
+.flux-heading small,
+.flux-info strong,
+.flux-info small {
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.flux-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.flux-error {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  right: 10px;
+  justify-content: space-between;
+  background: #391d28;
+  padding: 4px 10px;
+  color: #ffbacd;
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.flux-bottom {
+  border-top: 1px solid #223041;
+  gap: 14px;
+  min-height: 65px;
+}
+.flux-info {
+  font-size: 13px;
+  line-height: 1.45;
+  color: #b1c6d6;
+  overflow-wrap: anywhere;
+  max-height: 88px;
+  overflow: auto;
+}
+.flux-info strong {
+  color: #76efce;
+}
+.flux-bottom button,
+.flux-start button {
+  color: #85f3d9;
+  border: 1px solid #285a54;
+  background: #0f2828;
+}
+.flux-start {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 14px;
+  color: #a6bacf;
+  background: radial-gradient(ellipse at center, #162e3e, #090c13 72%);
+  text-align: center;
+  padding: 16px;
+}
+.flux-start > svg {
+  width: 42px;
+  height: 42px;
+  color: #60ebcd;
+}
+.flux-start strong {
+  font-size: 18px;
+  color: #e3ebf2;
+}
+.flux-gallery {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: clamp(10px, 2.4%, 28px);
+  background: radial-gradient(ellipse at 50% 0%, #142332, #090d15 84%);
+}
+.flux-samples {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(204px, 100%), 1fr));
+  gap: 12px;
+  max-width: 1060px;
+  margin: auto;
+}
+.flux-samples button {
+  position: relative;
+  border-radius: 16px;
+  padding: 8px;
+  min-width: 0;
+  border: 1px solid #293847;
+  background:
+    radial-gradient(#34465766 0.75px, transparent 0.85px) center / 16px 16px,
+    #0d1622;
+  transition:
+    border-color 0.15s,
+    background-color 0.15s;
+}
+.flux-samples button:hover {
+  background-color: #142432;
+  border-color: currentColor;
+}
+.flux-samples button[aria-pressed="true"] {
+  background-color: #102631;
+  border-color: currentColor;
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+.flux-samples svg {
+  display: block;
+  width: 100%;
+  max-height: 230px;
+}
+.flux-samples button span {
+  position: absolute;
+  top: 11px;
+  left: 13px;
+  font:
+    11px ui-monospace,
+    Menlo,
+    monospace;
+  letter-spacing: 0.06em;
+}

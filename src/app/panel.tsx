@@ -6,15 +6,15 @@ import {
   useRealtimeConnectionState,
   useRpc,
 } from "@get-bb/plugin-sdk/app";
-import type { rpcContract } from "./server";
-import type { BoardState, HistoryStep } from "./history";
-import type { Patch, VectorNode } from "./scene";
-import { vectors } from "./vectors";
-import { halfWidth } from "./geometry";
-import { Drawing } from "./drawing";
-import { colors } from "./artwork";
-import { MapView, Tool, renderFrame, type Level } from "./map";
-import { demo } from "./demo";
+import type { rpcContract } from "../server";
+import type { BoardState, HistoryStep } from "../server/history";
+import type { Patch, VectorNode } from "../shared/scene";
+import { vectors } from "../shared/examples/vectors";
+import { halfWidth } from "./canvas/geometry";
+import { Drawing } from "./canvas/drawing";
+import { colors } from "./canvas/artwork";
+import { MapView, Tool, renderFrame, type Level } from "./canvas/map";
+import { demo } from "../shared/examples/demo";
 import { Button } from "./components/ui/button";
 import { Icon } from "./components/ui/icon";
 

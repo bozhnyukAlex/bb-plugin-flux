@@ -1,0 +1,95 @@
+.flux-map {
+  display: block;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  overscroll-behavior: contain;
+}
+.flux-map:active {
+  cursor: grabbing;
+}
+.flux-map [data-node]:hover {
+  filter: brightness(1.22);
+}
+.flux-map [data-node] {
+  transition: filter 0.15s;
+}
+.flux-zoom {
+  position: absolute;
+  bottom: 12px;
+  left: 12px;
+  border: 1px solid #30404e;
+  border-radius: 12px;
+  background: #0d1521e8;
+  color: #acc4d7;
+  font:
+    11px ui-monospace,
+    Menlo,
+    monospace;
+}
+.flux-zoom > span {
+  display: flex;
+  min-width: 32px;
+  justify-content: center;
+}
+@starting-style {
+  .flux-map[data-animate="true"] [data-node],
+  .flux-map[data-animate="true"] [data-link] {
+    opacity: 0;
+  }
+}
+.flux-map[data-animate="true"] [data-node],
+.flux-map[data-animate="true"] [data-link] {
+  transition:
+    transform 0.32s ease,
+    filter 0.15s,
+    opacity 0.18s;
+}
+.flux-map[data-animate="true"] [data-link] path {
+  transition: d 0.32s ease;
+}
+.flux-map[data-animate="true"] [data-link] g {
+  transition: transform 0.32s ease;
+}
+.flux-map [data-node]:active {
+  filter: brightness(1.25);
+}
+.flux-map [data-column]:hover rect {
+  opacity: 0.2;
+}
+.flux-map [data-node]:has([data-column]):hover {
+  filter: none;
+}
+.flux-map[data-direction="in"] .flux-world {
+  animation: flux-enter 0.36s cubic-bezier(0.15, 0.82, 0.22, 1);
+}
+.flux-map[data-direction="out"] .flux-world {
+  animation: flux-leave 0.3s ease-out;
+}
+@keyframes flux-enter {
+  from {
+    opacity: 0;
+    transform: scale(0.24);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+@keyframes flux-leave {
+  from {
+    opacity: 0;
+    transform: scale(1.38);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+.flux-map [data-node]:has(foreignObject) {
+  filter: none;
+}
+.flux-canvas {
+  position: absolute;
+  inset: 0;
+}

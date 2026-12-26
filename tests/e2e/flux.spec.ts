@@ -2,14 +2,19 @@ import { createServer } from "node:http";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { browserWindows } from "./browser";
-import { renderFrame } from "./map";
+import { browserWindows } from "../../src/server/browser";
+import { renderFrame } from "../../src/app/canvas/map";
 import { test as baseTest, expect } from "@playwright/test";
-import { demo } from "./demo";
-import { browserBar, empty, type Patch, type Scene } from "./scene";
+import { demo } from "../../src/shared/examples/demo";
+import {
+  browserBar,
+  empty,
+  type Patch,
+  type Scene,
+} from "../../src/shared/scene";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
-import plugin from "./server";
-import { board } from "./history";
+import plugin from "../../src/server";
+import { board } from "../../src/server/history";
 
 const isMac = process.platform === "darwin";
 const undoLabel = isMac ? "Undo · ⌘Z" : "Undo · Ctrl+Z";

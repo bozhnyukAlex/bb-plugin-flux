@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import type { PageInput } from "./browser";
-import { browserBar, type BrowserNode } from "./scene";
-import { Icon, type IconName } from "./components/ui/icon";
-import { Button } from "./components/ui/button";
+import type { PageInput } from "../../server/browser";
+import { browserBar, type BrowserNode } from "../../shared/scene";
+import { Icon, type IconName } from "../components/ui/icon";
+import { Button } from "../components/ui/button";
 
 type Props = {
   node: BrowserNode;
