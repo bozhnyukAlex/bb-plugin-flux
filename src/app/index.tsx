@@ -1,7 +1,8 @@
-import { definePluginApp, experimental_lazy } from "@get-bb/plugin-sdk/app";
 import "./app.css";
 import "./canvas/canvas.css";
 import "./browser/browser.css";
+
+import { definePluginApp, experimental_lazy } from "@get-bb/plugin-sdk/app";
 
 const tab = {
   id: "flux",

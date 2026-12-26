@@ -1,4 +1,3 @@
-import { useCallback, useEffect, useRef, useState } from "react";
 import {
   experimental_useTabVisible,
   useComposer,
@@ -6,15 +5,17 @@ import {
   useRealtimeConnectionState,
   useRpc,
 } from "@get-bb/plugin-sdk/app";
+import { useCallback, useEffect, useRef, useState } from "react";
+
 import type { rpcContract } from "../server";
 import type { BoardState, HistoryStep } from "../server/history";
-import type { Patch, VectorNode } from "../shared/scene";
-import { vectors } from "../shared/examples/vectors";
-import { halfWidth } from "./canvas/geometry";
-import { Drawing } from "./canvas/drawing";
-import { colors } from "./canvas/artwork";
-import { MapView, Tool, renderFrame, type Level } from "./canvas/map";
 import { demo } from "../shared/examples/demo";
+import { vectors } from "../shared/examples/vectors";
+import type { Patch, VectorNode } from "../shared/scene";
+import { colors } from "./canvas/artwork";
+import { Drawing } from "./canvas/drawing";
+import { halfWidth } from "./canvas/geometry";
+import { type Level, MapView, renderFrame, Tool } from "./canvas/map";
 import { Button } from "./components/ui/button";
 import { Icon } from "./components/ui/icon";
 

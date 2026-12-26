@@ -1,10 +1,15 @@
-import { createServer } from "node:http";
 import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { browserWindows } from "../../src/server/browser";
+
+import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+import { expect, test as baseTest } from "@playwright/test";
+
 import { renderFrame } from "../../src/app/canvas/map";
-import { test as baseTest, expect } from "@playwright/test";
+import plugin from "../../src/server";
+import { browserWindows } from "../../src/server/browser";
+import { board } from "../../src/server/history";
 import { demo } from "../../src/shared/examples/demo";
 import {
   browserBar,
@@ -12,9 +17,6 @@ import {
   type Patch,
   type Scene,
 } from "../../src/shared/scene";
-import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
-import plugin from "../../src/server";
-import { board } from "../../src/server/history";
 
 const isMac = process.platform === "darwin";
 const undoLabel = isMac ? "Undo · ⌘Z" : "Undo · Ctrl+Z";

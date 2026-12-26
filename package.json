@@ -53,6 +53,7 @@
     "eslint": "9.39.5",
     "eslint-plugin-jsx-a11y": "6.10.2",
     "eslint-plugin-react-hooks": "7.1.1",
+    "eslint-plugin-simple-import-sort": "14.0.0",
     "hono": "^4.11.9",
     "prettier": "3.10.3",
     "sonner": "^2.0.8",
@@ -66,8 +67,10 @@
     "build": "bb plugin build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run tests/unit",
-    "format": "prettier --check \"src/**/*.{ts,tsx,css}\" \"tests/**/*.{ts,tsx}\" \"*.mjs\" skills",
+    "format": "prettier --check src tests skills \"*.mjs\"",
+    "format:fix": "eslint . --fix --fix-type layout && prettier --write src tests skills \"*.mjs\"",
     "lint": "eslint . --max-warnings=0",
+    "check": "npm run format && npm run lint && npm run typecheck && npm test && npm run build",
     "e2e": "playwright test tests/e2e"
   }
 }

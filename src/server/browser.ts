@@ -1,12 +1,14 @@
 import { createRequire } from "node:module";
 import { join } from "node:path";
+
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { BrowserContext, CDPSession, Page } from "playwright-core";
 import { z } from "zod";
+
 import {
   browserBar,
-  browserSize,
   type BrowserNode,
+  browserSize,
   type Scene,
 } from "../shared/scene";
 

@@ -1,4 +1,5 @@
-import { memo, useId, useLayoutEffect, useRef, type ReactNode } from "react";
+import { memo, type ReactNode, useId, useLayoutEffect, useRef } from "react";
+
 import type { VectorNode } from "../../shared/scene";
 import type { Animation, Paint, Shape } from "../../shared/vector";
 

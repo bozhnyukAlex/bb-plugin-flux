@@ -1,14 +1,16 @@
 import { isDeepStrictEqual } from "node:util";
+
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+
 import {
   apply,
   checkRevision,
   empty,
-  position,
-  scene,
   type Patch,
+  position,
   type Scene,
+  scene,
 } from "../shared/scene";
 
 export const historyStep = z.strictObject({

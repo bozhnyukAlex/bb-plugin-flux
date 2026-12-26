@@ -2,13 +2,14 @@ import {
   createFakePluginHost,
   makeThreadResponse,
 } from "@get-bb/plugin-sdk/testing";
+import { expect, test } from "vitest";
+
+import { fit, route, zoom } from "../../src/app/canvas/geometry";
 import plugin from "../../src/server";
 import { board } from "../../src/server/history";
-import { vectors } from "../../src/shared/examples/vectors";
-import { test, expect } from "vitest";
 import { demo } from "../../src/shared/examples/demo";
+import { vectors } from "../../src/shared/examples/vectors";
 import { apply, empty, patch, scene } from "../../src/shared/scene";
-import { zoom, route, fit } from "../../src/app/canvas/geometry";
 
 const first = apply(empty, patch.parse({ ...demo, rev: 0 }));
 test("moving a node preserves its data and links", () => {

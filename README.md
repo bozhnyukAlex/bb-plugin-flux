@@ -46,10 +46,10 @@ Clone the repository and use Node.js 22.19 or later.
 
 ```sh
 npm ci
-npm run typecheck
-npm test
-npm run build
+npm run check
 bb plugin install .
 ```
+
+`npm run check` verifies formatting and types, runs ESLint and unit tests, and builds Flux. Use `npm run format:fix` to sort imports and format files. Run `npm run e2e` separately in a BB thread with Flux installed and Chrome available.
 
 After rebuilding, run `bb plugin reload flux`. See the [Flux skill](skills/flux/SKILL.md) for canvas commands, scene data, and animation examples.

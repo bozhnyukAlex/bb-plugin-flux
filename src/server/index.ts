@@ -1,10 +1,12 @@
-import { registerBrowser } from "./browser";
 import { randomUUID } from "node:crypto";
-import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
+
+import { type BbPluginApi, defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { patch, type Patch } from "../shared/scene";
-import { board, historyStep, sceneStore, type HistoryStep } from "./history";
+
 import { vectors } from "../shared/examples/vectors";
+import { type Patch, patch } from "../shared/scene";
+import { registerBrowser } from "./browser";
+import { board, type HistoryStep, historyStep, sceneStore } from "./history";
 
 const thread = z.string().regex(/^[A-Za-z0-9_-]{1,120}$/);
 export const rpcContract = defineRpcContract({

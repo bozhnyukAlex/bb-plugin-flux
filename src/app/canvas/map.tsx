@@ -1,13 +1,12 @@
 import {
+  type PointerEvent,
+  type RefObject,
   useEffect,
   useId,
   useRef,
   useState,
-  type PointerEvent,
-  type RefObject,
 } from "react";
-import { InsideBadge, Tile, Wire } from "./artwork";
-import { fit, zoom, type Point, type Camera } from "./geometry";
+
 import {
   browserBounds,
   type BrowserNode,
@@ -17,6 +16,8 @@ import {
 import { BrowserWindow } from "../browser/browser-window";
 import { Button } from "../components/ui/button";
 import { Icon, type IconName } from "../components/ui/icon";
+import { InsideBadge, Tile, Wire } from "./artwork";
+import { type Camera, fit, type Point, zoom } from "./geometry";
 
 export function Tool({
   icon,
