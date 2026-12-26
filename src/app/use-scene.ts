@@ -1,0 +1,106 @@
+import {
+  experimental_useTabVisible,
+  useRealtime,
+  useRealtimeConnectionState,
+  useRpc,
+} from "@get-bb/plugin-sdk/app";
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+
+import type { rpcContract } from "../server";
+import type { BoardState, HistoryStep } from "../server/history";
+import type { Patch } from "../shared/scene";
+import { renderFrame } from "./canvas/snapshot";
+
+type SceneOptions = {
+  threadId: string;
+  svg: RefObject<SVGSVGElement | null>;
+  onSay?: (text: string) => void;
+  report: (error: unknown) => void;
+};
+
+export function useScene({ threadId, svg, onSay, report }: SceneOptions) {
+  const rpc = useRpc<typeof rpcContract>();
+  const visible = experimental_useTabVisible();
+  const connection = useRealtimeConnectionState();
+  const [scene, setScene] = useState<BoardState>();
+  const pending = useRef<Promise<BoardState | undefined> | null>(null);
+
+  const accept = useCallback(
+    (next: BoardState) =>
+      setScene((old) => (old && old.rev > next.rev ? old : next)),
+    [],
+  );
+  const read = useCallback(async () => {
+    const result = await rpc.call("read", threadId);
+    accept(result);
+    return result;
+  }, [accept, rpc, threadId]);
+  useEffect(() => {
+    if (visible) void read().catch(report);
+  }, [read, visible, connection, report]);
+  useRealtime("change:" + threadId, (event) => {
+    if (!visible) return;
+    const info = event as { rev: number; speak: boolean };
+    void read().then((next) => {
+      if (
+        onSay &&
+        !document.hidden &&
+        info.speak &&
+        info.rev === next.rev &&
+        next.say
+      )
+        onSay(next.say);
+    }, report);
+  });
+  useRealtime("capture:" + threadId, (ticket) => {
+    if (
+      !visible ||
+      document.hidden ||
+      !svg.current ||
+      typeof ticket !== "string"
+    )
+      return;
+    void renderFrame(svg.current)
+      .then((png) => rpc.call("frame", { threadId, ticket, png }))
+      .catch(report);
+  });
+  // Chain rapid shortcuts to the result of our previous edit. Keep the
+  // original revision of a drag so it cannot overwrite a concurrent change.
+  function send(edit: Patch | HistoryStep["direction"]) {
+    const previous = pending.current;
+    const request = (async () => {
+      const current = previous ? await previous : scene;
+      if (!current) return;
+      if (edit === "undo" && !current.canUndo) return current;
+      if (edit === "redo" && !current.canRedo) return current;
+      report("");
+      const next =
+        typeof edit === "string"
+          ? await rpc.call("history", {
+              threadId,
+              edit: { rev: current.rev, direction: edit },
+            })
+          : await rpc.call("patch", { threadId, edit });
+      accept(next);
+      return next;
+    })()
+      .catch(async (e) => {
+        report(e);
+        await read().catch(report);
+        return undefined;
+      })
+      .finally(() => {
+        if (pending.current === request) pending.current = null;
+      });
+    pending.current = request;
+    return request;
+  }
+
+  return { scene, send, visible, connected: connection === "connected" };
+}

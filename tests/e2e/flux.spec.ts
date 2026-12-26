@@ -124,6 +124,59 @@ test("the BB panel supports gestures, selection, conflict handling and animation
     .toBe(true);
 });
 
+test("speech uses a local English voice and cancels playback when disabled", async ({
+  page,
+  flux,
+}) => {
+  const { BB_SERVER_URL: base, BB_THREAD_ID: id } = process.env;
+  if (!id || !base)
+    throw Error("Run this test in a BB thread with Flux installed");
+  await flux.patch({ ...demo, rev: 0 });
+  await page.goto(new URL("/threads/" + id, base).href, {
+    waitUntil: "domcontentloaded",
+  });
+  const speech = await page.evaluateHandle(() => {
+    const voices = [
+      { localService: false, lang: "en-US" },
+      { localService: true, lang: "fr-FR" },
+    ];
+    const calls: string[] = [];
+    Object.defineProperty(window, "SpeechSynthesisUtterance", {
+      value: class {
+        constructor(public text: string) {}
+      },
+    });
+    Object.defineProperty(window, "speechSynthesis", {
+      value: {
+        getVoices: () => voices,
+        speak: (msg: SpeechSynthesisUtterance) =>
+          calls.push(msg.voice?.lang + " " + msg.text),
+        cancel: () => calls.push("cancel"),
+      },
+    });
+    return { voices, calls };
+  });
+  await page.getByRole("button", { name: "Flux", exact: true }).click();
+  const root = page.locator(".flux-root");
+  await expect(root.locator(".flux-info")).toContainText(demo.say!);
+  const enable = root.getByLabel("Read agent updates aloud");
+  await enable.click();
+  await expect(root.getByRole("alert")).toContainText("local English voice");
+  expect(await speech.evaluate((state) => state.calls)).toEqual([]);
+
+  await speech.evaluate(({ voices }) =>
+    voices.push({ localService: true, lang: "en-GB" }),
+  );
+  await enable.click();
+  await expect(root.getByRole("alert")).toHaveCount(0);
+  await root.getByLabel("Turn off speech").click();
+  await expect(enable).toHaveAttribute("aria-pressed", "false");
+  expect(await speech.evaluate((state) => state.calls)).toEqual([
+    "en-GB " + demo.say,
+    "cancel",
+  ]);
+});
+
 test("zoom opens the targeted node at any depth", async ({ page, flux }) => {
   const { BB_SERVER_URL: base, BB_THREAD_ID: id } = process.env;
   if (!id || !base)
