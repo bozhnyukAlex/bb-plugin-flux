@@ -23,17 +23,20 @@ export function Tool({
   title,
   action,
   pressed,
+  disabled,
 }: {
   icon: IconName;
   title: string;
   action: () => void;
   pressed?: boolean;
+  disabled?: boolean;
 }) {
   return (
     <span title={title}>
       <Button
         aria-label={title}
         aria-pressed={pressed}
+        disabled={disabled}
         size="icon"
         variant="ghost"
         onClick={action}
@@ -208,6 +211,9 @@ export function MapView({
       return;
     }
     e.preventDefault();
+    e.currentTarget
+      .closest<HTMLElement>(".flux-root")
+      ?.focus({ preventScroll: true });
     drag.current = {
       pointer: e.pointerId,
       badge: !!(e.target as Element).closest("[data-inside]"),

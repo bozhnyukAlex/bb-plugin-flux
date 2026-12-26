@@ -1,3 +1,9 @@
+import {
+  createFakePluginHost,
+  makeThreadResponse,
+} from "@get-bb/plugin-sdk/testing";
+import plugin from "./server";
+import { board } from "./history";
 import { vectors } from "./vectors";
 import { test, expect } from "vitest";
 import { demo } from "./demo";
@@ -261,5 +267,153 @@ test("vector layers reject markup, external resources and invalid effects", () =
     expect(
       patch.safeParse({ rev: 0, nodes: [{ ...base, layers }] }).success,
     ).toBe(false);
+  }
+});
+
+test("ten agent patches can be undone and redone individually across a reload", async () => {
+  let host = createFakePluginHost({ pluginId: "flux" });
+  const threadId = "thr_drawing";
+  try {
+    plugin(host.bb);
+    const versions = Array.from({ length: 10 }, (_, i) => ({
+      ...vectors[0],
+      layers: [{ id: "paint", shapes: [{ type: "circle", r: i + 1 }] }],
+    }));
+    for (const [rev, node] of versions.entries()) {
+      const result = await host.harness.behavior.runCli(
+        ["patch", JSON.stringify({ rev, nodes: [node], say: "Drawing" })],
+        { threadId },
+      );
+      expect(result.exitCode).toBe(0);
+    }
+    const step = async (rev: number, direction: "undo" | "redo") =>
+      board.parse(
+        await host.harness.behavior.callRpc("history", {
+          threadId,
+          edit: { rev, direction },
+        }),
+      );
+    for (let i = 9; i >= 0; i--) {
+      const s = await step(19 - i, "undo");
+      expect(s.nodes).toEqual(i ? [versions[i - 1]] : []);
+      expect(s.canUndo).toBe(i > 0);
+      expect(s.canRedo).toBe(true);
+      if (i === 5) host = await host.harness.lifecycle.reload(plugin);
+    }
+    expect((await step(20, "undo")).rev).toBe(20);
+    for (let i = 0; i < 10; i++) {
+      const s = await step(20 + i, "redo");
+      expect(s.nodes).toEqual([versions[i]]);
+      expect(s.canRedo).toBe(i !== 9);
+    }
+    expect(host.harness.inspection.realtimeSignals.at(-1)).toEqual({
+      channel: "change:" + threadId,
+      payload: { rev: 30, speak: false },
+    });
+    const other = await host.harness.behavior.callRpc("read", "thr_other");
+    expect(other).toEqual({ ...empty, canUndo: false, canRedo: false });
+    await host.harness.behavior.emitThreadEvent("thread.deleted", {
+      thread: makeThreadResponse({ id: threadId }),
+    });
+    expect(await host.harness.behavior.callRpc("read", threadId)).toEqual(
+      other,
+    );
+  } finally {
+    await host.harness.lifecycle.dispose();
+  }
+});
+
+test("undo restores nested nodes, draw order and links after migrating a map", async () => {
+  const { bb, harness } = createFakePluginHost({ pluginId: "flux" });
+  const threadId = "thr_old";
+  try {
+    const db = bb.storage.database();
+    bb.storage.migrate(db, [
+      "CREATE TABLE scenes (thread TEXT PRIMARY KEY, body TEXT NOT NULL)",
+    ]);
+    db.prepare("INSERT INTO scenes VALUES(?,?)").run(
+      threadId,
+      JSON.stringify(inside),
+    );
+    plugin(bb);
+    const command = async (method: string, edit: object) =>
+      board.parse(await harness.behavior.callRpc(method, { threadId, edit }));
+    expect(await harness.behavior.callRpc("read", threadId)).toEqual({
+      ...inside,
+      canUndo: false,
+      canRedo: false,
+    });
+    const removed = await command("patch", {
+      rev: inside.rev,
+      drop: ["cache"],
+      nodes: [windowNode],
+      say: "Done",
+    });
+    expect(removed.nodes.map((n) => n.id)).not.toContain("logs");
+    const restored = await command("history", {
+      rev: removed.rev,
+      direction: "undo",
+    });
+    expect(restored).toEqual({
+      ...inside,
+      say: "Done",
+      rev: 4,
+      canUndo: false,
+      canRedo: true,
+    });
+    const redone = await command("history", {
+      rev: restored.rev,
+      direction: "redo",
+    });
+    expect(redone).toEqual({ ...removed, rev: 5 });
+  } finally {
+    await harness.lifecycle.dispose();
+  }
+});
+
+test("no-ops and conflicts preserve redo until the next edit", async () => {
+  const { bb, harness } = createFakePluginHost({ pluginId: "flux" });
+  try {
+    plugin(bb);
+    const threadId = "thr_branch";
+    const edit = async (input: object) =>
+      board.parse(
+        await harness.behavior.callRpc("patch", { threadId, edit: input }),
+      );
+    const step = async (rev: number, direction: "undo" | "redo") =>
+      board.parse(
+        await harness.behavior.callRpc("history", {
+          threadId,
+          edit: { rev, direction },
+        }),
+      );
+    const node = vectors[0];
+    await edit({ rev: 0, nodes: [node] });
+    await edit({ rev: 1, move: [{ id: node.id, x: 54, y: 38 }] });
+    const base = await step(2, "undo");
+    expect(base.nodes).toEqual([node]);
+    await expect(step(2, "undo")).rejects.toThrow(/map has changed/);
+    await expect(edit({ rev: 2, drop: [node.id] })).rejects.toThrow(
+      /map has changed/,
+    );
+    await expect(edit({ rev: 3, drop: ["missing"] })).rejects.toThrow();
+    const same = await edit({ rev: 3, nodes: [node], say: "Comment" });
+    const spoken = await edit({ rev: same.rev, say: "Text only" });
+    expect(spoken.canRedo).toBe(true);
+    const moved = await step(spoken.rev, "redo");
+    expect(moved.nodes).toEqual([{ ...node, x: 54, y: 38 }]);
+    expect(moved.say).toBe("Text only");
+    const back = await step(moved.rev, "undo");
+    const changed = await edit({
+      rev: back.rev,
+      nodes: [{ ...node, title: "Another version" }],
+    });
+    expect(changed.canRedo).toBe(false);
+    expect(await step(changed.rev, "redo")).toEqual(changed);
+    const undo = await step(changed.rev, "undo");
+    expect(undo.nodes).toEqual([node]);
+    expect((await step(undo.rev, "undo")).nodes).toEqual([]);
+  } finally {
+    await harness.lifecycle.dispose();
   }
 });

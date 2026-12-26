@@ -22,6 +22,13 @@
 .flux-root button:hover {
   background: #213343;
 }
+.flux-root button:disabled {
+  opacity: 0.35;
+  pointer-events: none;
+}
+.flux-root:focus {
+  outline: none;
+}
 .flux-root button[aria-pressed="true"] {
   color: #65f4d0;
 }
@@ -146,6 +153,8 @@
   background: #0f2828;
 }
 .flux-start {
+  position: absolute;
+  inset: 0;
   height: 100%;
   display: flex;
   align-items: center;

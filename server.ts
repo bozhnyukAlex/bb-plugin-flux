@@ -2,15 +2,20 @@ import { registerBrowser } from "./browser";
 import { randomUUID } from "node:crypto";
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { apply, empty, patch, scene, type Patch } from "./scene";
+import { patch, type Patch } from "./scene";
+import { board, historyStep, sceneStore, type HistoryStep } from "./history";
 import { vectors } from "./vectors";
 
 const thread = z.string().regex(/^[A-Za-z0-9_-]{1,120}$/);
 export const rpcContract = defineRpcContract({
-  read: { input: thread, output: scene },
+  read: { input: thread, output: board },
   patch: {
     input: z.strictObject({ threadId: thread, edit: patch }),
-    output: scene,
+    output: board,
+  },
+  history: {
+    input: z.strictObject({ threadId: thread, edit: historyStep }),
+    output: board,
   },
   frame: {
     input: z.strictObject({
@@ -26,36 +31,16 @@ export const rpcContract = defineRpcContract({
 });
 
 export default function plugin(bb: BbPluginApi) {
-  const db = bb.storage.database();
-  bb.storage.migrate(db, [
-    "CREATE TABLE scenes (thread TEXT PRIMARY KEY, body TEXT NOT NULL)",
-  ]);
-  const get = db.prepare<[string], { body: string }>(
-    "SELECT body FROM scenes WHERE thread=?",
-  );
-  const save = db.prepare(
-    "INSERT OR REPLACE INTO scenes(thread,body) VALUES (?,?)",
-  );
-  const remove = db.prepare("DELETE FROM scenes WHERE thread=?");
-  bb.events.on("thread.deleted", ({ thread }) => {
-    remove.run(thread.id);
-  });
-
-  function read(threadId: string) {
-    const row = get.get(threadId);
-    return row ? scene.parse(JSON.parse(row.body)) : empty;
-  }
+  const { read, state, commit, remove } = sceneStore(bb.storage);
+  bb.events.on("thread.deleted", ({ thread }) => remove(thread.id));
   registerBrowser(bb, read);
-  const commit = db.transaction((threadId: string, edit: Patch) => {
-    const next = apply(read(threadId), edit);
-    save.run(threadId, JSON.stringify(next));
-    return next;
-  });
-  function write(threadId: string, edit: Patch) {
+
+  function write(threadId: string, edit: Patch | HistoryStep) {
     const next = commit(threadId, edit);
+    if (next.rev === edit.rev) return next;
     bb.realtime.publish("change:" + threadId, {
       rev: next.rev,
-      speak: Boolean(edit.say),
+      speak: "say" in edit && Boolean(edit.say),
     });
     return next;
   }
@@ -86,7 +71,8 @@ export default function plugin(bb: BbPluginApi) {
     for (const task of pending.values()) task.finish();
   });
   bb.rpc.register(rpcContract, {
-    read: async (threadId) => read(threadId),
+    read: async (threadId) => state(threadId),
+    history: async ({ threadId, edit }) => write(threadId, edit),
     patch: async ({ threadId, edit }) => write(threadId, edit),
     frame: async ({ threadId, ticket, png }) => {
       const task = pending.get(ticket);

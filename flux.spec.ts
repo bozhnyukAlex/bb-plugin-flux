@@ -4,35 +4,68 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { browserWindows } from "./browser";
 import { renderFrame } from "./map";
-import { test, expect } from "@playwright/test";
+import { test as baseTest, expect } from "@playwright/test";
 import { demo } from "./demo";
-import { apply, browserBar, empty, patch } from "./scene";
+import { browserBar, empty, type Patch, type Scene } from "./scene";
+import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+import plugin from "./server";
+import { board } from "./history";
+
+// Real RPC handlers and SQLite in an isolated host, never the user's scene.
+const test = baseTest.extend<{
+  flux: { current: Scene; patch: (edit: Patch) => Promise<void> };
+}>({
+  flux: async ({ page }, runTest) => {
+    const { bb, harness } = createFakePluginHost({ pluginId: "flux" });
+    try {
+      plugin(bb);
+      const flux = {
+        current: empty,
+        async patch(edit: Patch) {
+          flux.current = board.parse(
+            await harness.behavior.callRpc("patch", {
+              threadId: process.env.BB_THREAD_ID,
+              edit,
+            }),
+          );
+        },
+      };
+      await page.route("**/plugins/flux/rpc/**", async (route) => {
+        const method = new URL(route.request().url()).pathname
+          .split("/")
+          .pop()!;
+        try {
+          const result = board.parse(
+            await harness.behavior.callRpc(
+              method,
+              route.request().postDataJSON(),
+            ),
+          );
+          flux.current = result;
+          await route.fulfill({ json: { ok: true, result } });
+        } catch (error) {
+          await route.fulfill({
+            status: 409,
+            json: { ok: false, error: { message: String(error) } },
+          });
+        }
+      });
+      await runTest(flux);
+    } finally {
+      await harness.lifecycle.dispose();
+    }
+  },
+});
 
 test.use({ channel: "chrome", viewport: { width: 1480, height: 940 } });
 test("the BB panel supports gestures, selection, conflict handling and animation controls", async ({
   page,
+  flux,
 }) => {
   const { BB_SERVER_URL: base, BB_THREAD_ID: id } = process.env;
   if (!id || !base)
     throw Error("Run this test in a BB thread with Flux installed");
-  // Exercise the real plugin UI without writing to the user's board.
-  let current = apply(empty, patch.parse({ ...demo, rev: 0 }));
-  let stale = false;
-  await page.route("**/plugins/flux/rpc/**", async (route) => {
-    const method = new URL(route.request().url()).pathname.split("/").pop();
-    if (method === "patch") {
-      if (stale)
-        return route.fulfill({
-          status: 409,
-          json: { ok: false, error: { message: "The map has changed" } },
-        });
-      current = apply(
-        current,
-        patch.parse(route.request().postDataJSON().edit),
-      );
-    } else if (method !== "read") return route.abort();
-    await route.fulfill({ json: { ok: true, result: current } });
-  });
+  await flux.patch({ ...demo, rev: 0 });
   await page.goto(new URL("/threads/" + id, base).href, {
     waitUntil: "domcontentloaded",
   });
@@ -58,12 +91,12 @@ test("the BB panel supports gestures, selection, conflict handling and animation
     await page.mouse.up();
   }
   await drag(36);
-  await expect.poll(() => current.rev).toBe(2);
-  expect(current.nodes[1].x).toBeGreaterThan(370);
-  stale = true;
+  await expect.poll(() => flux.current.rev).toBe(2);
+  expect(flux.current.nodes[1].x).toBeGreaterThan(370);
+  await flux.patch({ rev: 2, say: "Edit from another window" });
   await drag(-25);
   await expect(root.getByRole("alert")).toBeVisible();
-  expect(current.rev).toBe(2);
+  expect(flux.current.rev).toBe(3);
   await root.getByRole("button", { name: "Close", exact: true }).click();
   const zoom = root.locator(".flux-zoom");
   const initial = await zoom.innerText();
@@ -80,42 +113,36 @@ test("the BB panel supports gestures, selection, conflict handling and animation
     .toBe(true);
 });
 
-test("zoom opens the targeted node at any depth", async ({ page }) => {
+test("zoom opens the targeted node at any depth", async ({ page, flux }) => {
   const { BB_SERVER_URL: base, BB_THREAD_ID: id } = process.env;
   if (!id || !base)
     throw Error("Run this test in a BB thread with Flux installed");
-  const current = apply(
-    empty,
-    patch.parse({
-      ...demo,
-      rev: 0,
-      nodes: [
-        ...demo.nodes!,
-        {
-          id: "access_keys",
-          parent: "cache",
-          kind: "table",
-          x: 0,
-          y: 0,
-          title: "keys",
-          color: "mint",
-          columns: [{ name: "token_id", type: "uuid", key: "PK" }],
-        },
-        {
-          id: "fn",
-          parent: "access_keys",
-          kind: "function",
-          title: "verify()",
-          x: 0,
-          y: 0,
-          color: "ice",
-        },
-      ],
-    }),
-  );
-  await page.route("**/plugins/flux/rpc/**", (route) =>
-    route.fulfill({ json: { ok: true, result: current } }),
-  );
+  await flux.patch({
+    ...demo,
+    rev: 0,
+    nodes: [
+      ...demo.nodes!,
+      {
+        id: "access_keys",
+        parent: "cache",
+        kind: "table",
+        x: 0,
+        y: 0,
+        title: "keys",
+        color: "mint",
+        columns: [{ name: "token_id", type: "uuid", key: "PK" }],
+      },
+      {
+        id: "fn",
+        parent: "access_keys",
+        kind: "function",
+        title: "verify()",
+        x: 0,
+        y: 0,
+        color: "ice",
+      },
+    ],
+  });
   await page.goto(new URL("/threads/" + id, base).href, {
     waitUntil: "domcontentloaded",
   });
@@ -164,10 +191,57 @@ test("zoom opens the targeted node at any depth", async ({ page }) => {
   await page.mouse.wheel(0, -650);
   await expect(layer).toHaveAttribute("data-level", "");
   await expect(root.locator(".flux-zoom")).not.toHaveText(original);
+  expect(flux.current.rev).toBe(1);
+});
+
+test("rapid undo and redo keep the camera fixed even across an empty map", async ({
+  page,
+  flux,
+}) => {
+  const { BB_SERVER_URL: base, BB_THREAD_ID: id } = process.env;
+  if (!id || !base)
+    throw Error("Run this test in a BB thread with Flux installed");
+  const node = demo.nodes![0];
+  for (let rev = 0; rev < 10; rev++) {
+    await flux.patch({ rev, nodes: [{ ...node, x: rev * 10 }] });
+  }
+  await page.goto(new URL("/threads/" + id, base).href, {
+    waitUntil: "domcontentloaded",
+  });
+  await page.getByRole("button", { name: "Flux", exact: true }).click();
+  const root = page.locator(".flux-root");
+  const tile = root.locator("[data-node]");
+  await expect(tile).toHaveAttribute("transform", `translate(90 ${node.y})`);
+  const map = root.locator(".flux-map");
+  await root.getByLabel("Zoom in").click();
+  const box = (await map.boundingBox())!;
+  await page.mouse.move(box.x + 20, box.y + 30);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 50, box.y + 65, { steps: 4 });
+  await page.mouse.up();
+  const camera = () =>
+    tile.evaluate((el) => {
+      const m = (el.parentNode as SVGGElement).getScreenCTM()!;
+      return [m.a, m.e, m.f];
+    });
+  const view = await camera();
+  expect(flux.current.rev).toBe(10);
+  for (let i = 0; i < 3; i++) await page.keyboard.press("Meta+z");
+  await expect(tile).toHaveAttribute("transform", `translate(60 ${node.y})`);
+  expect(await camera()).toEqual(view);
+  for (let i = 0; i < 7; i++) await page.keyboard.press("Meta+z");
+  await expect(root.getByText("What would you like to explore?")).toBeVisible();
+  await expect(root.getByLabel("Undo · ⌘Z")).toBeDisabled();
+  for (let i = 0; i < 10; i++) await page.keyboard.press("Meta+Shift+z");
+  await expect(tile).toHaveAttribute("transform", `translate(90 ${node.y})`);
+  expect(await camera()).toEqual(view);
+  expect(flux.current.rev).toBe(30);
+  await expect(root.getByLabel("Redo · ⇧⌘Z")).toBeDisabled();
 });
 
 test("embedded Chrome supports input, scrolling, resizing without reloading and closing", async ({
   page,
+  flux,
 }) => {
   const { BB_SERVER_URL: base, BB_THREAD_ID: id } = process.env;
   if (!id || !base)
@@ -206,16 +280,7 @@ test("embedded Chrome supports input, scrolling, resizing without reloading and 
       height: 420,
       url: "http://127.0.0.1:" + addr.port,
     } as const;
-    let current = apply(empty, { rev: 0, nodes: [node] });
-    await page.route("**/plugins/flux/rpc/**", (route) => {
-      if (route.request().url().endsWith("/patch")) {
-        current = apply(
-          current,
-          patch.parse(route.request().postDataJSON().edit),
-        );
-      }
-      return route.fulfill({ json: { ok: true, result: current } });
-    });
+    await flux.patch({ rev: 0, nodes: [node] });
     await page.routeWebSocket(
       /\/plugins\/flux\/http\/browser\?/,
       async (ws) => {
@@ -252,6 +317,10 @@ test("embedded Chrome supports input, scrolling, resizing without reloading and 
     await page.mouse.click(box.x + box.width * 0.1, box.y + box.height * 0.1);
     await page.keyboard.type("flux");
     await expect.poll(color).toBe(1);
+    await page.keyboard.press("Meta+z");
+    await page.keyboard.press("Meta+Shift+z");
+    await expect.poll(color).toBe(1);
+    expect(flux.current.rev).toBe(1);
     const initial = await root.locator(".flux-zoom").innerText();
     await page.mouse.wheel(0, 200);
     await expect.poll(color).toBe(2);
@@ -261,12 +330,19 @@ test("embedded Chrome supports input, scrolling, resizing without reloading and 
     await page.mouse.down();
     await page.mouse.move(grip.x - 45, grip.y - 35, { steps: 5 });
     await page.mouse.up();
-    await expect.poll(() => current.rev).toBe(2);
-    const resized = current.nodes[0];
+    await expect.poll(() => flux.current.rev).toBe(2);
+    const resized = flux.current.nodes[0];
     if (resized.kind !== "browser") throw Error("Browser window not found");
     expect(resized.width).toBeLessThan(node.width);
     expect(resized.x - resized.width / 2).toBe(-node.width / 2);
     await expect(canvas).toHaveAttribute("width", String(resized.width));
+    await expect.poll(color).toBe(2);
+    await page.keyboard.press("Meta+z");
+    await expect(canvas).toHaveAttribute("width", String(node.width));
+    expect(flux.current.nodes[0]).toEqual(node);
+    await page.keyboard.press("Meta+Shift+z");
+    await expect(canvas).toHaveAttribute("width", String(resized.width));
+    expect(flux.current.nodes[0]).toEqual(resized);
     await expect.poll(color).toBe(2);
     await page.mouse.move(box.x + 20, box.y + 20);
     await page.mouse.wheel(0, -500);
@@ -285,7 +361,12 @@ test("embedded Chrome supports input, scrolling, resizing without reloading and 
     await expect.poll(color).toBe(2);
     await root.getByLabel("Close window").click();
     await expect(canvas).toHaveCount(0);
-    expect(current.nodes).toHaveLength(0);
+    expect(flux.current.nodes).toHaveLength(0);
+    await page.keyboard.press("Meta+z");
+    await expect(canvas).toHaveCount(1);
+    expect(flux.current.nodes).toEqual([resized]);
+    await root.getByLabel("Redo · ⇧⌘Z").click();
+    await expect(canvas).toHaveCount(0);
   } finally {
     await windows.dispose();
     site.close();
@@ -295,21 +376,13 @@ test("embedded Chrome supports input, scrolling, resizing without reloading and 
 
 test("the gallery keeps the map intact and adds a layered drawing that can pause on the current frame", async ({
   page,
+  flux,
 }) => {
   const { BB_SERVER_URL: base, BB_THREAD_ID: id } = process.env;
   if (!id || !base)
     throw Error("Run this test in a BB thread with Flux installed");
-  let current = apply(empty, patch.parse({ ...demo, rev: 0 }));
-  const before = current;
-  await page.route("**/plugins/flux/rpc/**", (route) => {
-    if (route.request().url().endsWith("/patch")) {
-      current = apply(
-        current,
-        patch.parse(route.request().postDataJSON().edit),
-      );
-    }
-    return route.fulfill({ json: { ok: true, result: current } });
-  });
+  await flux.patch({ ...demo, rev: 0 });
+  const before = flux.current;
   await page.goto(new URL("/threads/" + id, base).href, {
     waitUntil: "domcontentloaded",
   });
@@ -320,13 +393,13 @@ test("the gallery keeps the map intact and adds a layered drawing that can pause
   await root.getByLabel("Node gallery").click();
   await expect(gallery.getByRole("button")).toHaveCount(12);
   await gallery.getByRole("button", { name: "Queue", exact: true }).click();
-  expect(current).toEqual(before);
+  expect(flux.current).toEqual(before);
   await root.getByRole("button", { name: "Add to map" }).click();
   await expect(gallery).toHaveCount(0);
-  const node = current.nodes.at(-1)!;
+  const node = flux.current.nodes.at(-1)!;
   expect(node.kind).toBe("vector");
-  expect(current.nodes.slice(0, -1)).toEqual(before.nodes);
-  expect(current.links).toEqual(before.links);
+  expect(flux.current.nodes.slice(0, -1)).toEqual(before.nodes);
+  expect(flux.current.links).toEqual(before.links);
   const packet = map.locator('[data-layer="packet0"] path');
   const position = () =>
     packet.evaluate((el: SVGPathElement) => el.getCTM()!.e);
@@ -369,8 +442,21 @@ test("the gallery keeps the map intact and adds a layered drawing that can pause
     { steps: 4 },
   );
   await page.mouse.up();
-  await expect.poll(() => current.rev).toBe(3);
-  expect(current.nodes.at(-1)!.x).toBeLessThan(node.x);
+  await expect.poll(() => flux.current.rev).toBe(3);
+  expect(flux.current.nodes.at(-1)!.x).toBeLessThan(node.x);
+  const moved = flux.current.nodes.at(-1);
+  await root.getByLabel("Zoom in").click();
+  const zoom = await root.locator(".flux-zoom").innerText();
+  await page.keyboard.press("Meta+z");
+  await expect.poll(() => flux.current.nodes.at(-1)).toEqual(node);
+  await expect(root.locator(".flux-zoom")).toHaveText(zoom);
+  await page.keyboard.press("Meta+z");
+  await expect(block).toHaveCount(0);
+  expect(flux.current.nodes).toEqual(before.nodes);
+  await page.keyboard.press("Meta+Shift+z");
+  await page.keyboard.press("Meta+Shift+z");
+  await expect.poll(() => flux.current.nodes.at(-1)).toEqual(moved);
+  await expect(root.locator(".flux-zoom")).toHaveText(zoom);
   const toggle = page
     .getByTestId("app-page-header-content-row")
     .getByRole("button", { name: "Flux", exact: true });

@@ -1,4 +1,6 @@
 const paths = {
+  Undo: "M9 4 3 10l6 6M3 10h11a6 6 0 0 1 6 6v3",
+  Redo: "m15 4 6 6-6 6M21 10H10a6 6 0 0 0-6 6v3",
   Shapes: "M12 2l5 8H7ZM3 14h7v7H3Zm18 3.5a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0",
   Forward: "M4 12h16M13 5l7 7-7 7",
   Reload:

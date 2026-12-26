@@ -7,7 +7,8 @@ import {
   useRpc,
 } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "./server";
-import type { Patch, Scene, VectorNode } from "./scene";
+import type { BoardState, HistoryStep } from "./history";
+import type { Patch, VectorNode } from "./scene";
 import { vectors } from "./vectors";
 import { halfWidth } from "./geometry";
 import { Drawing } from "./drawing";
@@ -42,7 +43,8 @@ function Board({ threadId }: { threadId: string }) {
   const visible = experimental_useTabVisible();
   const connection = useRealtimeConnectionState();
   const composer = useComposer();
-  const [s, setScene] = useState<Scene>();
+  const [s, setScene] = useState<BoardState>();
+  const pending = useRef<Promise<BoardState | undefined> | null>(null);
   const [error, setError] = useState("");
   const [selected, select] = useState<string>();
   const [level, setLevel] = useState<Level>({});
@@ -59,7 +61,7 @@ function Board({ threadId }: { threadId: string }) {
     [],
   );
   const accept = useCallback(
-    (next: Scene) =>
+    (next: BoardState) =>
       setScene((old) => (old && old.rev > next.rev ? old : next)),
     [],
   );
@@ -100,14 +102,40 @@ function Board({ threadId }: { threadId: string }) {
       .then((png) => rpc.call("frame", { threadId, ticket, png }))
       .catch(report);
   });
-  async function send(edit: Patch) {
-    try {
+  // Chain rapid shortcuts to the result of our previous edit. Keep the
+  // original revision of a drag so it cannot overwrite a concurrent change.
+  function send(edit: Patch | HistoryStep["direction"]) {
+    const previous = pending.current;
+    const request = (async () => {
+      const current = previous ? await previous : s;
+      if (!current) return;
+      if (edit === "undo" && !current.canUndo) return current;
+      if (edit === "redo" && !current.canRedo) return current;
       setError("");
-      accept(await rpc.call("patch", { threadId, edit }));
-    } catch (e) {
-      report(e);
-      await read().catch(report);
-    }
+      const next =
+        typeof edit === "string"
+          ? await rpc.call("history", {
+              threadId,
+              edit: { rev: current.rev, direction: edit },
+            })
+          : await rpc.call("patch", { threadId, edit });
+      accept(next);
+      return next;
+    })()
+      .catch(async (e) => {
+        report(e);
+        await read().catch(report);
+        return undefined;
+      })
+      .finally(() => {
+        if (pending.current === request) pending.current = null;
+      });
+    pending.current = request;
+    return request;
+  }
+  function step(direction: HistoryStep["direction"]) {
+    host.current?.focus({ preventScroll: true });
+    void send(direction);
   }
   const parent = s?.nodes.find((n) => n.id === level.id);
   const children = s?.nodes.filter((n) => n.parent === level.id) ?? [];
@@ -126,13 +154,8 @@ function Board({ threadId }: { threadId: string }) {
       x: children.length ? right + 72 + sample.width / 2 : 0,
       y: children[0]?.y ?? 0,
     };
-    setError("");
-    accept(
-      await rpc.call("patch", {
-        threadId,
-        edit: { rev: s.rev, nodes: [node] },
-      }),
-    );
+    if (!(await send({ rev: s.rev, nodes: [node] }))) return;
+    host.current?.focus({ preventScroll: true });
     select(node.id);
     fitAll((i) => i + 1);
     choose(undefined);
@@ -169,7 +192,31 @@ function Board({ threadId }: { threadId: string }) {
     composer.focus();
   }
   return (
-    <div ref={host} className="flux-root">
+    <div
+      ref={host}
+      className="flux-root"
+      role="region"
+      aria-label="Flux"
+      tabIndex={-1}
+      onKeyDownCapture={(e) => {
+        if (
+          !visible ||
+          sample ||
+          e.defaultPrevented ||
+          e.nativeEvent.isComposing ||
+          e.altKey ||
+          !(e.metaKey || e.ctrlKey) ||
+          e.code !== "KeyZ" ||
+          (e.target as Element).closest(
+            "input,textarea,select,[contenteditable],canvas",
+          )
+        )
+          return;
+        e.preventDefault();
+        e.stopPropagation();
+        step(e.shiftKey ? "redo" : "undo");
+      }}
+    >
       <div className="flux-bar">
         {sample ? (
           <Tool
@@ -205,11 +252,25 @@ function Board({ threadId }: { threadId: string }) {
           </small>
         </div>
         {!sample && (
-          <Tool
-            icon="Shapes"
-            title="Node gallery"
-            action={() => choose(vectors[0])}
-          />
+          <>
+            <Tool
+              icon="Undo"
+              title="Undo · ⌘Z"
+              disabled={!s?.canUndo}
+              action={() => step("undo")}
+            />
+            <Tool
+              icon="Redo"
+              title="Redo · ⇧⌘Z"
+              disabled={!s?.canRedo}
+              action={() => step("redo")}
+            />
+            <Tool
+              icon="Shapes"
+              title="Node gallery"
+              action={() => choose(vectors[0])}
+            />
+          </>
         )}
         <Tool
           icon={voice ? "Volume2" : "VolumeX"}
@@ -243,10 +304,10 @@ function Board({ threadId }: { threadId: string }) {
         />
       </div>
       <div className="flux-stage">
-        {s && s.nodes.length > 0 ? (
+        {s && (
           <MapView
             fitRequest={fitRequest}
-            covered={!!sample}
+            covered={!!sample || !s.nodes.length}
             threadId={threadId}
             visibleTab={visible}
             key={level.id ?? ""}
@@ -257,21 +318,28 @@ function Board({ threadId }: { threadId: string }) {
             play={play && visible}
             selected={active?.id}
             select={select}
-            send={send}
+            send={async (edit) => {
+              host.current?.focus({ preventScroll: true });
+              await send(edit);
+            }}
           />
-        ) : s && !sample ? (
+        )}
+        {s && !s.nodes.length && !sample && (
           <div className="flux-start">
             <Icon name="Layers" />
             <strong>What would you like to explore?</strong>
             <span>Dictate a request in BB or open the example.</span>
             <Button
               variant="outline"
-              onClick={() => void send({ rev: s.rev, ...demo })}
+              onClick={() => {
+                host.current?.focus({ preventScroll: true });
+                void send({ rev: s.rev, ...demo });
+              }}
             >
               Show request path
             </Button>
           </div>
-        ) : null}
+        )}
         {sample && (
           <div className="flux-gallery">
             <div className="flux-samples">

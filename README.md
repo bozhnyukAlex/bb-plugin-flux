@@ -11,6 +11,14 @@ You and your agent work on the same map of your system. Select a service, drag i
 
 **Demo limitations.** The sample services, code, and metrics are fictional. Particles show flow direction. Their speed is set manually and does not measure load. BB handles dictation. Flux reads only the `say` field aloud. You can’t yet interrupt the agent mid-sentence to carry on a voice conversation.
 
+## Undo and redo
+
+Click the canvas to focus it. Press **⌘Z** to undo and **⇧⌘Z** to redo. The two arrows in the Flux header do the same thing. When you’re typing in chat or interacting with an embedded page, the editor or page handles these shortcuts.
+
+You and the agent share one history per thread. A drag or resize counts as one step when you release the mouse. Ten successive `bb flux patch` commands that change nodes or links count as ten steps. Undoing a deletion restores the node, its nested diagram, and its links. Restoring a browser window reopens its saved URL.
+
+Flux leaves zoom, pan, selection, navigation, and agent messages out of the history. Editing an element after an undo clears the redo stack. Flux stores history in SQLite starting when you install this version and deletes it with the thread.
+
 ## Vector nodes
 
 Click the triangle, square, and circle icon to open the **Node gallery**. Select a drawing, then click **Add to map** to place it to the right of the other nodes on the current level. **Ask** inserts the example’s name into your BB draft. The back arrow returns to the map without adding anything. Pause freezes the animation on the current frame.
@@ -88,4 +96,4 @@ npm run build
 bb plugin install .
 ```
 
-If you’ve already installed the plugin locally, run `bb plugin reload flux` after rebuilding. To run the end-to-end tests, use `npm run e2e` in a BB thread with Flux installed and Chrome available. The tests open the BB web client in a separate browser and intercept canvas RPC calls to preserve your layout.
+If you’ve already installed the plugin locally, run `bb plugin reload flux` after rebuilding. To run the end-to-end tests, use `npm run e2e` in a BB thread with Flux installed and Chrome available. The tests open the BB web client in a separate browser and route canvas RPC calls to an isolated test instance to preserve your layout.

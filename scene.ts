@@ -88,6 +88,7 @@ const link = z.strictObject({
   motion: z.enum(["flow", "fast", "still"]).optional(),
 });
 const revision = z.number().int().nonnegative();
+export const position = base.pick({ id: true, x: true, y: true });
 export const scene = z
   .strictObject({
     rev: revision,
@@ -160,10 +161,7 @@ export const patch = z
     source: scene.shape.source.optional(),
     nodes: z.array(node).max(120).optional(),
     links: z.array(link).max(250).optional(),
-    move: z
-      .array(base.pick({ id: true, x: true, y: true }))
-      .max(120)
-      .optional(),
+    move: z.array(position).max(120).optional(),
     drop: z.array(id).max(370).optional(),
     say: scene.shape.say.optional(),
   })
@@ -203,11 +201,15 @@ function upsert<T extends { id: string }>(items: T[], put: T[] = []) {
   return [...byId.values()];
 }
 
-export function apply(s: Scene, p: Patch): Scene {
-  if (s.rev !== p.rev)
+export function checkRevision(s: Scene, rev: number) {
+  if (s.rev !== rev)
     throw Error(
       "The map has changed. Run bb flux read, review the changes, and retry the patch.",
     );
+}
+
+export function apply(s: Scene, p: Patch): Scene {
+  checkRevision(s, p.rev);
   const drops = new Set(p.drop);
   for (const key of drops) {
     if (![...s.nodes, ...s.links].some((n) => n.id === key))
