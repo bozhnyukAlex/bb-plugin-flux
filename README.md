@@ -13,7 +13,7 @@ You and your agent work on the same map of your system. Select a service, drag i
 
 ## Undo and redo
 
-Click the canvas to focus it. Press **⌘Z** to undo and **⇧⌘Z** to redo. The two arrows in the Flux header do the same thing. When you’re typing in chat or interacting with an embedded page, the editor or page handles these shortcuts.
+Click the canvas to focus it. On macOS, press **⌘Z** to undo and **⇧⌘Z** to redo. On Windows and Linux, use **Ctrl+Z** and **Ctrl+Shift+Z**. The two arrows in the Flux header do the same thing. When you’re typing in chat or interacting with an embedded page, the editor or page handles these shortcuts.
 
 You and the agent share one history per thread. A drag or resize counts as one step when you release the mouse. Ten successive `bb flux patch` commands that change nodes or links count as ten steps. Undoing a deletion restores the node, its nested diagram, and its links. Restoring a browser window reopens its saved URL.
 

@@ -39,6 +39,7 @@ function say(text: string, report: (error: unknown) => void) {
 }
 
 function Board({ threadId }: { threadId: string }) {
+  const isMac = navigator.platform.startsWith("Mac");
   const rpc = useRpc<typeof rpcContract>();
   const visible = experimental_useTabVisible();
   const connection = useRealtimeConnectionState();
@@ -205,7 +206,7 @@ function Board({ threadId }: { threadId: string }) {
           e.defaultPrevented ||
           e.nativeEvent.isComposing ||
           e.altKey ||
-          !(e.metaKey || e.ctrlKey) ||
+          !(e.ctrlKey || (isMac && e.metaKey)) ||
           e.code !== "KeyZ" ||
           (e.target as Element).closest(
             "input,textarea,select,[contenteditable],canvas",
@@ -255,13 +256,13 @@ function Board({ threadId }: { threadId: string }) {
           <>
             <Tool
               icon="Undo"
-              title="Undo · ⌘Z"
+              title={isMac ? "Undo · ⌘Z" : "Undo · Ctrl+Z"}
               disabled={!s?.canUndo}
               action={() => step("undo")}
             />
             <Tool
               icon="Redo"
-              title="Redo · ⇧⌘Z"
+              title={isMac ? "Redo · ⇧⌘Z" : "Redo · Ctrl+Shift+Z"}
               disabled={!s?.canRedo}
               action={() => step("redo")}
             />

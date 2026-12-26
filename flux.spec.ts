@@ -11,6 +11,10 @@ import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import plugin from "./server";
 import { board } from "./history";
 
+const isMac = process.platform === "darwin";
+const undoLabel = isMac ? "Undo · ⌘Z" : "Undo · Ctrl+Z";
+const redoLabel = isMac ? "Redo · ⇧⌘Z" : "Redo · Ctrl+Shift+Z";
+
 // Real RPC handlers and SQLite in an isolated host, never the user's scene.
 const test = baseTest.extend<{
   flux: { current: Scene; patch: (edit: Patch) => Promise<void> };
@@ -226,17 +230,18 @@ test("rapid undo and redo keep the camera fixed even across an empty map", async
     });
   const view = await camera();
   expect(flux.current.rev).toBe(10);
-  for (let i = 0; i < 3; i++) await page.keyboard.press("Meta+z");
+  for (let i = 0; i < 3; i++) await page.keyboard.press("ControlOrMeta+z");
   await expect(tile).toHaveAttribute("transform", `translate(60 ${node.y})`);
   expect(await camera()).toEqual(view);
-  for (let i = 0; i < 7; i++) await page.keyboard.press("Meta+z");
+  for (let i = 0; i < 7; i++) await page.keyboard.press("ControlOrMeta+z");
   await expect(root.getByText("What would you like to explore?")).toBeVisible();
-  await expect(root.getByLabel("Undo · ⌘Z")).toBeDisabled();
-  for (let i = 0; i < 10; i++) await page.keyboard.press("Meta+Shift+z");
+  await expect(root.getByLabel(undoLabel)).toBeDisabled();
+  for (let i = 0; i < 10; i++)
+    await page.keyboard.press("ControlOrMeta+Shift+z");
   await expect(tile).toHaveAttribute("transform", `translate(90 ${node.y})`);
   expect(await camera()).toEqual(view);
   expect(flux.current.rev).toBe(30);
-  await expect(root.getByLabel("Redo · ⇧⌘Z")).toBeDisabled();
+  await expect(root.getByLabel(redoLabel)).toBeDisabled();
 });
 
 test("embedded Chrome supports input, scrolling, resizing without reloading and closing", async ({
@@ -317,8 +322,8 @@ test("embedded Chrome supports input, scrolling, resizing without reloading and 
     await page.mouse.click(box.x + box.width * 0.1, box.y + box.height * 0.1);
     await page.keyboard.type("flux");
     await expect.poll(color).toBe(1);
-    await page.keyboard.press("Meta+z");
-    await page.keyboard.press("Meta+Shift+z");
+    await page.keyboard.press("ControlOrMeta+z");
+    await page.keyboard.press("ControlOrMeta+Shift+z");
     await expect.poll(color).toBe(1);
     expect(flux.current.rev).toBe(1);
     const initial = await root.locator(".flux-zoom").innerText();
@@ -337,10 +342,10 @@ test("embedded Chrome supports input, scrolling, resizing without reloading and 
     expect(resized.x - resized.width / 2).toBe(-node.width / 2);
     await expect(canvas).toHaveAttribute("width", String(resized.width));
     await expect.poll(color).toBe(2);
-    await page.keyboard.press("Meta+z");
+    await page.keyboard.press("ControlOrMeta+z");
     await expect(canvas).toHaveAttribute("width", String(node.width));
     expect(flux.current.nodes[0]).toEqual(node);
-    await page.keyboard.press("Meta+Shift+z");
+    await page.keyboard.press("ControlOrMeta+Shift+z");
     await expect(canvas).toHaveAttribute("width", String(resized.width));
     expect(flux.current.nodes[0]).toEqual(resized);
     await expect.poll(color).toBe(2);
@@ -362,10 +367,10 @@ test("embedded Chrome supports input, scrolling, resizing without reloading and 
     await root.getByLabel("Close window").click();
     await expect(canvas).toHaveCount(0);
     expect(flux.current.nodes).toHaveLength(0);
-    await page.keyboard.press("Meta+z");
+    await page.keyboard.press("ControlOrMeta+z");
     await expect(canvas).toHaveCount(1);
     expect(flux.current.nodes).toEqual([resized]);
-    await root.getByLabel("Redo · ⇧⌘Z").click();
+    await root.getByLabel(redoLabel).click();
     await expect(canvas).toHaveCount(0);
   } finally {
     await windows.dispose();
@@ -447,14 +452,14 @@ test("the gallery keeps the map intact and adds a layered drawing that can pause
   const moved = flux.current.nodes.at(-1);
   await root.getByLabel("Zoom in").click();
   const zoom = await root.locator(".flux-zoom").innerText();
-  await page.keyboard.press("Meta+z");
+  await page.keyboard.press("ControlOrMeta+z");
   await expect.poll(() => flux.current.nodes.at(-1)).toEqual(node);
   await expect(root.locator(".flux-zoom")).toHaveText(zoom);
-  await page.keyboard.press("Meta+z");
+  await page.keyboard.press("ControlOrMeta+z");
   await expect(block).toHaveCount(0);
   expect(flux.current.nodes).toEqual(before.nodes);
-  await page.keyboard.press("Meta+Shift+z");
-  await page.keyboard.press("Meta+Shift+z");
+  await page.keyboard.press("ControlOrMeta+Shift+z");
+  await page.keyboard.press("ControlOrMeta+Shift+z");
   await expect.poll(() => flux.current.nodes.at(-1)).toEqual(moved);
   await expect(root.locator(".flux-zoom")).toHaveText(zoom);
   const toggle = page
