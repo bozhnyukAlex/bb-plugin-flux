@@ -46,6 +46,7 @@
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
+    "bb-app": "0.52.0",
     "better-sqlite3": "^13.0.3",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
@@ -67,8 +68,8 @@
     "build": "bb plugin build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run tests/unit",
-    "format": "prettier --check src tests skills \"*.mjs\"",
-    "format:fix": "eslint . --fix --fix-type layout && prettier --write src tests skills \"*.mjs\"",
+    "format": "prettier --check src tests skills .github/workflows \"*.mjs\"",
+    "format:fix": "eslint . --fix --fix-type layout && prettier --write src tests skills .github/workflows \"*.mjs\"",
     "lint": "eslint . --max-warnings=0",
     "check": "npm run format && npm run lint && npm run typecheck && npm test && npm run build",
     "e2e": "playwright test tests/e2e"
