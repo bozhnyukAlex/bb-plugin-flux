@@ -1,7 +1,9 @@
+import { registerBrowser } from "./browser";
 import { randomUUID } from "node:crypto";
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { apply, empty, patch, scene, type Patch } from "./scene";
+import { vectors } from "./vectors";
 
 const thread = z.string().regex(/^[A-Za-z0-9_-]{1,120}$/);
 export const rpcContract = defineRpcContract({
@@ -43,6 +45,7 @@ export default function plugin(bb: BbPluginApi) {
     const row = get.get(threadId);
     return row ? scene.parse(JSON.parse(row.body)) : empty;
   }
+  registerBrowser(bb, read);
   const commit = db.transaction((threadId: string, edit: Patch) => {
     const next = apply(read(threadId), edit);
     save.run(threadId, JSON.stringify(next));
@@ -96,6 +99,12 @@ export default function plugin(bb: BbPluginApi) {
     summary: "Manage the shared canvas for this thread. See the Flux skill.",
     commands: [
       {
+        name: "vector",
+        summary:
+          "List vector examples or pass an ID to get the full node as JSON",
+        usage: "bb flux vector [id]",
+      },
+      {
         name: "read",
         summary: "Read the scene and its revision as JSON",
         usage: "bb flux read",
@@ -114,6 +123,20 @@ export default function plugin(bb: BbPluginApi) {
     async run(argv, ctx) {
       const threadId = thread.parse(ctx.threadId);
       const [cmd, arg] = argv;
+      if (cmd === "vector" && argv.length <= 2) {
+        const result = arg
+          ? vectors.find((v) => v.id === arg)
+          : vectors.map(({ id, title, detail }) => ({ id, title, detail }));
+        if (!result)
+          return {
+            exitCode: 1,
+            stderr:
+              "Unknown example " +
+              arg +
+              ". Run bb flux vector to list examples.",
+          };
+        return { exitCode: 0, stdout: JSON.stringify(result) };
+      }
       if (cmd === "read" && argv.length === 1)
         return { exitCode: 0, stdout: JSON.stringify(read(threadId)) };
       if (cmd === "patch" && argv.length === 2) {
@@ -131,7 +154,7 @@ export default function plugin(bb: BbPluginApi) {
         return { exitCode: 0, stdout: await snapshot(threadId) };
       return {
         exitCode: 1,
-        stderr: "bb flux read | patch '<JSON>' | snapshot",
+        stderr: "bb flux read | patch '<JSON>' | snapshot | vector [id]",
       };
     },
   });

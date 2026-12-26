@@ -1,9 +1,34 @@
 import { z } from "zod";
+import { vectorFields } from "./vector";
 
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,48}$/);
 const title = z.string().trim().min(1).max(64);
 const coord = z.number().min(-50000).max(50000);
 const color = z.enum(["ice", "mint", "gold", "violet", "rose"]);
+export const browserBounds = {
+  minWidth: 360,
+  maxWidth: 1920,
+  minHeight: 240,
+  maxHeight: 1280,
+};
+export const browserSize = z.strictObject({
+  width: z.int().min(browserBounds.minWidth).max(browserBounds.maxWidth),
+  height: z.int().min(browserBounds.minHeight).max(browserBounds.maxHeight),
+});
+export const browserBar = 44;
+const pageUrl = z
+  .string()
+  .trim()
+  .max(4096)
+  .refine((value) => {
+    const u = URL.parse(value);
+    return (
+      u &&
+      (u.protocol === "https:" || u.protocol === "http:") &&
+      !u.username &&
+      !u.password
+    );
+  }, "Use an HTTP(S) URL without a username or password");
 const base = z.strictObject({
   id,
   parent: id.optional(),
@@ -15,6 +40,12 @@ const base = z.strictObject({
   detail: z.string().max(80).optional(),
 });
 const node = z.discriminatedUnion("kind", [
+  base.extend(vectorFields),
+  base.extend({
+    kind: z.literal("browser"),
+    url: pageUrl,
+    ...browserSize.shape,
+  }),
   base.extend({
     kind: z.literal("table"),
     columns: z
@@ -151,6 +182,8 @@ export const patch = z
 export type Scene = z.infer<typeof scene>;
 export type Item = Scene["nodes"][number];
 export type Table = Extract<Item, { kind: "table" }>;
+export type BrowserNode = Extract<Item, { kind: "browser" }>;
+export type VectorNode = Extract<Item, { kind: "vector" }>;
 export type Link = Scene["links"][number];
 export type Patch = z.infer<typeof patch>;
 export const empty: Scene = {

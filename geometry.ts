@@ -10,10 +10,12 @@ export function tableHeight(n: Table) {
 export function rowY(n: Table, i: number) {
   return -tableHeight(n) / 2 + 60 + (i + 0.5) * rowHeight;
 }
-function halfWidth(n: Item) {
+export function halfWidth(n: Item) {
+  if ("width" in n) return n.width / 2;
   return n.kind === "table" ? tableWidth / 2 : n.kind === "chart" ? 152 : 106;
 }
 function halfHeight(n: Item) {
+  if ("height" in n) return n.height / 2;
   return n.kind === "table" ? tableHeight(n) / 2 : 106;
 }
 
@@ -68,15 +70,9 @@ function port(n: Item, other: Item, column?: string) {
       side: true,
     };
   }
-  const w = n.kind === "table" ? tableWidth / 2 : n.kind === "chart" ? 146 : 64;
-  const h =
-    n.kind === "table"
-      ? tableHeight(n) / 2
-      : n.kind === "chart"
-        ? 89
-        : dy < 0
-          ? 79
-          : 98;
+  const box = "width" in n || n.kind === "table";
+  const w = box ? halfWidth(n) : n.kind === "chart" ? 146 : 64;
+  const h = box ? halfHeight(n) : n.kind === "chart" ? 89 : dy < 0 ? 79 : 98;
   if (Math.abs(dx) / w >= Math.abs(dy) / h)
     return { x: n.x + Math.sign(dx) * w, y: n.y, side: true };
   return { x: n.x, y: n.y + Math.sign(dy) * h, side: false };

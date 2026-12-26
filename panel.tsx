@@ -7,7 +7,11 @@ import {
   useRpc,
 } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "./server";
-import type { Patch, Scene } from "./scene";
+import type { Patch, Scene, VectorNode } from "./scene";
+import { vectors } from "./vectors";
+import { halfWidth } from "./geometry";
+import { Drawing } from "./drawing";
+import { colors } from "./artwork";
 import { MapView, Tool, renderFrame, type Level } from "./map";
 import { demo } from "./demo";
 import { Button } from "./components/ui/button";
@@ -42,6 +46,8 @@ function Board({ threadId }: { threadId: string }) {
   const [error, setError] = useState("");
   const [selected, select] = useState<string>();
   const [level, setLevel] = useState<Level>({});
+  const [sample, choose] = useState<VectorNode>();
+  const [fitRequest, fitAll] = useState(0);
   const [play, setPlay] = useState(
     () => !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
   );
@@ -110,6 +116,27 @@ function Board({ threadId }: { threadId: string }) {
   const active = s?.nodes.find(
     (n) => n.id === selected && n.parent === level.id,
   );
+  async function addVector() {
+    if (!s || !sample) return;
+    const right = Math.max(...children.map((n) => n.x + halfWidth(n)));
+    const node = {
+      ...sample,
+      id: sample.id + "_" + crypto.randomUUID().slice(0, 8),
+      ...(level.id ? { parent: level.id } : {}),
+      x: children.length ? right + 72 + sample.width / 2 : 0,
+      y: children[0]?.y ?? 0,
+    };
+    setError("");
+    accept(
+      await rpc.call("patch", {
+        threadId,
+        edit: { rev: s.rev, nodes: [node] },
+      }),
+    );
+    select(node.id);
+    fitAll((i) => i + 1);
+    choose(undefined);
+  }
   function navigate(to: Level) {
     select(undefined);
     setLevel({
@@ -131,35 +158,59 @@ function Board({ threadId }: { threadId: string }) {
       await document.exitFullscreen();
     const subject = active ?? parent;
     composer.insert(
-      subject
-        ? `On the Flux canvas, for “${subject.title}” (id=${subject.id}), `
-        : "On the Flux canvas, ",
+      sample
+        ? `In Flux, use “${sample.title}” (bb flux vector ${sample.id}) as a starting point and `
+        : subject
+          ? `On the Flux canvas, for “${subject.title}” (id=${subject.id}), `
+          : "On the Flux canvas, ",
       { at: "end", block: true },
     );
+    if (sample) choose(undefined);
     composer.focus();
   }
   return (
     <div ref={host} className="flux-root">
       <div className="flux-bar">
-        {level.back && (
+        {sample ? (
           <Tool
             icon="Back"
-            title="Up one level"
-            action={() => navigate(level.back!)}
+            title="Back to map"
+            action={() => choose(undefined)}
           />
+        ) : (
+          level.back && (
+            <Tool
+              icon="Back"
+              title="Up one level"
+              action={() => navigate(level.back!)}
+            />
+          )
         )}
         <div className="flux-heading">
           <strong>
-            {parent
-              ? parent.title + " · " + (tables ? "ER diagram" : children.length)
-              : (s?.title ?? "Flux")}
+            {sample
+              ? "Vector nodes"
+              : parent
+                ? parent.title +
+                  " · " +
+                  (tables ? "ER diagram" : children.length)
+                : (s?.title ?? "Flux")}
           </strong>
           <small>
-            {connection === "connected"
-              ? (parent?.inside ?? s?.source)
-              : "Connecting to BB…"}
+            {sample
+              ? vectors.length + " examples · choose a node"
+              : connection === "connected"
+                ? (parent?.inside ?? s?.source)
+                : "Connecting to BB…"}
           </small>
         </div>
+        {!sample && (
+          <Tool
+            icon="Shapes"
+            title="Node gallery"
+            action={() => choose(vectors[0])}
+          />
+        )}
         <Tool
           icon={voice ? "Volume2" : "VolumeX"}
           pressed={voice}
@@ -194,6 +245,10 @@ function Board({ threadId }: { threadId: string }) {
       <div className="flux-stage">
         {s && s.nodes.length > 0 ? (
           <MapView
+            fitRequest={fitRequest}
+            covered={!!sample}
+            threadId={threadId}
+            visibleTab={visible}
             key={level.id ?? ""}
             level={level}
             navigate={navigate}
@@ -204,7 +259,7 @@ function Board({ threadId }: { threadId: string }) {
             select={select}
             send={send}
           />
-        ) : s ? (
+        ) : s && !sample ? (
           <div className="flux-start">
             <Icon name="Layers" />
             <strong>What would you like to explore?</strong>
@@ -217,6 +272,27 @@ function Board({ threadId }: { threadId: string }) {
             </Button>
           </div>
         ) : null}
+        {sample && (
+          <div className="flux-gallery">
+            <div className="flux-samples">
+              {vectors.map((v) => (
+                <button
+                  type="button"
+                  key={v.id}
+                  aria-label={v.title}
+                  aria-pressed={sample.id === v.id}
+                  onClick={() => choose(v)}
+                  style={{ color: colors[v.color] }}
+                >
+                  <span>{v.id}</span>
+                  <svg aria-hidden="true" viewBox="-116 -102 232 204">
+                    <Drawing node={v} play={play && visible} />
+                  </svg>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
         {error && (
           <div role="alert" className="flux-error">
             <span>{error}</span>
@@ -226,10 +302,22 @@ function Board({ threadId }: { threadId: string }) {
       </div>
       <div className="flux-bottom">
         <div className="flux-info">
-          {active ? (
+          {sample ? (
+            <>
+              <strong>
+                {sample.title} · {sample.layers.length}{" "}
+                {sample.layers.length === 1 ? "layer" : "layers"}
+              </strong>
+              <small>{sample.detail}</small>
+            </>
+          ) : active ? (
             <>
               <strong>{active.title}</strong>
-              <small>{active.detail}</small>
+              <small>
+                {active.kind === "browser"
+                  ? "Drag the title bar to move. Drag the bottom-right corner to resize."
+                  : active.detail}
+              </small>
             </>
           ) : tables ? (
             <span>
@@ -241,6 +329,16 @@ function Board({ threadId }: { threadId: string }) {
             </span>
           )}
         </div>
+        {sample && (
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => void addVector().catch(report)}
+          >
+            <Icon name="Plus" />
+            Add to map
+          </Button>
+        )}
         <Button
           size="sm"
           variant="outline"

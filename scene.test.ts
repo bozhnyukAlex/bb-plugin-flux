@@ -1,3 +1,4 @@
+import { vectors } from "./vectors";
 import { test, expect } from "vitest";
 import { demo } from "./demo";
 import { apply, empty, patch, scene } from "./scene";
@@ -145,4 +146,120 @@ test("zooming out exits a large nested map even below 12% zoom", () => {
   expect(overview.k).toBeLessThan(0.12);
   const next = zoom(overview, { x: 200, y: 200 }, 0.75, overview.k);
   expect(next.k).toBeLessThan(overview.k * 0.8);
+});
+
+const windowNode = {
+  id: "latency",
+  title: "HTTP",
+  color: "gold",
+  kind: "browser",
+  x: 40,
+  y: 20,
+  width: 800,
+  height: 460,
+  url: "https://example.test/d/gw?viewPanel=3",
+} as const;
+test("fitting the map includes browser windows and one patch can resize and navigate them", () => {
+  const s = apply(empty, patch.parse({ rev: 0, nodes: [windowNode] }));
+  const cam = fit(s.nodes, { width: 828, height: 488 });
+  expect(cam.k).toBe(1);
+  expect(cam.x + windowNode.x).toBe(414);
+  const expanded = {
+    ...windowNode,
+    width: 1200,
+    url: "https://example.test/other",
+  };
+  const next = apply(s, patch.parse({ rev: 1, nodes: [expanded] }));
+  expect(next.nodes).toEqual([expanded]);
+  expect(fit(next.nodes, { width: 828, height: 488 }).k).toBeCloseTo(
+    800 / 1200,
+  );
+  expect(route(expanded, { ...windowNode, x: 1800 }).path).toMatch(/^M640 20 /);
+});
+test("browser windows require valid dimensions and HTTP(S) URLs without credentials", () => {
+  for (const invalid of [
+    { url: "file:///etc/hosts" },
+    { url: "javascript:alert(1)" },
+    { url: "data:text/plain,x" },
+    { url: "https://name:password@example.test" },
+    { url: "//example.test" },
+    { width: 0 },
+    { height: 450.1 },
+    { width: 9999 },
+  ]) {
+    expect(
+      patch.safeParse({ rev: 0, nodes: [{ ...windowNode, ...invalid }] })
+        .success,
+    ).toBe(false);
+  }
+});
+
+test("all vector examples can be edited as data", () => {
+  const board = apply(empty, patch.parse({ rev: 0, nodes: vectors }));
+  expect(board.nodes).toHaveLength(vectors.length);
+  const radar = vectors.find((n) => n.id === "radar")!;
+  const next = apply(
+    board,
+    patch.parse({
+      rev: 1,
+      nodes: [
+        {
+          ...radar,
+          layers: radar.layers.map((l) =>
+            l.id === "sweep"
+              ? {
+                  ...l,
+                  animations: [
+                    { type: "rotate", duration: 1, values: [0, 360] },
+                  ],
+                }
+              : l,
+          ),
+        },
+      ],
+    }),
+  );
+  expect(next.nodes.find((n) => n.id === "radar")).not.toEqual(radar);
+  expect(next.nodes.slice(1)).toEqual(board.nodes.slice(1));
+});
+test("custom drawings support their own sizes, connection points and nested nodes", () => {
+  const custom = { ...vectors[0], id: "custom", width: 370, height: 124 };
+  const s = apply(
+    empty,
+    patch.parse({
+      rev: 0,
+      nodes: [custom, { ...vectors[1], parent: "custom" }],
+    }),
+  );
+  expect(route(custom, { ...vectors[2], x: 600 }).path).toMatch(/^M185 0 /);
+  expect(fit([custom], { width: 398, height: 152 }).k).toBe(1);
+  expect(apply(s, { rev: 1, drop: ["custom"] }).nodes).toHaveLength(0);
+});
+test("vector layers reject markup, external resources and invalid effects", () => {
+  const base = vectors[0],
+    circle = { type: "circle", r: 8 };
+  const layer = { id: "ring", shapes: [circle] };
+  for (const layers of [
+    [layer, layer],
+    [{ ...layer, id: "" }],
+    ...[
+      { type: "script" },
+      { ...circle, onload: "alert(1)" },
+      { ...circle, fill: "url(https://example.org)" },
+      { type: "path", d: "M10 10<script/>" },
+    ].map((s) => [{ ...layer, shapes: [s] }]),
+    ...[
+      { type: "rotate", duration: 0, values: [0, 90] },
+      { type: "translate", duration: 2, values: [1, 2] },
+      { type: "opacity", duration: 2, values: [0, 10] },
+    ].map((effect) => [{ ...layer, animations: [effect] }]),
+    [
+      { ...layer, shapes: Array(160).fill(circle) },
+      { ...layer, id: "b", shapes: Array(100).fill(circle) },
+    ],
+  ]) {
+    expect(
+      patch.safeParse({ rev: 0, nodes: [{ ...base, layers }] }).success,
+    ).toBe(false);
+  }
 });

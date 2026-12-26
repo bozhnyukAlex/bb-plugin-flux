@@ -1,6 +1,12 @@
+import { createServer } from "node:http";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { browserWindows } from "./browser";
+import { renderFrame } from "./map";
 import { test, expect } from "@playwright/test";
 import { demo } from "./demo";
-import { apply, empty, patch } from "./scene";
+import { apply, browserBar, empty, patch } from "./scene";
 
 test.use({ channel: "chrome", viewport: { width: 1480, height: 940 } });
 test("the BB panel supports gestures, selection, conflict handling and animation controls", async ({
@@ -158,4 +164,223 @@ test("zoom opens the targeted node at any depth", async ({ page }) => {
   await page.mouse.wheel(0, -650);
   await expect(layer).toHaveAttribute("data-level", "");
   await expect(root.locator(".flux-zoom")).not.toHaveText(original);
+});
+
+test("embedded Chrome supports input, scrolling, resizing without reloading and closing", async ({
+  page,
+}) => {
+  const { BB_SERVER_URL: base, BB_THREAD_ID: id } = process.env;
+  if (!id || !base)
+    throw Error("Run this test in a BB thread with Flux installed");
+  const directory = await mkdtemp(join(tmpdir(), "flux-test-"));
+  const windows = browserWindows(() => directory);
+  let visits = 0;
+  const site = createServer((req, res) => {
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    if (req.url === "/next") {
+      res.end('<body style="background:#0000ff">Next</body>');
+      return;
+    }
+    if (req.url === "/") visits++;
+    res.end(`<!doctype html><style>
+      html{background:#ff0000;height:3000px}html:has(input:valid){background:#00ff00}
+      html.scrolled:has(input:valid){background:#0000ff}input{width:240px;height:60px}
+      a{display:block;width:180px;height:60px}
+      </style><input required pattern="flux"><a href="/next">Next</a><script>
+      onscroll=()=>document.documentElement.classList.toggle('scrolled',scrollY>0)
+      </script>`);
+  });
+  await new Promise<void>((resolve) => site.listen(0, "127.0.0.1", resolve));
+  try {
+    const addr = site.address();
+    if (!addr || typeof addr === "string") throw Error("No port assigned");
+    const node = {
+      id: "web",
+      kind: "browser",
+      x: 0,
+      y: 0,
+      title: "Test",
+      color: "ice",
+      width: 720,
+      height: 420,
+      url: "http://127.0.0.1:" + addr.port,
+    } as const;
+    let current = apply(empty, { rev: 0, nodes: [node] });
+    await page.route("**/plugins/flux/rpc/**", (route) => {
+      if (route.request().url().endsWith("/patch")) {
+        current = apply(
+          current,
+          patch.parse(route.request().postDataJSON().edit),
+        );
+      }
+      return route.fulfill({ json: { ok: true, result: current } });
+    });
+    await page.routeWebSocket(
+      /\/plugins\/flux\/http\/browser\?/,
+      async (ws) => {
+        const session = windows.connect(node);
+        const client = {
+          readyState: 1,
+          send: (data: string | Uint8Array) =>
+            ws.send(typeof data === "string" ? data : Buffer.from(data)),
+          close: (code?: number, reason?: string) =>
+            void ws.close({ code, reason }),
+        };
+        ws.onMessage((data) => session.onMessage!(client, data));
+        ws.onClose(() => session.onClose!(client, { code: 1000, reason: "" }));
+        await session.onOpen!(client);
+      },
+    );
+    await page.goto(new URL("/threads/" + id, base).href, {
+      waitUntil: "domcontentloaded",
+    });
+    await page.getByRole("button", { name: "Flux", exact: true }).click();
+    const root = page.locator(".flux-root");
+    const canvas = root.locator(".flux-viewport canvas");
+    const color = () =>
+      canvas.evaluate((el: HTMLCanvasElement) => {
+        const [r, g, b] = el
+          .getContext("2d")!
+          .getImageData(300, 100, 1, 1).data;
+        return [r, g, b].findIndex(
+          (x, i, channels) => x > 200 && channels[(i + 1) % 3] < 50,
+        );
+      });
+    await expect.poll(color).toBe(0);
+    const box = (await canvas.boundingBox())!;
+    await page.mouse.click(box.x + box.width * 0.1, box.y + box.height * 0.1);
+    await page.keyboard.type("flux");
+    await expect.poll(color).toBe(1);
+    const initial = await root.locator(".flux-zoom").innerText();
+    await page.mouse.wheel(0, 200);
+    await expect.poll(color).toBe(2);
+    await expect(root.locator(".flux-zoom")).toHaveText(initial);
+    const grip = (await root.locator("[data-resize]").boundingBox())!;
+    await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(grip.x - 45, grip.y - 35, { steps: 5 });
+    await page.mouse.up();
+    await expect.poll(() => current.rev).toBe(2);
+    const resized = current.nodes[0];
+    if (resized.kind !== "browser") throw Error("Browser window not found");
+    expect(resized.width).toBeLessThan(node.width);
+    expect(resized.x - resized.width / 2).toBe(-node.width / 2);
+    await expect(canvas).toHaveAttribute("width", String(resized.width));
+    await expect.poll(color).toBe(2);
+    await page.mouse.move(box.x + 20, box.y + 20);
+    await page.mouse.wheel(0, -500);
+    await expect.poll(color).toBe(1);
+    expect(visits).toBe(1);
+    await root.getByLabel("Fit window").click();
+    const focused = (await canvas.boundingBox())!;
+    await page.mouse.click(
+      focused.x + (focused.width * 40) / resized.width,
+      focused.y + (focused.height * 97) / (resized.height - browserBar),
+    );
+    await expect.poll(color).toBe(2);
+    await root.getByLabel("Go back").click();
+    await expect.poll(color).toBe(1);
+    await root.getByLabel("Go forward").click();
+    await expect.poll(color).toBe(2);
+    await root.getByLabel("Close window").click();
+    await expect(canvas).toHaveCount(0);
+    expect(current.nodes).toHaveLength(0);
+  } finally {
+    await windows.dispose();
+    site.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("the gallery keeps the map intact and adds a layered drawing that can pause on the current frame", async ({
+  page,
+}) => {
+  const { BB_SERVER_URL: base, BB_THREAD_ID: id } = process.env;
+  if (!id || !base)
+    throw Error("Run this test in a BB thread with Flux installed");
+  let current = apply(empty, patch.parse({ ...demo, rev: 0 }));
+  const before = current;
+  await page.route("**/plugins/flux/rpc/**", (route) => {
+    if (route.request().url().endsWith("/patch")) {
+      current = apply(
+        current,
+        patch.parse(route.request().postDataJSON().edit),
+      );
+    }
+    return route.fulfill({ json: { ok: true, result: current } });
+  });
+  await page.goto(new URL("/threads/" + id, base).href, {
+    waitUntil: "domcontentloaded",
+  });
+  await page.getByRole("button", { name: "Flux", exact: true }).click();
+  const root = page.locator(".flux-root");
+  const gallery = root.locator(".flux-gallery");
+  const map = root.locator(".flux-map");
+  await root.getByLabel("Node gallery").click();
+  await expect(gallery.getByRole("button")).toHaveCount(12);
+  await gallery.getByRole("button", { name: "Queue", exact: true }).click();
+  expect(current).toEqual(before);
+  await root.getByRole("button", { name: "Add to map" }).click();
+  await expect(gallery).toHaveCount(0);
+  const node = current.nodes.at(-1)!;
+  expect(node.kind).toBe("vector");
+  expect(current.nodes.slice(0, -1)).toEqual(before.nodes);
+  expect(current.links).toEqual(before.links);
+  const packet = map.locator('[data-layer="packet0"] path');
+  const position = () =>
+    packet.evaluate((el: SVGPathElement) => el.getCTM()!.e);
+  await expect(packet).toHaveCount(1);
+  const first = await position();
+  await expect
+    .poll(async () => Math.abs((await position()) - first))
+    .toBeGreaterThan(1);
+  await root.getByLabel("Pause animations").click();
+  await expect
+    .poll(() =>
+      packet.evaluate((el: SVGPathElement) =>
+        el.ownerSVGElement!.animationsPaused(),
+      ),
+    )
+    .toBe(true);
+  const stopped = await position();
+  const frameErrors: string[] = [];
+  page.on("console", (msg) => {
+    if (msg.type() === "error" && msg.text().includes("attribute transform"))
+      frameErrors.push(msg.text());
+  });
+  const pausedFrame = await map.evaluate(renderFrame);
+  await page.waitForTimeout(300);
+  expect(await position()).toBeCloseTo(stopped, 3);
+  expect((await map.evaluate(renderFrame)) === pausedFrame).toBe(true);
+  expect(frameErrors).toEqual([]);
+  await root.getByLabel("Resume animations").click();
+  await expect
+    .poll(async () => Math.abs((await position()) - stopped))
+    .toBeGreaterThan(1);
+  expect((await map.evaluate(renderFrame)) === pausedFrame).toBe(false);
+  const block = map.locator('[data-node="' + node.id + '"]');
+  const box = (await block.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(
+    box.x + box.width / 2 - 26,
+    box.y + box.height / 2 + 50,
+    { steps: 4 },
+  );
+  await page.mouse.up();
+  await expect.poll(() => current.rev).toBe(3);
+  expect(current.nodes.at(-1)!.x).toBeLessThan(node.x);
+  const toggle = page
+    .getByTestId("app-page-header-content-row")
+    .getByRole("button", { name: "Flux", exact: true });
+  // BB keeps hidden tabs mounted. Check the actual animation on hide and reveal.
+  await toggle.click();
+  await expect(map).toHaveAttribute("data-animate", "false");
+  await toggle.click();
+  await expect(map).toHaveAttribute("data-animate", "true");
+  const resumed = await position();
+  await expect
+    .poll(async () => Math.abs((await position()) - resumed))
+    .toBeGreaterThan(1);
 });

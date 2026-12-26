@@ -11,6 +11,14 @@ You and your agent work on the same map of your system. Select a service, drag i
 
 **Demo limitations.** The sample services, code, and metrics are fictional. Particles show flow direction. Their speed is set manually and does not measure load. BB handles dictation. Flux reads only the `say` field aloud. You can’t yet interrupt the agent mid-sentence to carry on a voice conversation.
 
+## Vector nodes
+
+Click the triangle, square, and circle icon to open the **Node gallery**. Select a drawing, then click **Add to map** to place it to the right of the other nodes on the current level. **Ask** inserts the example’s name into your BB draft. The back arrow returns to the map without adding anything. Pause freezes the animation on the current frame.
+
+Try “Draw a queue with three lanes. Make the gold packets in the top lane move twice as fast.” Or ask “Create a node with six orbits around a core. Zooming in should reveal a diagram of the replicas.” The agent can draw a node from scratch, add layers, or change a layer’s animation without editing the plugin code.
+
+Each example is a plain JSON object describing a `vector` node. Run `bb flux vector` to list the examples or `bb flux vector radar` to get the radar’s layer definitions. The readings and animations in the gallery are illustrative. The [Flux skill](skills/flux/SKILL.md#vector-nodes) describes the drawing format.
+
 ## Nested diagrams
 
 The badge on a node shows how many objects it contains. Hover over the node and zoom in with the mouse wheel or a trackpad pinch. You can also click the badge, double-click the node, or select it and press **Enter**. To go back, zoom out past the overview or click the back arrow in the header. Flux remembers your position on the parent map.
@@ -18,6 +26,18 @@ The badge on a node shows how many objects it contains. Hover over the node and 
 Ask the agent to “Show an ER diagram inside PostgreSQL based on the database migrations.” It creates child nodes using the `parent` field. You can also put a call chain inside a service or a runtime chart inside a function. Each level has its own layout. **Ask** includes the selected node’s ID or, if nothing is selected, the ID of the parent you’re exploring.
 
 In tables, **PK** marks a primary key, **UQ** identifies columns that share a unique constraint, **FK** marks a foreign key, and **?** means the column accepts `NULL`. Hover over a column to see its full name and type.
+
+## Browser windows on the canvas
+
+Try “Open the gateway latency chart in a Grafana window to the right of the service.” The agent finds the URL and adds a window. Follow up with “Drag the right edge out until the window is 1,200 pixels wide, then open GitLab below it.”
+
+- Drag the title bar to move a window. Drag the bottom-right corner to resize it. The fit button in the title bar fills the panel with that window. The fit button next to the zoom controls brings the whole map back into view.
+- Click inside the page to type. The mouse wheel scrolls the page when the pointer is over it and zooms the map elsewhere. The title bar has back, forward, and reload buttons. Click **×** to remove the window from the map.
+- Moving or resizing a window keeps the current page open. Hiding its level or the Flux tab closes the connection. When you return, Flux opens the original URL.
+
+Install Google Chrome on the machine running the BB server. Flux launches Chrome through Playwright with a separate profile in the plugin’s data directory. Sign in inside the window. **All Flux windows and threads on that server share the same Chrome profile.** Keep this in mind when giving someone access to your BB instance.
+
+Flux streams page frames and sends user input over a BB WebSocket. The map’s JSON stores the original URL, so keep secrets out of links. The agent’s snapshot shows only the window frame, title, and domain.
 
 ## What to ask the agent
 
@@ -44,7 +64,7 @@ This comparison draws on documentation, project descriptions, and the BB marketp
 
 ## How the prototype works
 
-Flux uses a BB panel, TypeScript, React, and SVG. A single scene combines flows, charts, and code. Each link can animate independently. The interactive map and its snapshot use the same SVG markup. The agent sends typed data. Flux does not execute arbitrary HTML or scripts. It supports clients, services, databases, compute nodes, functions, classes, tables, and line charts.
+Flux uses a BB panel, TypeScript, React, and SVG. A single scene combines flows, charts, code, and browser windows. Each link can animate independently. The agent sends typed data. Web pages run their scripts in Chrome, which streams frames to the canvas.
 
 - `bb flux read` returns the current thread’s scene as JSON. `bb flux patch` updates individual objects by ID and requires the current revision. Each call saves its changes atomically. See the [agent skill](skills/flux/SKILL.md) for the format and examples.
 - Flux stores the map in SQLite on the BB server and deletes it with the thread. After each write, BB notifies the open panel. Each window has its own zoom level. Pause and speech controls apply only to the current panel.

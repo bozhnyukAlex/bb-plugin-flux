@@ -1,8 +1,9 @@
 import { useId, useState } from "react";
+import { Drawing } from "./drawing";
 import type { Item, Link, Table } from "./scene";
 import { route, tableHeight, tableWidth, rowHeight, rowY } from "./geometry";
 
-const colors = {
+export const colors = {
   ice: "#79caff",
   mint: "#57f7d0",
   violet: "#be9bff",
@@ -467,17 +468,21 @@ function TableCard({ n, active }: { n: Table; active: boolean }) {
 
 export function InsideBadge({ item, count }: { item: Item; count: number }) {
   const x =
-    item.kind === "table"
-      ? tableWidth / 2 - 25
-      : item.kind === "chart"
-        ? 121
-        : 66;
+    "width" in item
+      ? item.width / 2 - 25
+      : item.kind === "table"
+        ? tableWidth / 2 - 25
+        : item.kind === "chart"
+          ? 121
+          : 66;
   const y =
-    item.kind === "table"
-      ? -tableHeight(item) / 2 - 8
-      : item.kind === "chart"
-        ? -87
-        : -52;
+    "height" in item
+      ? -item.height / 2 - 8
+      : item.kind === "table"
+        ? -tableHeight(item) / 2 - 8
+        : item.kind === "chart"
+          ? -87
+          : -52;
   return (
     <g
       data-inside=""
@@ -517,8 +522,60 @@ export function InsideBadge({ item, count }: { item: Item; count: number }) {
   );
 }
 
-export function Tile({ item: n, active }: { item: Item; active: boolean }) {
+export function Tile({
+  item: n,
+  active,
+  play,
+}: {
+  item: Item;
+  active: boolean;
+  play: boolean;
+}) {
   const id = useId();
+  if (n.kind === "vector")
+    return (
+      <g color={colors[n.color]}>
+        <title>{[n.title, n.detail].filter(Boolean).join(" · ")}</title>
+        <rect
+          x={-n.width / 2}
+          y={-n.height / 2}
+          width={n.width}
+          height={n.height}
+          rx={8}
+          fill="transparent"
+          stroke={active ? "currentColor" : "none"}
+          strokeDasharray="5 4"
+        />
+        <Drawing node={n} play={play} />
+      </g>
+    );
+  if (n.kind === "browser")
+    return (
+      <g color={colors[n.color]}>
+        <rect
+          x={-n.width / 2 - 1}
+          y={-n.height / 2 - 1}
+          width={n.width + 2}
+          height={n.height + 2}
+          fill="#0c1421"
+          stroke="currentColor"
+          strokeOpacity={active ? 1 : 0.6}
+          strokeWidth={active ? 3 : 1.5}
+          rx={15}
+        />
+        <text
+          textAnchor="middle"
+          fill="currentColor"
+          fontWeight={600}
+          fontSize={18}
+        >
+          {n.title}
+        </text>
+        <text textAnchor="middle" fill="#91abbd" y={26} fontSize={14}>
+          {new URL(n.url).host}
+        </text>
+      </g>
+    );
   if (n.kind === "table") return <TableCard n={n} active={active} />;
   return (
     <g color={colors[n.color]}>

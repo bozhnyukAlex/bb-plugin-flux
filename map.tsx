@@ -8,7 +8,13 @@ import {
 } from "react";
 import { InsideBadge, Tile, Wire } from "./artwork";
 import { fit, zoom, type Point, type Camera } from "./geometry";
-import type { Patch, Scene } from "./scene";
+import {
+  browserBounds,
+  type BrowserNode,
+  type Patch,
+  type Scene,
+} from "./scene";
+import { BrowserWindow } from "./browser-window";
 import { Button } from "./components/ui/button";
 import { Icon, type IconName } from "./components/ui/icon";
 
@@ -44,6 +50,7 @@ type Drag = {
   start: Point;
   cam: Camera;
   node?: Point & { id: string };
+  resize?: BrowserNode;
   rev: number;
 };
 export type Level = {
@@ -55,6 +62,10 @@ export type Level = {
   changedAt?: number;
 };
 type Props = {
+  fitRequest: number;
+  covered: boolean;
+  threadId: string;
+  visibleTab: boolean;
   s: Scene;
   level: Level;
   navigate: (to: Level) => void;
@@ -70,6 +81,10 @@ const offset = (el: SVGSVGElement, p: { clientX: number; clientY: number }) => {
   return { x: p.clientX - r.left, y: p.clientY - r.top };
 };
 export function MapView({
+  fitRequest,
+  covered,
+  threadId,
+  visibleTab,
   s,
   level,
   navigate,
@@ -83,8 +98,13 @@ export function MapView({
     glow = useId();
   const [size, resize] = useState({ width: 1, height: 1 });
   const [view, setView] = useState<Camera | null>(level.view ?? null);
+  const [lastFit, setLastFit] = useState(fitRequest);
+  if (fitRequest !== lastFit) {
+    setLastFit(fitRequest);
+    setView(null);
+  }
   const [transition] = useState(play ? level.direction : undefined);
-  const [preview, setPreview] = useState<Drag["node"]>();
+  const [preview, setPreview] = useState<Drag["node"] | BrowserNode>();
   const drag = useRef<Drag | null>(null);
   const gesture = useRef<{ at: number; view: Camera | null } | null>(null);
   const settling = useRef(level.changedAt);
@@ -92,10 +112,11 @@ export function MapView({
   for (const n of s.nodes)
     if (n.parent) counts.set(n.parent, (counts.get(n.parent) ?? 0) + 1);
   const visible = s.nodes.filter((n) => n.parent === level.id);
-  const fitted = fit(visible, {
+  const usable = {
     width: size.width,
     height: Math.max(1, size.height - 46),
-  });
+  };
+  const fitted = fit(visible, usable);
   const cam = view ?? fitted;
   const nodes = preview
     ? visible.map((n) => (n.id === preview.id ? { ...n, ...preview } : n))
@@ -179,10 +200,14 @@ export function MapView({
 
   function down(e: PointerEvent<SVGSVGElement>) {
     if (drag.current || e.button !== 0) return;
-    e.preventDefault();
     const tile = (e.target as Element).closest("[data-node]");
     const key = tile?.getAttribute("data-node");
     const node = key ? byId.get(key) : undefined;
+    if ((e.target as Element).closest("button,canvas")) {
+      if (node) select(node.id);
+      return;
+    }
+    e.preventDefault();
     drag.current = {
       pointer: e.pointerId,
       badge: !!(e.target as Element).closest("[data-inside]"),
@@ -190,6 +215,11 @@ export function MapView({
       cam,
       rev: s.rev,
       node: node ? { id: node.id, x: node.x, y: node.y } : undefined,
+      resize:
+        node?.kind === "browser" &&
+        (e.target as Element).closest("[data-resize]")
+          ? node
+          : undefined,
     };
     (tile ?? e.currentTarget).setPointerCapture(e.pointerId);
   }
@@ -210,6 +240,32 @@ export function MapView({
     }
     if (!d.node) {
       setView({ ...d.cam, x: d.cam.x + dx, y: d.cam.y + dy });
+      return;
+    }
+    if (d.resize) {
+      const n = d.resize;
+      const { minWidth, maxWidth, minHeight, maxHeight } = browserBounds;
+      const width = Math.min(
+        maxWidth,
+        Math.max(minWidth, n.width + Math.round(dx / d.cam.k)),
+      );
+      const height = Math.min(
+        maxHeight,
+        Math.max(minHeight, n.height + Math.round(dy / d.cam.k)),
+      );
+      const next = {
+        ...n,
+        width,
+        height,
+        x: n.x + (width - n.width) / 2,
+        y: n.y + (height - n.height) / 2,
+      };
+      setPreview(next);
+      setView(d.cam);
+      if (done)
+        void send({ rev: d.rev, nodes: [next] }).finally(() =>
+          setPreview((current) => (current === next ? undefined : current)),
+        );
       return;
     }
     const moved = {
@@ -233,7 +289,7 @@ export function MapView({
   }
   const pitch = 28 * cam.k * Math.max(1, Math.ceil(0.5 / cam.k));
   return (
-    <>
+    <div className="flux-canvas" inert={covered}>
       <svg
         ref={svg}
         className="flux-map"
@@ -305,16 +361,22 @@ export function MapView({
               <g
                 key={n.id}
                 data-node={n.id}
-                role="button"
+                role={n.kind === "browser" ? "group" : "button"}
                 aria-label={n.title}
-                aria-pressed={selected === n.id}
+                aria-pressed={
+                  n.kind === "browser" ? undefined : selected === n.id
+                }
                 tabIndex={0}
                 transform={"translate(" + n.x + " " + n.y + ")"}
                 onClick={(e) => {
                   if (e.detail === 0) select(n.id);
                 }}
-                onDoubleClick={() => enter(n.id, view)}
+                onDoubleClick={(e) => {
+                  if (!(e.target as Element).closest("button,canvas"))
+                    enter(n.id, view);
+                }}
                 onKeyDown={(e) => {
+                  if (e.target !== e.currentTarget) return;
                   if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault();
                     if (e.key === "Enter" && counts.has(n.id))
@@ -323,7 +385,22 @@ export function MapView({
                   }
                 }}
               >
-                <Tile item={n} active={selected === n.id} />
+                <Tile item={n} active={selected === n.id} play={play} />
+                {n.kind === "browser" && visibleTab && (
+                  <BrowserWindow
+                    key={n.url}
+                    node={n}
+                    threadId={threadId}
+                    active={selected === n.id}
+                    resize={preview?.id === n.id && "width" in preview}
+                    focus={() => setView(fit([n], usable))}
+                    close={
+                      counts.has(n.id)
+                        ? undefined
+                        : () => void send({ rev: s.rev, drop: [n.id] })
+                    }
+                  />
+                )}
                 {counts.has(n.id) && (
                   <InsideBadge item={n} count={counts.get(n.id)!} />
                 )}
@@ -338,18 +415,48 @@ export function MapView({
         <Tool icon="Plus" title="Zoom in" action={() => step(1.25)} />
         <Tool icon="Scan" title="Fit all" action={() => setView(null)} />
       </div>
-    </>
+    </div>
   );
 }
 
 export async function renderFrame(svg: SVGSVGElement) {
   const clone = svg.cloneNode(true) as SVGSVGElement;
+  // Serialized SVGs restart their clocks. Bake each layer's local transform
+  // and paint into this copy while the live map keeps running.
+  const effects = "[data-layer] :is(animate,animateMotion,animateTransform)";
+  const originals = svg.querySelectorAll(effects);
+  clone.querySelectorAll(effects).forEach((effect, i) => {
+    const source = originals[i].parentNode as SVGGElement;
+    const target = effect.parentElement!;
+    const attribute = effect.getAttribute("attributeName");
+    if (attribute === "opacity" || attribute === "stroke-dashoffset") {
+      target.setAttribute(
+        attribute,
+        getComputedStyle(source).getPropertyValue(attribute),
+      );
+    } else {
+      const parent = (source.parentNode as SVGGElement).getCTM()!;
+      // At zero scale the entire subtree is collapsed and the parent has no inverse.
+      if (parent.a * parent.d !== parent.b * parent.c) {
+        const { a, b, c, d, e, f } = parent
+          .inverse()
+          .multiply(source.getCTM()!);
+        target.setAttribute(
+          "transform",
+          `matrix(${a} ${b} ${c} ${d} ${e} ${f})`,
+        );
+      }
+    }
+    effect.remove();
+  });
+  // Keep the frame on the map, never include the signed-in page in agent snapshots.
+  clone.querySelectorAll("foreignObject").forEach((el) => el.remove());
   const { width, height } = svg.getBoundingClientRect();
   const scale = Math.min(2, 1440 / width, 1440 / height);
   clone.setAttribute("width", String(width));
   clone.setAttribute("height", String(height));
   clone
-    .querySelectorAll("animateMotion")
+    .querySelectorAll("[data-link] animateMotion")
     .forEach((m) => m.parentElement?.remove());
   const xml = new XMLSerializer().serializeToString(clone);
   const img = new Image();
