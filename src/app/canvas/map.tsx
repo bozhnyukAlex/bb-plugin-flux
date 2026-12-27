@@ -109,7 +109,6 @@ export function MapView({
       return (
         <g
           data-link={original ? undefined : l.id}
-
           data-private={
             a.kind === "browser" || b.kind === "browser" || undefined
           }
@@ -154,6 +153,13 @@ export function MapView({
         width="100%"
         height="100%"
         {...handlers}
+        onPointerDownCapture={(e) => {
+          if (
+            ink.panel?.focus &&
+            !(e.target as Element).closest("[data-drawing]")
+          )
+            ink.close();
+        }}
         onPointerOverCapture={
           channel ? (event) => guide.pointer(event.target) : undefined
         }

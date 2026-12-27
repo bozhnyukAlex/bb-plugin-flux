@@ -210,7 +210,7 @@ export function useAnnotations(
     ];
     change(drafts.map((d) => (d === a ? { ...d, offsets } : d)));
   }
-  function select(focus?: string) {
+  function select(focus: string) {
     if (busy || draft.patch) return;
     manual();
     show({ scope, focus });

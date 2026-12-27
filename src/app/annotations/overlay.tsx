@@ -363,6 +363,18 @@ export function AnnotationLayer({ ink, nodes, cam, size, play }: LayerProps) {
       >
         {note ? (
           <g>
+            <title>
+              {p.title +
+                "\n" +
+                p.text +
+                (p.source
+                  ? "\n" +
+                    ink.view.nodes.get(p.source)?.title +
+                    " · “" +
+                    p.quote +
+                    "”"
+                  : "")}
+            </title>
             <rect
               width={width}
               height={height}

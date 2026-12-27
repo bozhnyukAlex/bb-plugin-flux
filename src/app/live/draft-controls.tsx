@@ -9,7 +9,7 @@ export function DraftControls({ draft }: { draft: MapDraft }) {
           <span role="alert">Map changed</span>
         ) : (
           <>
-            <span className="flux-ink-count">Map draft</span>
+            <span className="flux-ink-status">Map draft</span>
             <Tool
               icon="Undo"
               title="Undo draft change"

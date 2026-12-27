@@ -19,7 +19,6 @@
   box-shadow: 0 10px 24px #02071157;
 }
 .flux-ink-bar,
-.flux-ink-panel header,
 .flux-ink-panel footer {
   display: flex;
   align-items: center;
@@ -27,6 +26,8 @@
 }
 .flux-ink-bar {
   padding: 3px 5px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 .flux-ink button {
   padding: 6px 10px;
@@ -39,10 +40,13 @@
   display: grid;
   place-content: center;
 }
-.flux-ink .flux-ink-count {
+.flux-ink .flux-ink-status {
   color: #8efadf;
+  padding: 0 6px;
+  font-weight: 600;
+  white-space: nowrap;
 }
-.flux-ink-count::before {
+.flux-ink-status::before {
   content: "";
   display: inline-block;
   width: 6px;
@@ -72,14 +76,10 @@
   padding: 9px 10px;
   overflow-wrap: anywhere;
 }
-.flux-ink-panel header {
-  justify-content: space-between;
-}
 .flux-ink-panel footer {
   justify-content: flex-end;
 }
-.flux-ink-panel p,
-.flux-ink-panel small {
+.flux-ink-panel p {
   margin: 0;
   color: #a6bdd1;
   font-size: 12px;
@@ -91,63 +91,19 @@
   overflow-y: auto;
   overscroll-behavior: contain;
 }
-.flux-ink-list article {
-  background: #142538;
-  border-radius: 10px;
-  padding: 8px 10px;
-  margin-bottom: 6px;
-  line-height: 1.55;
-}
-.flux-ink-list article[data-idea="true"] {
-  background: #30271f;
-}
-.flux-ink-list header {
-  font-weight: 600;
-  color: #88e8d6;
-  align-items: baseline;
-  gap: 6px;
-}
-.flux-ink-list .flux-ink-focus {
-  text-align: left;
-  padding: 3px 0;
-  color: #97eede;
-}
-.flux-ink-list .flux-ink-erase {
-  flex-shrink: 0;
-  font-size: 11px;
-  color: #cedce3;
-  padding: 3px;
-}
-.flux-ink-list details {
-  font-size: 12px;
-}
-.flux-ink-list summary {
+.flux-ink-list label {
+  display: flex;
+  gap: 8px;
+  align-items: center;
   cursor: pointer;
-  width: fit-content;
-  margin-top: 4px;
-  color: #b6ccdf;
+  padding: 5px 0;
+}
+.flux-ink-list input {
+  flex-shrink: 0;
+  accent-color: #75efd3;
 }
 .flux-map [data-selected] > [data-mark] {
   filter: drop-shadow(0 0 4px #73f5df99);
-}
-.flux-ink-swatch {
-  display: inline-block;
-  width: 0.8em;
-  height: 0.8em;
-  border-radius: 50%;
-  margin-right: 6px;
-  box-shadow: 0 0 0 1px #ffffff40;
-}
-.flux-ink-contents {
-  display: grid;
-  gap: 4px;
-  margin-top: 3px;
-}
-.flux-ink-list blockquote {
-  margin: 6px 0 0;
-  padding-left: 9px;
-  border-left: 2px solid #62eac3;
-  color: #bbddd8;
 }
 @media (prefers-reduced-motion: no-preference) {
   .flux-map[data-animate="true"] .flux-ink-line {

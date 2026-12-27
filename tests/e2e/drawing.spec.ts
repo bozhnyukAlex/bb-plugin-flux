@@ -276,12 +276,16 @@ test("draw, edit, interrupt, save selectively and synchronize shared history acr
     );
     const card = root.locator('[data-card="note"]');
     await card.click();
-    await expect(root.getByRole("dialog").locator("blockquote")).toBeHidden();
-    await expect(root.getByRole("dialog")).toContainText("1 mark · 1 note");
-    await expect(root.getByRole("dialog")).not.toContainText("gpu");
-    await root.getByText("Details", { exact: true }).click();
-    await expect(root.getByRole("dialog")).toContainText("GPU · 4 replicas");
-    await root.getByLabel("Close drawings").click();
+    const controls = root.getByRole("complementary", {
+      name: "Drawing controls",
+    });
+    await expect(controls.getByRole("dialog")).toHaveCount(0);
+    await expect(controls).not.toContainText(
+      /Drawings|Details|gpu|Model|replicas|marks|notes/,
+    );
+    await expect(root.locator("[data-selected] [data-mark]")).toHaveCount(2);
+    await expect(card.locator("title")).toContainText("GPU · 4 replicas");
+    await controls.getByLabel("Close selection").click();
     const p = (await card.boundingBox())!;
     await page.mouse.move(p.x + 30, p.y + 18);
     await page.mouse.down();
@@ -355,6 +359,16 @@ test("draw, edit, interrupt, save selectively and synchronize shared history acr
     await expect.poll(voice.version).toBeGreaterThan(old);
     expect((await draw("clear", [], [], old)).ok).toBe(false);
     await expect(root.locator("[data-drawing][data-draft]")).toHaveCount(3);
+    await card.click();
+    await controls.getByText("Discard", { exact: true }).click();
+    await expect(card).toHaveCount(0);
+    await expect(root.locator("[data-drawing]")).toHaveCount(2);
+    await controls.getByLabel("Undo drawing").click();
+    await expect(card).toBeVisible();
+    await card.click();
+    await root.locator(".flux-map").click({ position: { x: 12, y: 12 } });
+    await expect(root.locator("[data-selected]")).toHaveCount(0);
+    await expect(controls.getByText("Discard all")).toBeVisible();
     const beforeErase = voice.version();
     expect((await draw("remove", ["plan"])).ok).toBe(true);
     expect((await draw("put", ["plan"], [sketch], beforeErase)).ok).toBe(false);
@@ -393,8 +407,9 @@ test("draw, edit, interrupt, save selectively and synchronize shared history acr
     await root.getByLabel("Undo drawing").click();
     await expect(root.locator("[data-drawing][data-draft]")).toHaveCount(0);
     await expect(root.locator("[data-drawing]")).toHaveCount(2);
-    await root.locator(".flux-ink-count").click();
-    await root.getByText("Remove…").first().click();
+    await card.click();
+    await expect(controls.getByText("Saved")).toBeVisible();
+    await controls.getByText("Remove…").click();
     await root.getByText("Remove from map", { exact: true }).click();
     await expect(peer.locator("[data-drawing]")).toHaveCount(1);
     await expect(peer.locator("[data-block]")).toHaveCount(4);
@@ -556,7 +571,7 @@ test("an empty map accepts a standalone sketch and ordinary snapshots stay priva
   expect(await map.evaluate(renderFrame)).toBe(frame);
   await root.getByLabel("End conversation").click();
   await expect(root.locator(".flux-start")).toHaveCount(0);
-  await root.getByLabel("Clear drafts").click();
+  await root.getByRole("button", { name: "Discard", exact: true }).click();
   await expect(root.locator(".flux-start")).toBeVisible();
 });
 
