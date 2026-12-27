@@ -21,7 +21,7 @@ bb flux patch '{"rev":0,"title":"Calls","source":"Example","nodes":[{"id":"api",
 bb flux patch '{"rev":1,"move":[{"id":"db","x":340,"y":90}],"drop":["query"]}'
 ```
 
-Choose a node kind from `client|service|database|compute|function|class|chart|table|browser|vector|widget` and a color from `mint|ice|gold|violet|rose`. Coordinates specify the center, with positive x to the right and positive y down. Allow 210×205 for a standard node, 300×185 for a chart, and another 70–120 units between nodes. Keep titles short. Links can have a `label` of up to 24 characters and a `motion` of `flow`, `fast`, or `still`. A scene holds up to 120 nodes and 250 links.
+Choose a node kind from `client|service|database|compute|function|class|chart|table|browser|vector|widget` and a color from `mint|ice|gold|violet|rose`. Coordinates specify the center, with positive x to the right and positive y down. Allow 210×205 for a standard node, 300×185 for a chart, and another 70–120 units between nodes. Keep titles short. Links can have a `label` of up to 24 characters and a `motion` of `flow`, `fast`, or `still`.
 
 ## Interactive widgets
 

@@ -101,8 +101,8 @@ export const scene = z
     rev: revision,
     title,
     source: z.string().trim().min(1).max(96),
-    nodes: z.array(node).max(120),
-    links: z.array(link).max(250),
+    nodes: z.array(node),
+    links: z.array(link),
     say: z.string().max(240),
   })
   .superRefine(({ nodes, links }, ctx) => {
@@ -193,10 +193,10 @@ export const patch = z
     rev: revision,
     title: title.optional(),
     source: scene.shape.source.optional(),
-    nodes: z.array(node).max(120).optional(),
-    links: z.array(link).max(250).optional(),
-    move: z.array(position).max(120).optional(),
-    drop: z.array(id).max(370).optional(),
+    nodes: scene.shape.nodes.optional(),
+    links: scene.shape.links.optional(),
+    move: z.array(position).optional(),
+    drop: z.array(id).optional(),
     say: scene.shape.say.optional(),
   })
   .refine(

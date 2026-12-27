@@ -324,6 +324,46 @@ test("ten agent patches can be undone and redone individually across a reload", 
   }
 });
 
+test("large maps support bulk creation, movement, deletion and undo", async () => {
+  const { bb, harness } = createFakePluginHost({ pluginId: "flux" });
+  try {
+    plugin(bb);
+    const command = async (method: string, edit: object) =>
+      board.parse(
+        await harness.behavior.callRpc(method, { threadId: "thr_large", edit }),
+      );
+    const nodes = Array.from({ length: 128 }, (_, i) => ({
+      ...first.nodes[0],
+      id: "n" + i,
+      x: i * 250,
+    }));
+    const links = nodes.flatMap(({ id }, i) =>
+      [1, 2].map((offset) => ({
+        id: id + "_" + offset,
+        from: id,
+        to: nodes[(i + offset) % nodes.length].id,
+      })),
+    );
+    const created = await command("patch", { rev: 0, nodes, links });
+    expect(created.nodes).toEqual(nodes);
+    expect(created.links).toEqual(links);
+    const move = nodes.map(({ id, x }) => ({ id, x, y: 500 }));
+    const moved = await command("patch", { rev: created.rev, move });
+    expect(moved.nodes).toEqual(nodes.map((n) => ({ ...n, y: 500 })));
+    const drop = [...nodes, ...links].map(({ id }) => id);
+    const removed = await command("patch", { rev: moved.rev, drop });
+    expect(removed).toMatchObject({ nodes: [], links: [] });
+    const restored = await command("history", {
+      rev: removed.rev,
+      direction: "undo",
+    });
+    expect(restored.nodes).toEqual(moved.nodes);
+    expect(restored.links).toEqual(links);
+  } finally {
+    await harness.lifecycle.dispose();
+  }
+});
+
 test("undo restores nested nodes, draw order and links after migrating a map", async () => {
   const { bb, harness } = createFakePluginHost({ pluginId: "flux" });
   const threadId = "thr_old";
