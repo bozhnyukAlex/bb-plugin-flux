@@ -2,7 +2,7 @@ import { useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { rpcContract } from "../../server";
-import { type Choice, models, voices } from "../../shared/conversation";
+import { type Choice, models, voicesFor } from "../../shared/conversation";
 import { Icon } from "../components/ui/icon";
 import { Signal } from "./signal";
 import type { Conversation } from "./use-conversation";
@@ -10,8 +10,12 @@ import type { Conversation } from "./use-conversation";
 const names = {
   "gpt-realtime-2.1": "Realtime 2.1",
   "gpt-live-1.2": "GPT-Live 1.2",
-  marin: "Marin",
-  cedar: "Cedar",
+};
+function voiceName(voice: Choice["voice"]) {
+  return voice[0].toUpperCase() + voice.slice(1);
+}
+type Preferences = Omit<Choice, "voice"> & {
+  voices: Record<Choice["model"], Choice["voice"]>;
 };
 const states = {
   microphone: "Opening mic…",
@@ -44,13 +48,14 @@ function Setup({
   error,
   level,
 }: {
-  choice: Choice;
-  onChange: (choice: Choice) => void;
+  choice: Preferences;
+  onChange: (choice: Preferences) => void;
   onStart: () => void;
   onClose: () => void;
   error: string;
   level: Conversation["level"];
 }) {
+  const voices = voicesFor(choice.model);
   const navigate = useBbNavigate();
   const rpc = useRpc<typeof rpcContract>();
   const [configured, setConfigured] = useState<boolean>();
@@ -115,17 +120,20 @@ function Setup({
         <label>
           Voice
           <select
-            value={choice.voice}
+            value={choice.voices[choice.model]}
             onChange={(e) =>
               onChange({
                 ...choice,
-                voice: voices[e.currentTarget.selectedIndex],
+                voices: {
+                  ...choice.voices,
+                  [choice.model]: voices[e.currentTarget.selectedIndex],
+                },
               })
             }
           >
             {voices.map((v) => (
               <option key={v} value={v}>
-                {names[v]}
+                {voiceName(v)}
               </option>
             ))}
           </select>
@@ -140,7 +148,7 @@ function Setup({
               onChange(
                 e.currentTarget.checked
                   ? { ...choice, access: "map" }
-                  : { voice: choice.voice, model: choice.model },
+                  : { voices: choice.voices, model: choice.model },
               )
             }
           />
@@ -228,10 +236,12 @@ export function ConversationDock({
   onStart: () => void;
 }) {
   const [setup, setSetup] = useState(false);
-  const [choice, choose] = useState<Choice>({
+  const [preferences, choose] = useState<Preferences>({
     model: models[0],
-    voice: voices[0],
+    voices: { "gpt-realtime-2.1": "marin", "gpt-live-1.2": "marin" },
   });
+  const { voices, ...settings } = preferences;
+  const choice: Choice = { ...settings, voice: voices[settings.model] };
   const host = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const end = useRef<HTMLButtonElement>(null);
@@ -284,7 +294,7 @@ export function ConversationDock({
         <div className="flux-call-state">
           <strong role="status">{status}</strong>
           <small>
-            {names[choice.voice]} · {names[choice.model]}
+            {voiceName(choice.voice)} · {names[choice.model]}
           </small>
         </div>
         {call.started > 0 && <Clock start={call.started} />}
@@ -328,7 +338,7 @@ export function ConversationDock({
       </button>
       {open && (
         <Setup
-          choice={choice}
+          choice={preferences}
           onChange={choose}
           onStart={() => {
             onStart();

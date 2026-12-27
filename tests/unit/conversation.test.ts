@@ -2,7 +2,7 @@ import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { afterEach, expect, test, vi } from "vitest";
 
 import plugin from "../../src/server";
-import { frameSize } from "../../src/shared/conversation";
+import { frameSize, models, voicesFor } from "../../src/shared/conversation";
 
 const pcm = Buffer.alloc(frameSize * 2, 15).toString("base64");
 const key = "test-only-secret";
@@ -64,6 +64,50 @@ test("a missing key and unknown models fail before connecting", async () => {
     await h.lifecycle.dispose();
   }
 });
+
+test("rejects unknown and Live-only voices before connecting to Realtime", async () => {
+  const h = setup();
+  try {
+    for (const voice of ["yomna", "unknown"]) {
+      const client = await h.behavior.experimental_openWebSocket(
+        path.replace("marin", voice),
+      );
+      expect(client.closeCalls).toHaveLength(1);
+    }
+    expect(sockets).toHaveLength(0);
+  } finally {
+    await h.lifecycle.dispose();
+  }
+});
+
+test.each(models)(
+  "passes each built-in voice and Russian style instructions to %s",
+  async (model) => {
+    const h = setup();
+    try {
+      const voices = voicesFor(model);
+      expect(new Set(voices).size).toBe(model === "gpt-live-1.2" ? 48 : 10);
+      for (const voice of voices) {
+        const client = await h.behavior.experimental_openWebSocket(
+          "/conversation?model=" + model + "&voice=" + voice,
+        );
+        const api = sockets.at(-1)!;
+        api.onopen!();
+        expect(api.sent[0]).toMatchObject({
+          session: {
+            instructions: expect.stringMatching(
+              /нейтральное литературное русское произношение.*короткие паузы/,
+            ),
+            audio: { output: { voice } },
+          },
+        });
+        await client.close();
+      }
+    } finally {
+      await h.lifecycle.dispose();
+    }
+  },
+);
 
 test("Realtime waits for session.updated, truncates playback and ignores late audio", async () => {
   const h = setup();

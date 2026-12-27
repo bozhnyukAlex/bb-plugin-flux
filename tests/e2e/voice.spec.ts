@@ -333,6 +333,42 @@ test("duplex audio, local interruption and mute stay in the current Flux tab", a
   );
 });
 
+test("voice menus show each model's presets and remember independent selections", async ({
+  page,
+}) => {
+  const root = page.locator(".flux-root");
+  await page.route("**/plugins/flux/rpc/voiceConfigured", (route) =>
+    route.fulfill({ json: { ok: true, result: true } }),
+  );
+  await page.routeWebSocket(/plugins\/flux\/http\/conversation/, (ws) => {
+    const params = new URL(ws.url()).searchParams;
+    expect(params.get("model")).toBe("gpt-live-1.2");
+    expect(params.get("voice")).toBe("luciernaga");
+    expect(params.has("access")).toBe(false);
+    ws.send(JSON.stringify({ type: "ready" }));
+  });
+  await root.getByLabel("Voice mode", { exact: true }).click();
+  const model = root.getByLabel("OpenAI model");
+  const voice = root.getByRole("combobox", { name: "Voice", exact: true });
+  await expect(voice.locator("option")).toHaveCount(10);
+  await expect(voice).toHaveValue("marin");
+  await voice.selectOption("shimmer");
+  await model.selectOption("gpt-live-1.2");
+  await expect(voice.locator("option")).toHaveCount(48);
+  await expect(voice).toHaveValue("marin");
+  await voice.selectOption("luciernaga");
+  await model.selectOption("gpt-realtime-2.1");
+  await expect(voice).toHaveValue("shimmer");
+  await expect(voice.locator("option[value=luciernaga]")).toHaveCount(0);
+  await model.selectOption("gpt-live-1.2");
+  await expect(voice).toHaveValue("luciernaga");
+  await root.getByText("Start conversation").click();
+  await expect(root.locator(".flux-call-state small")).toHaveText(
+    "Luciernaga · GPT-Live 1.2",
+  );
+  await root.getByLabel("End conversation").click();
+});
+
 test("a failed Live connection releases the mic and leaves dictation available", async ({
   page,
 }) => {

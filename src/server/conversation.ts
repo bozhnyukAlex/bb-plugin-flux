@@ -9,19 +9,24 @@ import {
   type Choice,
   frameSize,
   type FromProvider,
+  liveVoices,
   models,
   sampleRate,
-  voices,
+  voicesFor,
 } from "../shared/conversation";
 import { canvasBridge, canvasTool, guidance } from "./canvas-tools";
 
-const options = z.strictObject({
-  model: z.enum(models),
-  voice: z.enum(voices),
-  access: z.enum(["map", "image"]).optional(),
-});
+const options = z
+  .strictObject({
+    model: z.enum(models),
+    voice: z.enum(liveVoices),
+    access: z.enum(["map", "image"]).optional(),
+  })
+  .refine(({ model, voice }) => voicesFor(model).includes(voice));
 const common = [
-  "You are Flux, a conversational AI assistant. Speak natural Russian unless the user chooses another language. Use the informal ты in Russian.",
+  "You are Flux, a conversational AI assistant. Speak Russian by default and switch languages when the user asks.",
+  "По-русски обращайся на ты. Используй нейтральное литературное русское произношение, естественные ударения и плавную русскую интонацию. Сохраняй её и после английских названий и технических терминов.",
+  "Говори спокойно и живо, как коллега, с которым вы вместе смотрите на схему. Слегка меняй темп, выделяй голосом главное и делай короткие паузы между смысловыми частями фразы.",
   "Listen for pauses and corrections. Answer directly, usually in one or two short sentences, and leave room for the user to interrupt. Avoid rote acknowledgements.",
 ].join(" ");
 const audioOnly =

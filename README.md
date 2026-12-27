@@ -37,7 +37,7 @@ Widget layouts and starting values belong to the shared map. Your input stays in
 Choose **Voice** next to the microphone to have a two-way conversation while the map stays open.
 
 1. Choose **Open Flux settings** and enter an [OpenAI API key](https://platform.openai.com/api-keys) in the secret field. BB stores it on the server. Your OpenAI API project needs billing or available credits and access to the selected model.
-2. Return to Flux and choose **Voice**. Pick [Realtime 2.1](https://developers.openai.com/api/docs/guides/realtime-conversations) or [GPT-Live 1.2](https://developers.openai.com/api/docs/guides/live) and a voice.
+2. Return to Flux and choose **Voice**. Pick [Realtime 2.1](https://developers.openai.com/api/docs/guides/realtime-conversations) or [GPT-Live 1.2](https://developers.openai.com/api/docs/guides/live). Choose from 10 built-in Realtime voices or 48 [Live voices](https://developers.openai.com/api/reference/resources/live/methods/create). Each model starts with Marin and remembers your selection while the tab stays open.
 3. Optionally select **Share map and enable voice controls**. GPT-Live uses [Responses delegation](https://developers.openai.com/api/docs/guides/live-delegation) with GPT-6 Luna for map tools. Those calls are billed separately to your API project. Realtime calls the tools directly.
 4. Choose **Start conversation** and allow microphone access. Speak when you see **Listening**. The assistant speaks Russian by default and can switch languages. You can interrupt mid-answer.
 

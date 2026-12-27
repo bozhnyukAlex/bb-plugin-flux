@@ -1,10 +1,67 @@
 export const models = ["gpt-realtime-2.1", "gpt-live-1.2"] as const;
-export const voices = ["marin", "cedar"] as const;
+// Built-in audio.output.voice IDs from the Realtime and Live session schemas.
+const realtimeVoices = [
+  "alloy",
+  "ash",
+  "ballad",
+  "cedar",
+  "coral",
+  "echo",
+  "marin",
+  "sage",
+  "shimmer",
+  "verse",
+] as const;
+export const liveVoices = [
+  ...realtimeVoices,
+  "aabha",
+  "bailin",
+  "beacon",
+  "bossa",
+  "brise",
+  "calandria",
+  "cinder",
+  "compas",
+  "delta",
+  "destello",
+  "flitz",
+  "gleam",
+  "halo",
+  "harema",
+  "hornero",
+  "juni",
+  "lino",
+  "luciernaga",
+  "meridian",
+  "nader",
+  "nira",
+  "noeul",
+  "nuri",
+  "orkun",
+  "pearl",
+  "quartz",
+  "ripple",
+  "sandeul",
+  "senda",
+  "shida",
+  "sillage",
+  "stone",
+  "tanyang",
+  "tempo",
+  "vesper",
+  "willow",
+  "yaz",
+  "yomna",
+] as const;
+const sortedLive = [...liveVoices].sort();
+export function voicesFor(model: Choice["model"]): readonly Choice["voice"][] {
+  return model === "gpt-live-1.2" ? sortedLive : realtimeVoices;
+}
 export const sampleRate = 24000;
 export const frameSize = 480; // 20 ms per frame
 export type Choice = {
   model: (typeof models)[number];
-  voice: (typeof voices)[number];
+  voice: (typeof liveVoices)[number];
   access?: "map" | "image";
 };
 
