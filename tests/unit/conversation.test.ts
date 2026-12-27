@@ -265,8 +265,11 @@ test.each([true, false])(
           parameters: { type: "object", additionalProperties: false },
         },
       ];
+      const instructions = expect.stringContaining("shared whiteboard");
       expect(api.sent[0]).toMatchObject({
-        session: live ? { delegation: { responses: { tools } } } : { tools },
+        session: live
+          ? { instructions, delegation: { responses: { tools, instructions } } }
+          : { tools, instructions },
       });
       api.emit(live ? "session.started" : "session.updated");
       await client.receive(
