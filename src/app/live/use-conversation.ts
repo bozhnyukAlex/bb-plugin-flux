@@ -1,0 +1,186 @@
+// Adapted from Steve Frost's bb-plugin-voice-mode v0.4.1 (MIT).
+// See THIRD_PARTY_NOTICES.md for copyright and permission.
+import { experimental_usePluginId } from "@get-bb/plugin-sdk/app";
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import type {
+  Choice,
+  FromCanvas,
+  FromProvider,
+} from "../../shared/conversation";
+import { base64FromInt16, openAudio } from "./audio";
+
+type Phase = "off" | "microphone" | "connecting" | "listening" | "speaking";
+
+function endpoint(id: string, choice: Choice) {
+  const url = new URL(
+    "/api/v1/plugins/" + encodeURIComponent(id) + "/http/conversation",
+    location.href,
+  );
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  url.search = new URLSearchParams(choice).toString();
+  return url.href;
+}
+
+type Call = {
+  controller: AbortController;
+  audio?: Awaited<ReturnType<typeof openAudio>>;
+  muted: boolean;
+};
+
+export function useConversation(visible: boolean) {
+  const pluginId = experimental_usePluginId();
+  const current = useRef<Call | null>(null);
+  const level = useRef(0);
+  const [phase, setPhase] = useState<Phase>("off");
+  const [muted, setMuted] = useState(false);
+  const [error, setError] = useState("");
+  const [started, setStarted] = useState(0);
+
+  const stop = useCallback((message = "") => {
+    const call = current.current;
+    current.current = null;
+    call?.controller.abort();
+    level.current = 0;
+    setMuted(false);
+    setStarted(0);
+    setPhase("off");
+    setError(message);
+  }, []);
+  useEffect(() => {
+    if (!visible) {
+      stop();
+      return;
+    }
+    const leave = () => stop();
+    const hide = () => {
+      if (document.hidden) stop();
+    };
+    window.addEventListener("pagehide", leave);
+    document.addEventListener("visibilitychange", hide);
+    return () => {
+      window.removeEventListener("pagehide", leave);
+      document.removeEventListener("visibilitychange", hide);
+      stop();
+    };
+  }, [stop, visible]);
+
+  async function start(choice: Choice) {
+    if (current.current || !visible || document.hidden) return;
+    const call: Call = { controller: new AbortController(), muted: false };
+    current.current = call;
+    setError("");
+    setPhase("microphone");
+    const { signal } = call.controller;
+    const fail = (message: string) => {
+      if (!signal.aborted) stop(message);
+    };
+    let ready = false;
+    let speaking = false;
+    let quiet = 0;
+    try {
+      const audio = await openAudio(
+        signal,
+        (frame) => {
+          if (signal.aborted || !ready) return;
+          if (frame.type === "cut") {
+            quiet = 0;
+            speaking = false;
+            setPhase("listening");
+            send(frame);
+            return;
+          }
+          quiet = frame.output > 0.004 ? 0 : quiet + 1;
+          const audible = speaking ? quiet < 13 : quiet === 0;
+          if (speaking !== audible) {
+            speaking = audible;
+            setPhase(audible ? "speaking" : "listening");
+          }
+          level.current = speaking ? frame.output : call.muted ? 0 : frame.rms;
+          if (call.muted) frame.samples.fill(0);
+          send({ type: "audio", pcm: base64FromInt16(frame.samples) });
+        },
+        () =>
+          fail(
+            "Audio device disconnected. Check your microphone and try again.",
+          ),
+      );
+      signal.throwIfAborted();
+      call.audio = audio;
+      setPhase("connecting");
+      const ws = new WebSocket(endpoint(pluginId, choice));
+      const timeout = setTimeout(
+        () => fail("Connection timed out. Check your network."),
+        18000,
+      );
+      function send(data: FromCanvas) {
+        if (ws.readyState !== WebSocket.OPEN) return;
+        if (ws.bufferedAmount > 128000)
+          return fail("Audio connection is too slow. Try again.");
+        ws.send(JSON.stringify(data));
+      }
+      signal.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(timeout);
+          if (ws.readyState === WebSocket.OPEN) send({ type: "end" });
+          ws.close();
+        },
+        { once: true },
+      );
+      ws.onmessage = ({ data }) => {
+        if (signal.aborted) return;
+        try {
+          const event: FromProvider = JSON.parse(data);
+          switch (event.type) {
+            case "ready":
+              clearTimeout(timeout);
+              ready = true;
+              setStarted(Date.now());
+              setPhase("listening");
+              break;
+            case "audio":
+            case "interrupt":
+              if (ready) audio.play(event);
+              break;
+            case "error":
+              fail(event.message);
+              break;
+          }
+        } catch {
+          fail("Could not play voice audio.");
+        }
+      };
+      ws.onerror = () => fail("Cannot reach the Flux voice service.");
+      ws.onclose = () =>
+        fail("Voice connection ended. Start a new conversation.");
+    } catch (e) {
+      fail(
+        e instanceof DOMException && e.name === "NotAllowedError"
+          ? "Allow microphone access for BB and try again."
+          : "Could not start audio. Check the microphone and audio output.",
+      );
+    }
+  }
+
+  function toggleMute() {
+    const call = current.current;
+    if (!call?.audio) return;
+    call.muted = !call.muted;
+    call.audio.mute(call.muted);
+    setMuted(call.muted);
+  }
+  return {
+    phase,
+    active: phase !== "off",
+    level,
+    error,
+    muted,
+    started,
+    stop,
+    start,
+    toggleMute,
+  };
+}
+
+export type Conversation = ReturnType<typeof useConversation>;

@@ -11,6 +11,8 @@ import { Tool } from "./components/tool";
 import { Button } from "./components/ui/button";
 import { Icon } from "./components/ui/icon";
 import { NodeGallery, placeSample } from "./gallery";
+import { ConversationDock } from "./live/dock";
+import { useConversation } from "./live/use-conversation";
 import { useScene } from "./use-scene";
 import { useSpeech } from "./use-speech";
 import { useVoice, VoiceControls } from "./voice/voice";
@@ -33,6 +35,7 @@ function Board({ threadId }: { threadId: string }) {
     (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
     [],
   );
+  const call = useConversation(visible);
   const speech = useSpeech(report);
   const voice = useVoice(threadId, visible, report);
   const { scene, connected, send } = useScene({
@@ -41,7 +44,7 @@ function Board({ threadId }: { threadId: string }) {
     svg,
     onSay(text) {
       voice.notify({ title: "Agent", detail: text });
-      if (!voice.listening) speech.announce?.(text);
+      if (!voice.listening && !call.active) speech.announce?.(text);
     },
     report,
   });
@@ -188,7 +191,7 @@ function Board({ threadId }: { threadId: string }) {
         )}
         <Tool
           icon={speech.enabled ? "Volume2" : "VolumeX"}
-          disabled={voice.listening}
+          disabled={voice.listening || call.active}
           pressed={speech.enabled}
           title={
             speech.enabled ? "Turn off speech" : "Read agent updates aloud"
@@ -265,62 +268,76 @@ function Board({ threadId }: { threadId: string }) {
           </div>
         )}
       </div>
-      <div className="flux-bottom">
-        <div className="flux-info" role="status">
-          {voice.take ? (
-            <>
-              <strong>{voice.take.title}</strong>
-              <small>{voice.status}</small>
-            </>
-          ) : voice.notice ? (
-            <>
-              <strong>{voice.notice.title}</strong>
-              <span>{voice.notice.detail}</span>
-            </>
-          ) : sample ? (
-            <>
-              <strong>
-                {sample.title} · {sample.layers.length}{" "}
-                {sample.layers.length === 1 ? "layer" : "layers"}
-              </strong>
-              <small>{sample.detail}</small>
-            </>
-          ) : active ? (
-            <>
-              <strong>{active.title}</strong>
-              <small>
-                {active.kind === "browser"
-                  ? "Drag the title bar to move. Drag the bottom-right corner to resize."
-                  : active.kind === "widget"
-                    ? "Undo edits the map. ↻ resets this widget."
-                    : widgets.render(active).detail}
-              </small>
-            </>
-          ) : tables ? (
-            <span>
-              PK — primary key · UQ — unique constraint · ? — nullable
-            </span>
-          ) : (
-            <span>
-              {scene?.say || "Use the microphone to ask about this map"}
-            </span>
-          )}
-        </div>
-        {sample && !voice.take && (
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => void addVector().catch(report)}
-          >
-            <Icon name="Plus" />
-            Add to map
-          </Button>
+      <div className="flux-bottom" data-live={call.active}>
+        {!call.active && (
+          <>
+            <div className="flux-info" role="status">
+              {voice.take ? (
+                <>
+                  <strong>{voice.take.title}</strong>
+                  <small>{voice.status}</small>
+                </>
+              ) : voice.notice ? (
+                <>
+                  <strong>{voice.notice.title}</strong>
+                  <span>{voice.notice.detail}</span>
+                </>
+              ) : sample ? (
+                <>
+                  <strong>
+                    {sample.title} · {sample.layers.length}{" "}
+                    {sample.layers.length === 1 ? "layer" : "layers"}
+                  </strong>
+                  <small>{sample.detail}</small>
+                </>
+              ) : active ? (
+                <>
+                  <strong>{active.title}</strong>
+                  <small>
+                    {active.kind === "browser"
+                      ? "Drag the title bar to move. Drag the bottom-right corner to resize."
+                      : active.kind === "widget"
+                        ? "Undo edits the map. ↻ resets this widget."
+                        : widgets.render(active).detail}
+                  </small>
+                </>
+              ) : tables ? (
+                <span>
+                  PK — primary key · UQ — unique constraint · ? — nullable
+                </span>
+              ) : (
+                <span>
+                  {scene?.say || "Use the microphone to ask about this map"}
+                </span>
+              )}
+            </div>
+            {sample && !voice.take && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void addVector().catch(report)}
+              >
+                <Icon name="Plus" />
+                Add to map
+              </Button>
+            )}
+          </>
         )}
-        <VoiceControls
-          take={voice.take}
-          start={dictate}
-          cancel={voice.cancel}
+        <ConversationDock
+          call={call}
+          visible={visible && !voice.take}
+          onStart={() => {
+            if (speech.enabled) window.speechSynthesis.cancel();
+            voice.notify(null);
+          }}
         />
+        {!call.active && (
+          <VoiceControls
+            take={voice.take}
+            start={dictate}
+            cancel={voice.cancel}
+          />
+        )}
       </div>
     </div>
   );

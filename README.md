@@ -28,9 +28,23 @@ bb plugin install https://github.com/bozhnyukAlex/bb-plugin-flux.git
 - **Interactive widgets.** Ask the agent to combine inputs, buttons, sliders, menus, toggles, and calculated values. A widget can change how nearby nodes and links look. Drag its title bar to move it. Use ↻ to reset it.
 - **Browser windows.** Open, move, and resize interactive pages such as GitLab or Grafana alongside your diagram.
 - **Shared history.** Undo or redo each edit by you or the agent. Use ⌘Z and ⇧⌘Z on macOS, or Ctrl+Z and Ctrl+Shift+Z on Windows and Linux. Zooming and panning leave history untouched.
-- **Voice.** Flux records from the default microphone and uses BB’s configured voice service to transcribe your request when you click send. The transcript goes to the current thread with the target you selected when recording began. If the agent is busy, BB queues the message. Your chat draft and fullscreen view stay in place. The speaker button reads short agent updates aloud using a local English voice.
+- **Dictation.** Flux records from the default microphone and uses BB’s configured voice service to transcribe your request when you click send. The transcript goes to the current thread with the target you selected when recording began. If the agent is busy, BB queues the message. Your chat draft and fullscreen view stay in place. The speaker button reads short agent updates aloud using a local English voice.
 
 Widget layouts and starting values belong to the shared map. Your input stays in the panel until you reset the widget, change its controls or starting values, remove it, or reopen the panel. Typing and clicking leave map history untouched. In a text field, ⌘Z or Ctrl+Z edits the text.
+
+## Voice mode
+
+Choose **Voice** next to the microphone to have a two-way conversation while the map stays open.
+
+1. Choose **Open Flux settings** and enter an [OpenAI API key](https://platform.openai.com/api-keys) in the secret field. BB stores it on the server. Your OpenAI API project needs billing or available credits and access to the selected model.
+2. Return to Flux and choose **Voice**. Pick [Realtime 2.1](https://developers.openai.com/api/docs/guides/realtime-conversations) or [GPT-Live 1.2](https://developers.openai.com/api/docs/guides/live) and a voice. Flux uses only the model you select.
+3. Choose **Start conversation** and allow microphone access. Speak when you see **Listening**. The assistant speaks Russian by default and can switch languages. You can interrupt mid-answer.
+
+The BB server relays call audio to OpenAI. Flux does not store audio or transcripts, send your map or chat, or create messages in the thread during a call. The voice assistant has no access to the board or agent tools. To ask the BB agent to edit the map, end the call and use dictation.
+
+**Mute** disables microphone input and sends silence while the session stays open. Use the red button to end the call. Leaving the Flux tab or hiding the page also ends it. Sessions close after five minutes of silence or 30 minutes total.
+
+The audio engine adapts parts of [Voice Mode](https://github.com/steveafrost/bb-plugin-voice-mode/tree/v0.4.1) under the [MIT license](THIRD_PARTY_NOTICES.md).
 
 ## Example prompts
 

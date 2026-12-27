@@ -1,0 +1,292 @@
+.flux-root {
+  container-type: size;
+}
+.flux-call,
+.flux-call-intro,
+.flux-call-running,
+.flux-call-key {
+  display: flex;
+  align-items: center;
+}
+.flux-call {
+  position: relative;
+  flex: none;
+}
+.flux-bottom .flux-call-trigger,
+.flux-bottom .flux-call-start,
+.flux-bottom .flux-call-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: 999px;
+  height: 40px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  transition:
+    background 0.16s,
+    box-shadow 0.16s;
+}
+.flux-bottom .flux-call-trigger {
+  padding: 0 15px 0 12px;
+  color: #d5e8ff;
+  background: linear-gradient(112deg, #302955, #133342);
+  border: 1px solid #485974;
+}
+.flux-call-trigger svg {
+  width: 20px;
+  height: 20px;
+  color: #90f4ec;
+}
+.flux-bottom .flux-call-trigger:is(:hover, [aria-expanded="true"]) {
+  background: linear-gradient(112deg, #42356b, #184354);
+  box-shadow: 0 0 17px #629cf82b;
+}
+.flux-call-setup {
+  position: absolute;
+  bottom: calc(100% + 20px);
+  right: -50px;
+  z-index: 4;
+  width: min(340px, calc(100cqw - 24px));
+  max-height: calc(100cqh - 96px);
+  overflow: auto;
+  padding: 16px;
+  box-sizing: border-box;
+  border-radius: 21px;
+  border: 1px solid #35445a;
+  box-shadow:
+    0 18px 48px #020617a6,
+    inset 0 1px #ffffff0a;
+  background:
+    radial-gradient(ellipse at 18% 0%, #263353 0, transparent 58%),
+    linear-gradient(150deg, #141f2d, #10151f 87%);
+  color: #f0f8ff;
+}
+.flux-bottom .flux-call-icon {
+  flex: none;
+  width: 40px;
+  padding: 0;
+  background: #233142;
+  border: 1px solid #364859;
+  color: #e4ebf6;
+}
+.flux-bottom .flux-call-icon:hover {
+  background: #324558;
+}
+.flux-bottom .flux-call-close {
+  position: absolute;
+  top: 9px;
+  right: 9px;
+  z-index: 1;
+  color: #9bb1c4;
+  width: 28px;
+  height: 28px;
+  background: transparent;
+  border: none;
+}
+.flux-signal {
+  flex: none;
+  width: 74px;
+  height: 74px;
+  filter: drop-shadow(0 0 9px #57ceb960);
+}
+.flux-call-intro .flux-signal {
+  margin: -3px 4px 0 -7px;
+}
+.flux-call-intro h3 {
+  margin: 0 0 5px;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.4px;
+}
+.flux-call-intro span,
+.flux-call-setup p,
+.flux-call-choices label,
+.flux-call-key {
+  font-size: 12px;
+  line-height: 1.5;
+  color: #abbfd4;
+}
+.flux-call-choices {
+  display: grid;
+  grid-template-columns: 1.55fr 1fr;
+  gap: 10px;
+  margin-top: 12px;
+}
+.flux-call-choices select {
+  appearance: auto;
+  color-scheme: dark;
+  display: block;
+  width: 100%;
+  margin-top: 5px;
+  padding: 9px 8px;
+  border: 1px solid #344259;
+  border-radius: 10px;
+  color: #f1f7fc;
+  background: #0b1321;
+  font-size: 13px;
+  font-weight: 500;
+}
+.flux-call-choices select:focus-visible {
+  outline: 2px solid #63f5d0;
+}
+.flux-call-setup p {
+  margin: 13px 0;
+}
+.flux-call-key,
+.flux-call-setup [role="alert"] {
+  font-size: 12px;
+  line-height: 1.5;
+  margin: 10px 0;
+  padding: 9px 11px;
+  border-radius: 10px;
+  gap: 10px;
+  background: #203144;
+  color: #d0e4f9;
+}
+.flux-call-key svg {
+  flex: none;
+  color: #a8c6f5;
+}
+.flux-call-key a {
+  color: #7ff6db;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.flux-call-setup [role="alert"] {
+  color: #ffcbcb;
+  background: #3d2330;
+}
+.flux-bottom .flux-call-start {
+  width: 100%;
+  color: #061f24;
+  background: #77e9d8;
+  border: none;
+  border-radius: 12px;
+}
+.flux-bottom .flux-call-start:hover {
+  background: #a2f5e9;
+}
+.flux-bottom .flux-call-settings {
+  color: #b4cfdf;
+  border: none;
+  background: none;
+  width: 100%;
+  padding-top: 10px;
+}
+.flux-bottom[data-live="true"] {
+  padding-block: 0;
+  gap: 0;
+  background:
+    radial-gradient(ellipse 270px 140px at 5% 90%, #12413f6e, transparent),
+    #0d131e;
+}
+.flux-call-running {
+  width: 100%;
+  gap: 12px;
+  min-height: 74px;
+}
+.flux-call-running .flux-signal {
+  margin: 0 -4px 0 -9px;
+}
+.flux-call-state {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  gap: 4px;
+}
+.flux-call-state strong {
+  color: #89f4dc;
+  font-weight: 600;
+  font-size: 14px;
+}
+.flux-call-running[data-phase="speaking"] strong {
+  color: #c8baff;
+}
+.flux-call-running[data-phase="speaking"] .flux-signal {
+  filter: hue-rotate(35deg) drop-shadow(0 0 11px #8f83f480);
+}
+.flux-call-state small,
+.flux-call-running time {
+  font-size: 12px;
+  color: #9bb3c8;
+}
+.flux-call-state small {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.flux-call-running time {
+  font-variant-numeric: tabular-nums;
+  margin-right: 5px;
+}
+.flux-bottom .flux-call-icon[aria-pressed="true"] {
+  color: #ffda8b;
+  background: #463422;
+  border-color: #805638;
+}
+.flux-bottom .flux-call-end {
+  color: #fff;
+  border: none;
+  background: #d1445a;
+}
+.flux-bottom .flux-call-end:hover {
+  background: #e55569;
+}
+.flux-call-icon svg {
+  width: 19px;
+  height: 19px;
+}
+@container (width < 400px) {
+  .flux-call-trigger span,
+  .flux-call-running time {
+    display: none;
+  }
+  .flux-bottom .flux-call-trigger {
+    width: 40px;
+    padding: 0;
+  }
+  .flux-call-setup {
+    right: -48px;
+  }
+  .flux-call-running,
+  .flux-bottom {
+    gap: 8px;
+  }
+  .flux-call-running .flux-signal {
+    width: 55px;
+    height: 55px;
+  }
+}
+@container (width < 315px) {
+  .flux-call-intro .flux-signal {
+    width: 52px;
+    height: 52px;
+  }
+  .flux-call-intro span {
+    display: none;
+  }
+  .flux-call-choices {
+    grid-template-columns: 1fr;
+  }
+  .flux-call-state strong {
+    font-size: 12px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .flux-call-setup {
+    animation: flux-lift 0.18s ease-out;
+  }
+  .flux-call-running {
+    animation: flux-lift 0.24s ease-out;
+  }
+}
+@keyframes flux-lift {
+  from {
+    transform: translateY(6px);
+    opacity: 0;
+  }
+}

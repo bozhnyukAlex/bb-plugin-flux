@@ -6,10 +6,12 @@ import { z } from "zod";
 import { vectors } from "../shared/examples/vectors";
 import { type Patch, patch } from "../shared/scene";
 import { registerBrowser } from "./browser";
+import { registerConversation } from "./conversation";
 import { board, type HistoryStep, historyStep, sceneStore } from "./history";
 
 const thread = z.string().regex(/^[A-Za-z0-9_-]{1,120}$/);
 export const rpcContract = defineRpcContract({
+  voiceConfigured: { input: z.null(), output: z.boolean() },
   read: { input: thread, output: board },
   patch: {
     input: z.strictObject({ threadId: thread, edit: patch }),
@@ -36,6 +38,7 @@ export default function plugin(bb: BbPluginApi) {
   const { read, state, commit, remove } = sceneStore(bb.storage);
   bb.events.on("thread.deleted", ({ thread }) => remove(thread.id));
   registerBrowser(bb, read);
+  const voiceConfigured = registerConversation(bb);
 
   function write(threadId: string, edit: Patch | HistoryStep) {
     const next = commit(threadId, edit);
@@ -73,6 +76,7 @@ export default function plugin(bb: BbPluginApi) {
     for (const task of pending.values()) task.finish();
   });
   bb.rpc.register(rpcContract, {
+    voiceConfigured,
     read: async (threadId) => state(threadId),
     history: async ({ threadId, edit }) => write(threadId, edit),
     patch: async ({ threadId, edit }) => write(threadId, edit),

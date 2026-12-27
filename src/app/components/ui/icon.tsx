@@ -1,4 +1,10 @@
 const paths = {
+  Wave: "M2 10v4m4-8v12m4-16v20m4-16v12m4-10v8m4-6v4",
+  Key: "M14 13a5 5 0 1 0-3-3L2 19v3h4l2-2v-3h3zM16 7h.01",
+  Settings: "M4 6h7m4 0h5M4 12h2m4 0h10M4 18h10m4 0h2M11 4v4m-5 2v4m8 2v4",
+  MicOff:
+    "M2 2l20 20M9 5a3 3 0 0 1 6 0v5M9 9v3a3 3 0 0 0 4 3M5 11a7 7 0 0 0 11 6M19 11a7 7 0 0 1-.7 3M12 18v4M9 22h6",
+  HangUp: "M2 13q10-10 20 0v4h-5l-1-4q-4-1.6-8 0l-1 4H2Z",
   Undo: "M9 4 3 10l6 6M3 10h11a6 6 0 0 1 6 6v3",
   Redo: "m15 4 6 6-6 6M21 10H10a6 6 0 0 0-6 6v3",
   Shapes: "M12 2l5 8H7ZM3 14h7v7H3Zm18 3.5a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0",
