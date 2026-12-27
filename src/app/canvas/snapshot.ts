@@ -37,6 +37,7 @@ export async function renderFrame(svg: SVGSVGElement, voice = false) {
     .forEach((el) => el.remove());
   if (voice)
     clone.querySelectorAll("[data-private]").forEach((el) => el.remove());
+  else clone.querySelectorAll("[data-draft]").forEach((el) => el.remove());
   const { width, height } = svg.getBoundingClientRect();
   const scale = Math.min(2, 1440 / width, 1440 / height);
   clone.setAttribute("width", String(width));

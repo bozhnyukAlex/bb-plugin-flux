@@ -1,6 +1,9 @@
 import { type RefObject, useId, useState } from "react";
 
 import type { Patch, Scene } from "../../shared/scene";
+import { AnnotationControls } from "../annotations/controls";
+import { AnnotationLayer } from "../annotations/overlay";
+import type { Ink } from "../annotations/use-annotations";
 import { BrowserWindow } from "../browser/browser-window";
 import { Tool } from "../components/tool";
 import type { CanvasChannel } from "../live/channel";
@@ -13,6 +16,7 @@ import { interactiveTarget, useGestures } from "./use-gestures";
 import { Wire } from "./wire";
 
 type Props = {
+  ink: Ink;
   channel?: CanvasChannel;
   widgets: ReturnType<typeof useWidgets>;
   fitRequest: number;
@@ -30,6 +34,7 @@ type Props = {
 };
 
 export function MapView({
+  ink,
   channel,
   widgets,
   fitRequest,
@@ -60,6 +65,11 @@ export function MapView({
     fitRequest,
     visible,
     counts,
+    roomForNotes: ink.visible.some((a) =>
+      a.parts.some(
+        (p) => (p.kind === "note" || p.kind === "diagram") && p.target,
+      ),
+    ),
   });
   const { cam } = camera;
   const { nodes, byId, preview, handlers } = useGestures({
@@ -73,6 +83,7 @@ export function MapView({
     send,
   });
   const guide = useGuide({
+    ink,
     channel,
     scene: s,
     widgets,
@@ -245,7 +256,9 @@ export function MapView({
             {guideOverlay(guide, byId, s, cam.k, play)}
           </g>
         </g>
+        <AnnotationLayer ink={ink} cam={cam} size={camera.size} nodes={byId} />
       </svg>
+      <AnnotationControls ink={ink} />
       {guide.display}
       <div className="flux-zoom">
         <Tool

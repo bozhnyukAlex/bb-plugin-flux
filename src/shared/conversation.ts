@@ -1,3 +1,5 @@
+import type { DrawingCommand } from "./annotations";
+
 export const models = ["gpt-realtime-2.1", "gpt-live-1.2"] as const;
 // Built-in audio.output.voice IDs from the Realtime and Live session schemas.
 const realtimeVoices = [
@@ -96,7 +98,7 @@ export type CanvasRequest = {
   type: "command";
   id: string;
   version: number;
-  command: Command;
+  command: Command | { action: "draw"; edit: DrawingCommand };
 };
 export type FromCanvas =
   | { type: "view"; version: number; text: string }

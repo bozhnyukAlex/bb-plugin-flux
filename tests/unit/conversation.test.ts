@@ -93,6 +93,7 @@ test.each(models)(
         );
         const api = sockets.at(-1)!;
         api.onopen!();
+        expect(JSON.stringify(api.sent[0])).not.toContain('"name":"draw"');
         expect(api.sent[0]).toMatchObject({
           session: {
             instructions: expect.stringMatching(
@@ -257,6 +258,16 @@ test.each([true, false])(
       );
       const [api] = sockets;
       api.onopen!();
+      const tools = [
+        { name: "canvas" },
+        {
+          name: "draw",
+          parameters: { type: "object", additionalProperties: false },
+        },
+      ];
+      expect(api.sent[0]).toMatchObject({
+        session: live ? { delegation: { responses: { tools } } } : { tools },
+      });
       api.emit(live ? "session.started" : "session.updated");
       await client.receive(
         JSON.stringify({ type: "view", version: 7, text: "map here" }),

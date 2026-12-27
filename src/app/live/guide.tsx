@@ -1,14 +1,16 @@
 import { type RefObject, useLayoutEffect, useRef, useState } from "react";
 
+import { presets } from "../../shared/annotations";
 import type { Command } from "../../shared/conversation";
 import type { Item, Scene } from "../../shared/scene";
+import type { Ink } from "../annotations/use-annotations";
 import { halfHeight, halfWidth, route } from "../canvas/geometry";
 import { renderFrame } from "../canvas/snapshot";
 import type { Level, useCamera } from "../canvas/use-camera";
 import { Tool } from "../components/tool";
 import type { useWidgets } from "../widgets/use-widgets";
 import type { CanvasChannel } from "./channel";
-import { type MapData, mapView, presets } from "./view";
+import { type MapData, mapView } from "./view";
 
 type Presentation = {
   owner: CanvasChannel;
@@ -54,6 +56,7 @@ export function validate(
 }
 
 type Options = {
+  ink: Ink;
   channel?: CanvasChannel;
   scene: Scene;
   widgets: ReturnType<typeof useWidgets>;
@@ -67,6 +70,7 @@ type Options = {
 };
 
 export function useGuide({
+  ink,
   channel,
   scene,
   widgets,
@@ -80,8 +84,7 @@ export function useGuide({
 }: Options) {
   const [last, show] = useState<Presentation>();
   const frames = useRef<number | null>(null);
-  const data =
-    channel && !covered ? mapView(scene, level.id, widgets) : undefined;
+  const data = channel && !covered ? ink.view : undefined;
   const guide =
     last && last.owner === channel && last.key === data?.key ? last : undefined;
   if (last && !guide) show(undefined);
@@ -141,6 +144,18 @@ export function useGuide({
       key: JSON.stringify([data.key, selection]),
       context: {
         selected: selection ?? null,
+        drawings: ink.visible.map((a) => ({
+          id: a.id,
+          saved: ink.saved.includes(a),
+          selected: ink.panel?.focus === a.id || undefined,
+          parts: a.parts.map((p) =>
+            p.kind === "diagram"
+              ? { kind: p.kind, title: p.title, mode: p.mode, target: p.target }
+              : p.kind === "note"
+                ? { kind: p.kind, title: p.title, target: p.target }
+                : p,
+          ),
+        })),
         path,
         cases,
         shown: guide
@@ -172,16 +187,36 @@ export function useGuide({
         }
       },
       run(command) {
+        if (command.action === "draw") {
+          ink.run(command.edit);
+          if (command.edit.action === "clear") show(undefined);
+          // Late packets from the erased explanation cannot re-create it.
+          const erased = ["remove", "undo", "clear"].includes(
+            command.edit.action,
+          );
+          if (erased) channel.invalidate();
+          return {
+            commit: true,
+            navigate: erased,
+            info:
+              command.edit.action === "preview_save"
+                ? { pending: "User must confirm Save to map." }
+                : undefined,
+          };
+        }
         const { action, targets, option } = command;
         const id = targets[0],
           node = nodes.get(id);
         const single = targets.length === 1;
         switch (action) {
-          case "inspect":
+          case "inspect": {
+            const drawing = ink.visible.find((a) => a.id === id);
+            if (single && drawing) return { info: { drawing } };
             if (!targets.length) return {};
             if (!single || !(node || links.has(id)))
               throw Error("Inspect one visible target.");
             return { info: { details: data.inspect(id) } };
+          }
           case "snapshot":
             if (!svg.current) throw Error("Map unavailable.");
             return { image: renderFrame(svg.current, true) };
@@ -251,9 +286,14 @@ export function useGuide({
   const pointer = (target: EventTarget | null) => {
     const id =
       target instanceof Element
-        ? target.closest("[data-node]")?.getAttribute("data-node")
+        ? (target.closest("[data-drawing]")?.getAttribute("data-drawing") ??
+          target.closest("[data-node]")?.getAttribute("data-node"))
         : undefined;
-    channel?.point(id && data?.nodes.has(id) ? id : undefined);
+    channel?.point(
+      id && (data?.nodes.has(id) || ink.visible.some((a) => a.id === id))
+        ? id
+        : undefined,
+    );
   };
   const display = data && channel && (
     <div className="flux-guide" role="group" aria-label="Shared map">

@@ -4,7 +4,8 @@ import { useCallback, useRef, useState } from "react";
 import type { HistoryStep } from "../server/history";
 import { demo } from "../shared/examples/demo";
 import { vectors } from "../shared/examples/vectors";
-import type { VectorNode } from "../shared/scene";
+import { empty, type VectorNode } from "../shared/scene";
+import { useAnnotations } from "./annotations/use-annotations";
 import { MapView } from "./canvas/map";
 import type { Level } from "./canvas/use-camera";
 import { Tool } from "./components/tool";
@@ -13,6 +14,7 @@ import { Icon } from "./components/ui/icon";
 import { NodeGallery, placeSample } from "./gallery";
 import { ConversationDock } from "./live/dock";
 import { useConversation } from "./live/use-conversation";
+import { mapView } from "./live/view";
 import { useScene } from "./use-scene";
 import { useSpeech } from "./use-speech";
 import { useVoice, VoiceControls } from "./voice/voice";
@@ -50,6 +52,13 @@ function Board({ threadId }: { threadId: string }) {
   });
   const widgets = useWidgets(scene?.nodes ?? []);
 
+  const ink = useAnnotations(
+    scene ?? empty,
+    level.id ?? "",
+    mapView(scene ?? empty, level.id, widgets),
+    call.canvas,
+    send,
+  );
   function step(direction: HistoryStep["direction"]) {
     host.current?.focus({ preventScroll: true });
     void send(direction);
@@ -226,7 +235,8 @@ function Board({ threadId }: { threadId: string }) {
             channel={call.canvas}
             widgets={widgets}
             fitRequest={fitRequest}
-            covered={!!sample || !scene.nodes.length}
+            covered={!!sample}
+            ink={ink}
             threadId={threadId}
             visibleTab={visible}
             key={level.id ?? ""}
@@ -243,22 +253,26 @@ function Board({ threadId }: { threadId: string }) {
             }}
           />
         )}
-        {scene && !scene.nodes.length && !sample && (
-          <div className="flux-start">
-            <Icon name="Layers" />
-            <strong>What would you like to explore?</strong>
-            <span>Use the microphone below or open the example.</span>
-            <Button
-              variant="outline"
-              onClick={() => {
-                host.current?.focus({ preventScroll: true });
-                void send({ rev: scene.rev, ...demo });
-              }}
-            >
-              Show request path
-            </Button>
-          </div>
-        )}
+        {scene &&
+          !scene.nodes.length &&
+          !sample &&
+          !call.canvas &&
+          !ink.visible.length && (
+            <div className="flux-start">
+              <Icon name="Layers" />
+              <strong>What would you like to explore?</strong>
+              <span>Use the microphone below or open the example.</span>
+              <Button
+                variant="outline"
+                onClick={() => {
+                  host.current?.focus({ preventScroll: true });
+                  void send({ rev: scene.rev, ...demo });
+                }}
+              >
+                Show request path
+              </Button>
+            </div>
+          )}
         {sample && (
           <NodeGallery sample={sample} choose={choose} play={play && visible} />
         )}

@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { annotation, annotationError, scenarioDefinition } from "./annotations";
 import { vectorFields } from "./vector";
 import { widgetError, widgetFields } from "./widget";
 
@@ -103,12 +104,29 @@ export const scene = z
     source: z.string().trim().min(1).max(96),
     nodes: z.array(node),
     links: z.array(link),
+    annotations: z.array(annotation).optional(),
     say: z.string().max(240),
   })
-  .superRefine(({ nodes, links }, ctx) => {
+  .superRefine(({ nodes, links, annotations = [] }, ctx) => {
     const index = new Map(nodes.map((n) => [n.id, n]));
     const edges = new Map(links.map((l) => [l.id, l]));
     const bound = new Set<string>();
+    const drawingIds = new Set<string>();
+    for (const a of annotations) {
+      const error = annotationError(a, index, edges);
+      if (
+        error ||
+        index.has(a.id) ||
+        edges.has(a.id) ||
+        drawingIds.has(a.id) ||
+        (a.level && !index.has(a.level))
+      )
+        ctx.addIssue({
+          code: "custom",
+          message: error ?? "Invalid drawing ID or level.",
+        });
+      drawingIds.add(a.id);
+    }
     if (
       new Set([...index.keys(), ...links.map((l) => l.id)]).size !==
       nodes.length + links.length
@@ -197,6 +215,8 @@ export const patch = z
     links: scene.shape.links.optional(),
     move: z.array(position).optional(),
     drop: z.array(id).optional(),
+    addAnnotations: z.array(annotation).optional(),
+    removeAnnotations: z.array(id).optional(),
     say: scene.shape.say.optional(),
   })
   .refine(
@@ -207,6 +227,8 @@ export const patch = z
       p.links?.length ||
       p.move?.length ||
       p.drop?.length ||
+      p.addAnnotations?.length ||
+      p.removeAnnotations?.length ||
       p.say !== undefined,
     "Empty patch",
   );
@@ -272,7 +294,32 @@ export function apply(s: Scene, p: Patch): Scene {
     s.links.filter((l) => !drops.has(l.id)),
     p.links,
   );
+  const removed = new Set(p.removeAnnotations);
+  for (const key of removed)
+    if (!s.annotations?.some((a) => a.id === key))
+      throw Error("Drawing not found · " + key);
+  const index = new Map(nodes.map((n) => [n.id, n]));
+  const edges = new Map(links.map((l) => [l.id, l]));
+  // Remove dependent marks in the same history step as their invalidated anchors.
+  const annotations = (s.annotations ?? [])
+    .filter(
+      (a) =>
+        !removed.has(a.id) &&
+        (!a.level || index.has(a.level)) &&
+        !annotationError(a, index, edges) &&
+        a.cases.every((c) => {
+          const before = s.nodes.find((n) => n.id === c.widget),
+            after = index.get(c.widget);
+          return (
+            before?.kind === "widget" &&
+            after?.kind === "widget" &&
+            scenarioDefinition(before) === scenarioDefinition(after)
+          );
+        }),
+    )
+    .concat(p.addAnnotations ?? []);
   return scene.parse({
+    ...(annotations.length ? { annotations } : {}),
     rev: s.rev + 1,
     title: p.title ?? s.title,
     source: p.source ?? s.source,

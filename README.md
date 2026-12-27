@@ -43,9 +43,20 @@ Choose **Voice** next to the microphone to have a two-way conversation while the
 
 Try “Show the path from the client to the cache”, “Zoom in on the gateway” or “What does this do?” while pointing at a node. Ask for the next step, a replay or a comparison. The first link lights up immediately. Playback starts the step animation, which continues through pauses. Interrupt to freeze the current step, or use the arrows to step through it. Highlights disappear when the call ends. Navigation and preset choices stay local to the tab.
 
-BB relays call audio to OpenAI. Sharing adds map labels, links, diagram text, selected and pointed objects, visible scenarios and requested details, including child levels. **Allow map snapshots on request** also permits images of the current diagram. Web pages, form entries and BB chat are excluded. Only share diagrams you can send to OpenAI. End the call to stop sharing.
+### Draw during a call
 
-Flux does not save call audio or transcripts or create thread messages during calls. For permanent edits or work requiring the BB agent, end the call and use dictation.
+With map sharing on, try “Circle the gateway and add a note”, “Draw an arrow along the cache lookup” or “Sketch a cache hit and miss beside it as a hypothesis”. Point to a mark and ask for a change, removal or undo. Interrupting stops pending steps. Completed drawings remain in this tab after the call.
+
+- Mint marks explain the map. A numbered claim in a note needs a matching quotation from a visible card. Click the note to read the excerpt. A quotation confirms the words on the card, not the underlying measurement.
+- Dashed amber marks show hypotheses. Sketches have their own blocks and paths and never change which routes can be traced.
+- Drag a draft card to reposition it. Select the draft count for the list. Draft undo and clear apply to the current level and scenario. Closing the tab discards drafts. Ordinary BB snapshots omit them.
+- Ask to save specific drawings or choose **Save**, review the selection and confirm **Save to map**. Only this click writes the selected groups to the shared map. Use the map's undo and redo controls across tabs. Remove saved groups from the list with confirmation.
+
+### Sharing and privacy
+
+BB relays call audio to OpenAI. Sharing adds map labels, links, diagram text, visible drafts and saved drawings, selected and pointed objects, visible scenarios and requested details, including child levels. **Allow map snapshots on request** also permits images of the current diagram. Web pages, form entries and BB chat are excluded. Only share diagrams you can send to OpenAI. End the call to stop sharing.
+
+Flux does not save call audio or transcripts or create thread messages during calls. For edits to the underlying graph or work requiring the BB agent, end the call and use dictation.
 
 **Mute** disables microphone input and sends silence while the session stays open. Use the red button to end the call. Leaving the Flux tab or hiding the page also ends it. Sessions close after five minutes of silence or 30 minutes total.
 

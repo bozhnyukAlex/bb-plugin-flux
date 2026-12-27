@@ -14,7 +14,7 @@ import {
   sampleRate,
   voicesFor,
 } from "../shared/conversation";
-import { canvasBridge, canvasTool, guidance } from "./canvas-tools";
+import { canvasBridge, canvasTool, drawTool, guidance } from "./canvas-tools";
 
 const options = z
   .strictObject({
@@ -43,7 +43,7 @@ function openAI({ model, voice, access }: Choice) {
           ? " For ALL map questions and commands, immediately delegate to the backend with the current request, including pointed or selected IDs. Wait for its result."
           : "")
       : audioOnly);
-  const tools = access ? [canvasTool(access)] : [];
+  const tools = access ? [canvasTool(access), drawTool] : [];
   const format = { type: "audio/pcm", rate: sampleRate };
   const output = { voice };
   return {

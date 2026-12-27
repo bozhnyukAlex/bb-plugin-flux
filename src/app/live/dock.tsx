@@ -174,8 +174,9 @@ function Setup({
         OpenAI processes call audio and bills your API project.{" "}
         {choice.access ? (
           <>
-            Shares map text, links, scenarios and selection. Excludes BB chat,
-            web pages and form input.{" "}
+            Shares map text, links, scenarios, selection and drawings. Drafts
+            stay in this tab until you confirm saving. Excludes BB chat, web
+            pages and form input.{" "}
             {choice.model === "gpt-live-1.2" &&
               "Map tools also use billed GPT-6 Luna calls."}
           </>

@@ -1,4 +1,6 @@
 const paths = {
+  Eraser:
+    "M4 16 15 5a2 2 0 0 1 3 0l3 3a2 2 0 0 1 0 3L12 20H7l-3-3zM9 11l6 6M12 20h10",
   Wave: "M2 10v4m4-8v12m4-16v20m4-16v12m4-10v8m4-6v4",
   Key: "M14 13a5 5 0 1 0-3-3L2 19v3h4l2-2v-3h3zM16 7h.01",
   Settings: "M4 6h7m4 0h5M4 12h2m4 0h10M4 18h10m4 0h2M11 4v4m-5 2v4m8 2v4",

@@ -96,8 +96,18 @@ export function useScene({
       return next;
     })()
       .catch(async (e) => {
+        const current = await read().catch(report);
+        // The write may have succeeded even if the response was lost.
+        if (
+          typeof edit !== "string" &&
+          current &&
+          edit.addAnnotations?.length &&
+          edit.addAnnotations.every((a) =>
+            current.annotations?.some((saved) => saved.id === a.id),
+          )
+        )
+          return current;
         report(e);
-        await read().catch(report);
         return undefined;
       })
       .finally(() => {

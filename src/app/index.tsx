@@ -1,4 +1,5 @@
 import "./app.css";
+import "./annotations/annotations.css";
 import "./canvas/canvas.css";
 import "./browser/browser.css";
 import "./voice/voice.css";

@@ -1,0 +1,157 @@
+.flux-ink {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  max-width: calc(100% - 24px);
+  max-height: calc(100% - 74px);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 7px;
+  color: #d5e6f4;
+  font-size: 12px;
+}
+.flux-ink-bar,
+.flux-ink-panel {
+  border-radius: 14px;
+  background: #0f1b28fa;
+  border: 1px solid #33525e;
+  box-shadow: 0 10px 24px #02071157;
+}
+.flux-ink-bar,
+.flux-ink-panel header,
+.flux-ink-panel footer {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.flux-ink-bar {
+  padding: 3px 5px;
+}
+.flux-ink button {
+  padding: 6px 10px;
+  border-radius: 9px;
+  font-size: 12px;
+  font-weight: 550;
+}
+.flux-ink-bar button[aria-label] {
+  padding: 6px;
+  display: grid;
+  place-content: center;
+}
+.flux-ink .flux-ink-count {
+  color: #8efadf;
+}
+.flux-ink-count::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 8px;
+  vertical-align: 2px;
+  background: #78f3d9;
+  border-radius: 50%;
+  box-shadow: 0 0 8px #67ebd6a8;
+}
+.flux-root .flux-ink-save {
+  background: #75efd3;
+  color: #0b2625;
+  font-weight: 650;
+}
+.flux-root .flux-ink-save:hover {
+  background: #a2ffe8;
+}
+.flux-ink-panel {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-height: 0;
+  width: 324px;
+  max-width: 100%;
+  padding: 12px 14px;
+  overflow-wrap: anywhere;
+}
+.flux-ink-panel header {
+  justify-content: space-between;
+}
+.flux-ink-panel footer {
+  justify-content: flex-end;
+}
+.flux-ink-panel p,
+.flux-ink-panel small {
+  margin: 0;
+  color: #a6bdd1;
+  font-size: 12px;
+}
+.flux-ink-panel [role="alert"] {
+  color: #ffb6ba;
+}
+.flux-ink-list {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.flux-ink-list article {
+  background: #142538;
+  border-radius: 10px;
+  padding: 8px 10px;
+  margin-bottom: 6px;
+  line-height: 1.55;
+}
+.flux-ink-list article[data-idea="true"] {
+  background: #30271f;
+}
+.flux-ink-list header {
+  font-weight: 600;
+  color: #88e8d6;
+}
+.flux-ink-list label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 0;
+}
+.flux-ink-list input {
+  accent-color: #7dfadd;
+}
+.flux-ink-warning {
+  color: #ffbf77;
+}
+.flux-ink-contents {
+  display: grid;
+  gap: 4px;
+  margin-top: 3px;
+}
+.flux-ink-list blockquote {
+  margin: 6px 0 0;
+  padding-left: 9px;
+  border-left: 2px solid #62eac3;
+  color: #bbddd8;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .flux-map[data-animate="true"] .flux-ink-line {
+    stroke-dasharray: 1;
+    animation: flux-hand 310ms ease-out;
+  }
+  .flux-map[data-animate="true"] .flux-ink-card {
+    animation: flux-caption 170ms 115ms ease-out backwards;
+  }
+}
+@keyframes flux-hand {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes flux-caption {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}

@@ -25,6 +25,7 @@ type CameraOptions = {
   fitRequest: number;
   visible: Item[];
   counts: ReadonlyMap<string, number>;
+  roomForNotes: boolean;
 };
 
 export function useCamera({
@@ -34,6 +35,7 @@ export function useCamera({
   fitRequest,
   visible,
   counts,
+  roomForNotes,
 }: CameraOptions) {
   const [size, resize] = useState({ width: 1, height: 1 });
   const [view, setView] = useState<Camera | null>(level.view ?? null);
@@ -55,7 +57,16 @@ export function useCamera({
     animation.current = 0;
   }, []);
   useEffect(() => cancelCamera, [cancelCamera, fitRequest]);
-  const fitted = fit(visible, usable);
+  // In the overview leave room for a sketch to the right, or above
+  // the graph in a tall side panel. Never refit a manually placed camera.
+  const right = roomForNotes && usable.width >= 840 ? 358 : 0;
+  const stack = roomForNotes && !right && usable.height > usable.width;
+  const top = stack ? Math.min(262, usable.height * 0.37) : 0;
+  const fitted = fit(visible, {
+    width: usable.width - right,
+    height: usable.height - top * 1.5,
+  });
+  fitted.y += top;
   const cam = view ?? fitted;
 
   useEffect(() => {

@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
+import { annotation } from "../shared/annotations";
 import {
   apply,
   checkRevision,
@@ -27,14 +28,19 @@ export type BoardState = z.infer<typeof board>;
 // Preserve drawing order. A move of a large vector only needs its old coordinates.
 // A deleted/replaced object must carry its full definition on the opposite stack.
 const entry = z.strictObject({
+  annotations: z.array(z.union([z.string(), annotation])).optional(),
   nodes: z.array(z.union([position, scene.shape.nodes.element])),
   links: z.array(z.union([z.string(), scene.shape.links.element])),
 });
 
 function remember(before: Scene, after: Scene) {
+  const drawings = new Map(after.annotations?.map((a) => [a.id, a]));
   const nodes = new Map(after.nodes.map((n) => [n.id, n]));
   const links = new Map(after.links.map((l) => [l.id, l]));
   return JSON.stringify({
+    annotations: before.annotations?.map((a) =>
+      isDeepStrictEqual(a, drawings.get(a.id)) ? a.id : a,
+    ),
     nodes: before.nodes.map((n) => {
       const current = nodes.get(n.id);
       const { id, x, y } = n;
@@ -50,11 +56,21 @@ function remember(before: Scene, after: Scene) {
 
 function restore(current: Scene, body: string): Scene {
   const prior = entry.parse(JSON.parse(body));
+  const drawings = new Map(current.annotations?.map((a) => [a.id, a]));
   const nodes = new Map(current.nodes.map((n) => [n.id, n]));
   const links = new Map(current.links.map((l) => [l.id, l]));
   return scene.parse({
-    ...current,
+    title: current.title,
+    source: current.source,
+    say: current.say,
     rev: current.rev + 1,
+    ...(prior.annotations
+      ? {
+          annotations: prior.annotations.map((a) =>
+            typeof a === "string" ? drawings.get(a) : a,
+          ),
+        }
+      : {}),
     nodes: prior.nodes.map((n) =>
       "kind" in n ? n : { ...nodes.get(n.id), ...n },
     ),
@@ -128,7 +144,8 @@ export function sceneStore(storage: BbPluginApi["storage"]) {
         next = apply(current, edit);
         if (
           !isDeepStrictEqual(current.nodes, next.nodes) ||
-          !isDeepStrictEqual(current.links, next.links)
+          !isDeepStrictEqual(current.links, next.links) ||
+          !isDeepStrictEqual(current.annotations, next.annotations)
         ) {
           clearRedo.run(threadId);
           push.run(threadId, "undo", current.rev, remember(current, next));

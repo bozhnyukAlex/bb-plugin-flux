@@ -1,14 +1,10 @@
-import type {
-  CanvasRequest,
-  Command,
-  FromCanvas,
-} from "../../shared/conversation";
+import type { CanvasRequest, FromCanvas } from "../../shared/conversation";
 
 type View = {
   key: string;
   context: object;
   details: () => object;
-  run: (command: Command) => {
+  run: (command: CanvasRequest["command"]) => {
     info?: object;
     image?: Promise<string>;
     commit?: boolean;

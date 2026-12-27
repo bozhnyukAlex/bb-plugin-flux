@@ -1,0 +1,212 @@
+import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+import { expect, test } from "vitest";
+
+import { diagramLayout } from "../../src/app/annotations/layout";
+import plugin from "../../src/server";
+import { board } from "../../src/server/history";
+import {
+  type Annotation,
+  describesCase,
+  type Diagram,
+  drawingCommand,
+} from "../../src/shared/annotations";
+import { demo } from "../../src/shared/examples/demo";
+import { apply, empty, patch } from "../../src/shared/scene";
+
+const base = apply(empty, patch.parse({ ...demo, rev: 0 }));
+const note = {
+  kind: "note",
+  target: "gateway",
+  title: "GPU",
+  text: "4 replicas",
+  source: "model",
+  quote: "GPU · 4 replicas",
+  side: "auto",
+} as const;
+const a: Annotation = {
+  id: "gpu",
+  level: "",
+  cases: [],
+  parts: [{ kind: "ring", target: "gateway" }, note],
+};
+const sketch: Diagram = {
+  kind: "diagram",
+  target: "",
+  side: "auto",
+  mode: "hypothesis",
+  title: "Cache",
+  blocks: [
+    { id: "cache", label: "Check" },
+    { id: "hit", label: "Read" },
+    { id: "miss", label: "Compute" },
+  ],
+  paths: [
+    { from: "cache", to: "hit", label: "fresh" },
+    { from: "cache", to: "miss", label: "miss" },
+  ],
+};
+test("strict atomic drawings reject invalid targets, executable fields and unsupported numbers", () => {
+  const put = (group: Annotation) =>
+    apply(base, { rev: base.rev, addAnnotations: [group] });
+  expect(() =>
+    put({ ...a, parts: [{ ...note, text: "14 replicas" }] }),
+  ).toThrow(/Numeric/);
+  expect(() => put({ ...a, parts: [{ ...note, title: "40 GPUs" }] })).toThrow(
+    /Numeric/,
+  );
+  expect(() => put({ ...a, parts: [{ ...note, source: "client" }] })).toThrow(
+    /Quote/,
+  );
+  expect(() => put({ ...a, level: "gateway" })).toThrow(/visible/);
+  expect(() =>
+    put({ ...a, parts: [{ kind: "arrow", target: "gateway", label: "" }] }),
+  ).toThrow(/link/);
+  expect(() =>
+    put({
+      ...a,
+      parts: [
+        { kind: "proposal", from: "client", to: "client", label: "loop" },
+      ],
+    }),
+  ).toThrow();
+  expect(() =>
+    put({
+      ...a,
+      parts: [
+        { ...sketch, paths: [{ from: "cache", to: "model", label: "" }] },
+      ],
+    }),
+  ).toThrow(/local/);
+  expect(() =>
+    drawingCommand.parse({
+      action: "put",
+      groups: ["test"],
+      parts: [{ ...note, html: "<svg/>" }],
+    }),
+  ).toThrow();
+  expect(() =>
+    drawingCommand.parse({ action: "save", groups: [], parts: [] }),
+  ).toThrow();
+  expect(put(a).annotations).toEqual([a]);
+});
+test("standalone sketches do not change the graph and labels do not move blocks", () => {
+  const scene = apply(empty, {
+    rev: 0,
+    addAnnotations: [{ ...a, parts: [sketch] }],
+  });
+  expect(scene.nodes).toEqual([]);
+  expect(scene.links).toEqual([]);
+  const layout = diagramLayout(sketch);
+  expect(layout.points.get("hit")!.y).toBe(layout.points.get("miss")!.y);
+  expect(layout.points.get("cache")!.y).toBeLessThan(
+    layout.points.get("hit")!.y,
+  );
+  expect(
+    diagramLayout({
+      ...sketch,
+      blocks: sketch.blocks.map((b) => ({ ...b, label: "updated" })),
+    }),
+  ).toEqual(layout);
+});
+test("case label, level and source are part of the drawing's identity", () => {
+  const cases = [{ widget: "choice", label: "Price" }];
+  const grouped = { ...a, cases };
+  const choice = {
+    id: "choice",
+    kind: "widget",
+    width: 310,
+    title: "Scenario",
+    x: 0,
+    y: 0,
+    color: "ice",
+    initial: { search: "true" },
+    rows: [
+      [
+        { type: "button", label: "Price", set: { search: "true" } },
+        { type: "button", label: "Reviews", set: { search: "false" } },
+      ],
+    ],
+  };
+  const scene = apply(
+    base,
+    patch.parse({ rev: 1, nodes: [choice], addAnnotations: [grouped] }),
+  );
+  expect(describesCase(grouped, "", cases)).toBe(true);
+  expect(describesCase(grouped, "other", cases)).toBe(false);
+  expect(
+    describesCase(grouped, "", [{ widget: "choice", label: "Reviews" }]),
+  ).toBe(false);
+  const updated = apply(scene, {
+    rev: 2,
+    nodes: [
+      { ...base.nodes.find((n) => n.id === "model")!, detail: "New capacity" },
+    ],
+  });
+  expect(updated.annotations).toBeUndefined();
+  expect(
+    apply(
+      scene,
+      patch.parse({
+        rev: 2,
+        nodes: [{ ...choice, rows: [choice.rows[0].slice(0, 1)] }],
+      }),
+    ).annotations,
+  ).toBeUndefined();
+  expect(
+    apply(scene, { rev: 2, move: [{ id: "gateway", x: 100, y: 180 }] })
+      .annotations,
+  ).toEqual([grouped]);
+});
+test("one save, delete with anchor, reload and undo/redo keep groups atomic", async () => {
+  let host = createFakePluginHost({ pluginId: "flux" });
+  const threadId = "thr_drawings";
+  const send = async (method: string, edit: object) =>
+    board.parse(
+      await host.harness.behavior.callRpc(method, { threadId, edit }),
+    );
+  try {
+    plugin(host.bb);
+    await send("patch", { rev: 0, ...demo });
+    const groups: Annotation[] = [
+      a,
+      {
+        ...a,
+        id: "path",
+        parts: [{ kind: "arrow", target: "miss", label: "" }],
+      },
+    ];
+    const saved = await send("patch", { rev: 1, addAnnotations: groups });
+    expect(saved.annotations).toEqual(groups);
+    expect(host.harness.inspection.realtimeSignals.at(-1)).toEqual({
+      channel: "change:" + threadId,
+      payload: { rev: 2, speak: false },
+    });
+    await expect(
+      send("patch", { rev: 1, addAnnotations: groups }),
+    ).rejects.toThrow(/changed/);
+    await expect(
+      send("patch", { rev: 2, addAnnotations: [a] }),
+    ).rejects.toThrow();
+    expect(
+      (await send("patch", { rev: 2, drop: ["model"] })).annotations,
+    ).toBeUndefined();
+    host = await host.harness.lifecycle.reload(plugin);
+    expect(
+      (await send("history", { rev: 3, direction: "undo" })).annotations,
+    ).toEqual(groups);
+    expect(
+      (await send("history", { rev: 4, direction: "undo" })).annotations,
+    ).toBeUndefined();
+    expect(
+      (await send("history", { rev: 5, direction: "redo" })).annotations,
+    ).toEqual(groups);
+    expect(
+      (await send("patch", { rev: 6, removeAnnotations: ["gpu"] })).annotations,
+    ).toEqual([groups[1]]);
+    expect(
+      (await send("history", { rev: 7, direction: "undo" })).annotations,
+    ).toEqual(groups);
+  } finally {
+    await host.harness.lifecycle.dispose();
+  }
+});

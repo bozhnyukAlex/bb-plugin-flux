@@ -1,3 +1,4 @@
+import { presets, vectorText } from "../../shared/annotations";
 import type { Item, Scene, WidgetNode } from "../../shared/scene";
 import {
   type Camera,
@@ -9,24 +10,19 @@ import type { useWidgets } from "../widgets/use-widgets";
 
 type Widgets = ReturnType<typeof useWidgets>;
 
-// Only preset buttons. Never read a form, its output, or labels bound to it.
-export function presets(n: WidgetNode) {
-  const controls = n.rows.flat();
-  return controls.every((c) => c.type === "label" || c.type === "button")
-    ? controls.filter((c) => c.type === "button")
-    : [];
-}
 function scenario(n: WidgetNode, widgets: Widgets) {
   const buttons = presets(n);
   const values = widgets.values(n);
+  const matches = buttons.filter((b) =>
+    Object.entries(b.set).every(
+      ([k, v]) => JSON.stringify(values[k]) === JSON.stringify(v),
+    ),
+  );
   return {
     id: n.id,
     options: buttons.map((b) => b.label),
-    active: buttons.find((b) =>
-      Object.entries(b.set).every(
-        ([k, v]) => JSON.stringify(values[k]) === JSON.stringify(v),
-      ),
-    )?.label,
+    active: matches.length === 1 ? matches[0].label : undefined,
+    ambiguous: matches.length > 1 || undefined,
   };
 }
 
@@ -36,12 +32,7 @@ function facts(n: Item) {
     return { unit: n.unit, start: n.start, end: n.end, values: n.values };
   if (n.kind === "vector")
     return {
-      text: n.layers
-        .flatMap((layer) =>
-          layer.shapes.flatMap((s) => (s.type === "text" ? [s.text] : [])),
-        )
-        .join(" · ")
-        .slice(0, 3200),
+      text: vectorText(n).join(" · ").slice(0, 3200),
     };
 }
 

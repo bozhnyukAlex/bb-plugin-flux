@@ -10,7 +10,8 @@ The microphone on the canvas sends a transcript to this thread through BB's conf
 ## Edit the scene
 
 - Run `bb flux patch '<JSON>'` for each edit. Include the current integer `rev`. If it conflicts, read the scene again and account for manual moves and undos. Preserve unrelated objects and their positions.
-- Every command that changes nodes or links adds one step to the thread’s shared undo history (macOS ⌘Z / ⇧⌘Z, Windows and Linux Ctrl+Z / Ctrl+Shift+Z). Send each visible stage of a drawing separately. Editing an element after an undo clears redo. If the user undoes a step, do not restore it automatically.
+- Every command that changes nodes, links or saved drawings adds one step to the thread’s shared undo history (macOS ⌘Z / ⇧⌘Z, Windows and Linux Ctrl+Z / Ctrl+Shift+Z). Send each visible stage of a drawing separately. Editing an element after an undo clears redo. If the user undoes a step, do not restore it automatically.
+- Voice calls can draw local drafts. Only confirmed drawings appear in `annotations` in the shared scene. Each group belongs to a level and scenario. A dashed hypothesis or an internal sketch path is not a graph link. Moving a node preserves drawings. Removing an anchor, changing its scenario definition or invalidating a quote removes affected groups in the same undo step. To remove an explicitly requested saved drawing, pass its group ID in `removeAnnotations`.
 - All other fields are optional. Use `title` and `source` for the map’s title and data source. When you finish a request, update `say` with a short English summary of up to 240 characters. Flux reads it aloud only when speech is on.
 - `nodes` and `links` add or fully replace objects by ID. Use `move` to change only coordinates. Use `drop` to remove IDs along with their descendants and links. IDs must be unique across all levels, nodes, and links. Use 1–48 ASCII letters, digits, hyphens, or underscores.
 
