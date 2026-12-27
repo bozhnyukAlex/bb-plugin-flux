@@ -7,9 +7,11 @@ import type { Ink } from "../annotations/use-annotations";
 import { BrowserWindow } from "../browser/browser-window";
 import { Tool } from "../components/tool";
 import type { CanvasChannel } from "../live/channel";
+import { DraftControls } from "../live/draft-controls";
 import { guideOverlay, useGuide } from "../live/guide";
 import type { useWidgets } from "../widgets/use-widgets";
 import { Widget } from "../widgets/widget";
+import { halfHeight, halfWidth } from "./geometry";
 import { InsideBadge, Tile } from "./nodes/tile";
 import { type Level, useCamera } from "./use-camera";
 import { interactiveTarget, useGestures } from "./use-gestures";
@@ -93,7 +95,47 @@ export function MapView({
     play,
     covered,
   });
+  const draft = ink.draft;
   const focus = selected ? byId.get(selected) : undefined;
+  function routes(
+    links: Scene["links"],
+    items: typeof byId,
+    original: boolean,
+  ) {
+    return links.map((l) => {
+      const a = items.get(l.from),
+        b = items.get(l.to);
+      if (!a || !b || widgets.hidden.has(l.id)) return null;
+      return (
+        <g
+          data-link={original ? undefined : l.id}
+
+          data-private={
+            a.kind === "browser" || b.kind === "browser" || undefined
+          }
+          data-bound-text={widgets.hasText(l.id) || undefined}
+          key={l.id}
+          opacity={
+            guide.guide
+              ? guide.opacity(l.id)
+              : !selected ||
+                  focus?.kind === "widget" ||
+                  a.id === selected ||
+                  b.id === selected
+                ? 1
+                : 0.18
+          }
+        >
+          <Wire
+            a={a}
+            b={widgets.render(b)}
+            link={widgets.render(l)}
+            play={play && !original}
+          />
+        </g>
+      );
+    });
+  }
   const pitch = 28 * cam.k * Math.max(1, Math.ceil(0.5 / cam.k));
   return (
     <div
@@ -154,42 +196,44 @@ export function MapView({
               "translate(" + cam.x + " " + cam.y + ") scale(" + cam.k + ")"
             }
           >
-            {s.links.map((l) => {
-              const a = byId.get(l.from),
-                b = byId.get(l.to);
-              if (!a || !b || widgets.hidden.has(l.id)) return null;
-              return (
-                <g
-                  data-link={l.id}
-                  data-private={
-                    a.kind === "browser" || b.kind === "browser" || undefined
-                  }
-                  data-bound-text={widgets.hasText(l.id) || undefined}
-                  key={l.id}
-                  opacity={
-                    guide.guide
-                      ? guide.opacity(l.id)
-                      : !selected ||
-                          focus?.kind === "widget" ||
-                          a.id === selected ||
-                          b.id === selected
-                        ? 1
-                        : 0.18
-                  }
-                >
-                  <Wire
-                    a={a}
-                    b={widgets.render(b)}
-                    link={widgets.render(l)}
-                    play={play}
-                  />
-                </g>
-              );
-            })}
+            {/* Preserve the original paint order at crossings for regular BB
+                captures. Only an opted-in voice capture sees draft routes. */}
+            {draft.patch && (
+              <g data-original="" display="none">
+                {routes(
+                  draft.base.links,
+                  new Map(
+                    draft.base.nodes
+                      .filter(
+                        (n) =>
+                          n.parent === level.id && !widgets.hidden.has(n.id),
+                      )
+                      .map((n) => [n.id, n]),
+                  ),
+                  true,
+                )}
+              </g>
+            )}
+            <g data-draft={draft.patch ? true : undefined}>
+              {routes(s.links, byId, false)}
+            </g>
             {nodes.map((n) => (
               <g
                 key={n.id}
                 data-node={n.id}
+                data-draft={
+                  (draft.changed.has(n.id) && !draft.source.nodes.has(n.id)) ||
+                  undefined
+                }
+                data-original-position={
+                  draft.changed.has(n.id) && draft.source.nodes.has(n.id)
+                    ? "translate(" +
+                      draft.source.nodes.get(n.id)!.x +
+                      " " +
+                      draft.source.nodes.get(n.id)!.y +
+                      ")"
+                    : undefined
+                }
                 opacity={guide.opacity(n.id)}
                 data-private={n.kind === "browser" || undefined}
                 data-bound-text={widgets.hasText(n.id) || undefined}
@@ -222,6 +266,21 @@ export function MapView({
                   }
                 }}
               >
+                {draft.changed.has(n.id) && (
+                  <rect
+                    data-decoration=""
+                    x={-halfWidth(n)}
+                    y={-halfHeight(n)}
+                    width={2 * halfWidth(n)}
+                    height={2 * halfHeight(n)}
+                    fill="none"
+                    stroke="#88efdd"
+                    strokeDasharray="5 6"
+                    strokeOpacity=".65"
+                    rx={14}
+                    pointerEvents="none"
+                  />
+                )}
                 {n.kind === "widget" ? (
                   <Widget
                     node={n}
@@ -267,7 +326,11 @@ export function MapView({
           nodes={byId}
         />
       </svg>
-      <AnnotationControls ink={ink} />
+      {draft.present ? (
+        <DraftControls draft={draft} />
+      ) : (
+        <AnnotationControls ink={ink} />
+      )}
       {guide.display}
       <div className="flux-zoom">
         <Tool

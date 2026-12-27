@@ -43,6 +43,12 @@ Choose **Voice** next to the microphone to have a two-way conversation while the
 
 Try “Show the path from the client to the cache”, “Zoom in on the gateway” or “What does this do?” while pointing at a node. Ask for the next step, a replay or a comparison. The first link lights up immediately. Playback starts the step animation, which continues through pauses. Interrupt to freeze the current step, or use the arrows to step through it. Highlights disappear when the call ends. Navigation and preset choices stay local to the tab.
 
+### Try a change to the map
+
+With map sharing enabled, ask “Insert a new step between these two objects and show me the new path.” The assistant can add symbols, vector nodes and connections on the current level, reroute or remove links and move objects. You can drag nodes in the preview, ask for more changes, undo a step or discard the draft. Existing nodes and saved drawings are protected from deletion.
+
+The preview stays in this tab, including after the call. **Accept** applies all the changes in one shared undo step. If another edit changed the underlying map, discard the stale preview before proposing another change. Voice tools have no accept action.
+
 ### Draw during a call
 
 With map sharing on, try “Draw a thick red outline around the gateway and put Redis in a blue box”. Point to a mark and ask “Make just this one dotted”. Interrupting stops pending steps. Completed drawings remain in this tab after the call.
@@ -58,9 +64,9 @@ With map sharing on, try “Draw a thick red outline around the gateway and put 
 
 ### Sharing and privacy
 
-BB relays call audio to OpenAI. Sharing adds map labels, links, diagram text, visible drafts and saved drawings, selected and pointed objects, visible scenarios and requested details, including child levels. Snapshots are off by default. **Allow map snapshots** lets the assistant request an image of the visible map, including drafts. **Send snapshots** defaults to **Only on request**. You can also send a snapshot after each voice drawing or edit, or only when Flux detects a drawing warning. Web pages, form entries and BB chat are excluded. Only share diagrams you can send to OpenAI. End the call to stop sharing.
+BB relays call audio to OpenAI. Sharing adds map geometry, labels, links, diagram text, visible drafts and saved drawings, selected and pointed objects, visible scenarios and requested details, including child levels. Snapshots are off by default. **Allow map snapshots** lets the assistant request an image of the visible map, including drafts. **Send snapshots** defaults to **Only on request**. You can also send a snapshot after each voice drawing or edit, or only when Flux detects a drawing warning. Web pages, form entries and BB chat are excluded. Only share diagrams you can send to OpenAI. End the call to stop sharing.
 
-Flux does not save call audio or transcripts or create thread messages during calls. For edits to the underlying graph or work requiring the BB agent, end the call and use dictation.
+Flux does not save call audio or transcripts or create thread messages during calls. For work requiring the BB agent, end the call and use dictation.
 
 **Mute** disables microphone input and sends silence while the session stays open. Use the red button to end the call. Leaving the Flux tab or hiding the page also ends it. Sessions close after five minutes of silence or 30 minutes total.
 

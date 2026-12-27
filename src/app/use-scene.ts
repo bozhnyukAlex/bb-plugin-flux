@@ -13,7 +13,7 @@ import {
 
 import type { rpcContract } from "../server";
 import type { BoardState, HistoryStep } from "../server/history";
-import type { Patch } from "../shared/scene";
+import { type Patch, type Scene } from "../shared/scene";
 import { renderFrame } from "./canvas/snapshot";
 
 type SceneOptions = {
@@ -77,7 +77,7 @@ export function useScene({
   });
   // Chain rapid shortcuts to the result of our previous edit. Keep the
   // original revision of a drag so it cannot overwrite a concurrent change.
-  function send(edit: Patch | HistoryStep["direction"]) {
+  function send(edit: Patch | HistoryStep["direction"], expected?: Scene) {
     const previous = pending.current;
     const request = (async () => {
       const current = previous ? await previous : scene;
@@ -97,6 +97,14 @@ export function useScene({
     })()
       .catch(async (e) => {
         const current = await read().catch(report);
+        // A lost acknowledgement must not cause another draft commit.
+        if (
+          expected &&
+          current?.rev === expected.rev + 1 &&
+          JSON.stringify(current.nodes) === JSON.stringify(expected.nodes) &&
+          JSON.stringify(current.links) === JSON.stringify(expected.links)
+        )
+          return current;
         // The write may have succeeded even if the response was lost.
         if (
           typeof edit !== "string" &&

@@ -269,6 +269,10 @@ test.each([true, false])(
           name: "draw",
           parameters: { type: "object", additionalProperties: false },
         },
+        {
+          name: "draft_map",
+          parameters: { type: "object", additionalProperties: false },
+        },
       ];
       const instructions = expect.stringContaining("shared whiteboard");
       expect(api.sent[0]).toMatchObject({

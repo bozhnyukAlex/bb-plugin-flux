@@ -3,7 +3,11 @@ import { expect, test, vi } from "vitest";
 import { CanvasChannel } from "../../src/app/live/channel";
 import { mapView } from "../../src/app/live/view";
 import { presentation } from "../../src/app/widgets/state";
-import { canvasBridge, drawTool } from "../../src/server/canvas-tools";
+import {
+  canvasBridge,
+  draftTool,
+  drawTool,
+} from "../../src/server/canvas-tools";
 import { motionExamples } from "../../src/server/drawing-guide";
 import { drawingCommand, editParts } from "../../src/shared/annotations";
 import type { FromCanvas } from "../../src/shared/conversation";
@@ -207,6 +211,7 @@ test("Live describes strict objects, coordinate pairs and shape unions in the pr
     Object.values(schema).forEach(visit);
   };
   visit(drawTool(true).parameters);
+  visit(draftTool(true).parameters);
 });
 
 const streams = {

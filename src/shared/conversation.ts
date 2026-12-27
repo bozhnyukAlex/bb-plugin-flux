@@ -1,4 +1,5 @@
 import type { DrawingCommand } from "./annotations";
+import type { DraftCommand } from "./scene";
 
 export const models = ["gpt-realtime-2.1", "gpt-live-1.2"] as const;
 // Built-in audio.output.voice IDs from the Realtime and Live session schemas.
@@ -99,7 +100,10 @@ export type CanvasRequest = {
   type: "command";
   id: string;
   version: number;
-  command: Command | { action: "draw"; edit: DrawingCommand };
+  command:
+    | Command
+    | { action: "draw"; edit: DrawingCommand }
+    | { action: "draft_map"; edit: DraftCommand };
 };
 export type FromCanvas =
   | { type: "view"; version: number; text: string }
@@ -129,8 +133,9 @@ export function allowsImages(access: Choice["access"]) {
 
 export function changesDrawing(command: CanvasRequest["command"]) {
   return (
-    command.action === "draw" &&
-    (command.edit.action === "put" || command.edit.action === "edit")
+    (command.action === "draft_map" && command.edit.action === "update") ||
+    (command.action === "draw" &&
+      (command.edit.action === "put" || command.edit.action === "edit"))
   );
 }
 

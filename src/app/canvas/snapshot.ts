@@ -37,9 +37,24 @@ export async function renderFrame(svg: SVGSVGElement, voice = false) {
     .forEach((el) => el.remove());
   clone.querySelectorAll("[data-decoration]").forEach((el) => el.remove());
   if (voice) {
-    clone.querySelectorAll("[data-private]").forEach((el) => el.remove());
+    clone
+      .querySelectorAll("[data-private], [data-original]")
+      .forEach((el) => el.remove());
     clone.querySelector("[data-backdrop]")?.setAttribute("fill", "#0e1723");
-  } else clone.querySelectorAll("[data-draft]").forEach((el) => el.remove());
+  } else {
+    clone.querySelectorAll("[data-draft]").forEach((el) => el.remove());
+    clone
+      .querySelectorAll("[data-original]")
+      .forEach((el) => el.removeAttribute("display"));
+    clone
+      .querySelectorAll("[data-original-position]")
+      .forEach((el) =>
+        el.setAttribute(
+          "transform",
+          el.getAttribute("data-original-position")!,
+        ),
+      );
+  }
   const { width, height } = svg.getBoundingClientRect();
   if (!width || !height) throw Error("Cannot capture a hidden map.");
   const scale = Math.min(2, 1440 / width, 1440 / height);

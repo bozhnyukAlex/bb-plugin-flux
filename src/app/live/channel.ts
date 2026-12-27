@@ -178,6 +178,7 @@ export class CanvasChannel {
         advanced = this.version;
       const updated =
         version !== this.version ||
+        command.action === "draft_map" ||
         (command.action === "inspect" && !command.targets.length);
       text = JSON.stringify({
         ok: true,

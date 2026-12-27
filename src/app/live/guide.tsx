@@ -149,9 +149,14 @@ export function useGuide({
     const { nodes, links, children, path, cases } = data;
     const selection = selected && nodes.has(selected) ? selected : undefined;
     channel.bind({
-      key: JSON.stringify([data.key, selection]),
+      key: JSON.stringify([ink.draft.source.key, selected]),
       context: {
         selected: selection ?? null,
+        mapDraft: ink.draft.stale
+          ? "stale"
+          : ink.draft.patch
+            ? { changed: [...ink.draft.changed], removed: ink.draft.patch.drop }
+            : null,
         viewport: {
           center: [
             (camera.size.width / 2 - camera.cam.x) / camera.cam.k,
@@ -214,6 +219,17 @@ export function useGuide({
           return svg.current;
         };
         const image = () => renderFrame(map(), true);
+        if (command.action === "draft_map") {
+          if (ink.busy) throw Error("Saving drawings.");
+          const warnings = ink.draft.run(command.edit);
+          show(undefined);
+          if (!warnings) channel.invalidate();
+          return {
+            commit: true,
+            navigate: !warnings,
+            ...(warnings ? { review: () => warnings, image } : {}),
+          };
+        }
         if (command.action === "draw") {
           const drawn = ink.run(command.edit, camera);
           if (command.edit.action === "clear") show(undefined);

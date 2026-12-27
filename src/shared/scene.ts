@@ -43,6 +43,16 @@ const base = z.strictObject({
   color,
   detail: z.string().max(80).optional(),
 });
+const symbolNode = base.extend({
+  kind: z.enum([
+    "client",
+    "service",
+    "database",
+    "compute",
+    "function",
+    "class",
+  ]),
+});
 const node = z.discriminatedUnion("kind", [
   base.extend(vectorFields),
   base.extend(widgetFields).superRefine((n, ctx) => {
@@ -68,16 +78,7 @@ const node = z.discriminatedUnion("kind", [
       .min(1)
       .max(100),
   }),
-  base.extend({
-    kind: z.enum([
-      "client",
-      "service",
-      "database",
-      "compute",
-      "function",
-      "class",
-    ]),
-  }),
+  symbolNode,
   base.extend({
     kind: z.literal("chart"),
     unit: z.string().max(12),
@@ -97,6 +98,25 @@ const link = z.strictObject({
 });
 const revision = z.number().int().nonnegative();
 export const position = base.pick({ id: true, x: true, y: true });
+// Voice can propose visuals and connections on the active level. The host
+// supplies the parent and revision. There is no model-callable apply action.
+const draftBase = base.omit({ parent: true, inside: true });
+export const draftCommand = z.strictObject({
+  action: z.enum(["update", "undo", "discard"]),
+  nodes: z
+    .array(
+      z.discriminatedUnion("kind", [
+        draftBase.extend({ kind: symbolNode.shape.kind }),
+        draftBase.extend(vectorFields),
+      ]),
+    )
+    .optional(),
+  links: z.array(link.omit({ fromColumn: true, toColumn: true })).optional(),
+  move: z.array(position).optional(),
+  drop: z.array(id).optional(),
+});
+export type DraftCommand = z.infer<typeof draftCommand>;
+
 export const scene = z
   .strictObject({
     rev: revision,

@@ -124,10 +124,8 @@ async function call(page: Page, feedback?: string) {
   };
 }
 
-test("draw, edit, interrupt, save selectively and synchronize shared history across two tabs", async ({
-  page,
-  context,
-}) => {
+async function openPair(page: Page) {
+  const context = page.context();
   test.setTimeout(60000);
   page.setDefaultTimeout(7500);
   const { BB_SERVER_URL: base, BB_THREAD_ID: threadId } = process.env;
@@ -198,6 +196,26 @@ test("draw, edit, interrupt, save selectively and synchronize shared history acr
     const [root, peer] = await Promise.all([open(page), open(second)]);
     await page.bringToFront();
     await root.getByLabel("Toggle full screen / Esc").click();
+    return {
+      root,
+      peer,
+      read,
+      loseReply: () => {
+        lostReply = true;
+      },
+      dispose: () => harness.lifecycle.dispose(),
+    };
+  } catch (e) {
+    await harness.lifecycle.dispose();
+    throw e;
+  }
+}
+
+test("draw, edit, interrupt, save selectively and synchronize shared history across two tabs", async ({
+  page,
+}) => {
+  const { root, peer, read, loseReply, dispose } = await openPair(page);
+  try {
     const voice = await call(page);
     const { draw } = voice;
     const covering = await draw(
@@ -349,7 +367,7 @@ test("draw, edit, interrupt, save selectively and synchronize shared history acr
     await root.getByLabel("Save Cache lookup").check();
     await expect(peer.locator("[data-drawing]")).toHaveCount(0);
     expect((await read()).rev).toBe(1);
-    lostReply = true;
+    loseReply();
     await root.getByText("Save to map", { exact: true }).click();
     await expect(root.locator("[data-drawing][data-draft]")).toHaveCount(1);
     await expect(peer.locator("[data-drawing]")).toHaveCount(2);
@@ -382,7 +400,7 @@ test("draw, edit, interrupt, save selectively and synchronize shared history acr
     await expect(peer.locator("[data-block]")).toHaveCount(4);
     expect((await read()).rev).toBe(5);
   } finally {
-    await harness.lifecycle.dispose();
+    await dispose();
   }
 });
 
@@ -661,4 +679,94 @@ test("opt-in review returns the newly committed image, even with no warnings", a
     (await command({ action: "snapshot", targets: [], option: "" })).image,
   ).toBe(response.image);
   await root.getByLabel("End conversation").click();
+});
+
+test("map draft reroutes an existing path locally, persists once, and rejects stale acceptance", async ({
+  page,
+}) => {
+  const { root, peer, read, loseReply, dispose } = await openPair(page);
+  try {
+    const { command } = await call(page, "on-warning");
+    const change = (edit: object) => command({ action: "draft_map", edit });
+    const insert = {
+      action: "update",
+      nodes: [
+        {
+          id: "buffer",
+          kind: "service",
+          title: "Buffer",
+          color: "ice",
+          x: 626,
+          y: 103,
+        },
+      ],
+      links: [
+        { id: "enqueue", from: "gateway", to: "buffer" },
+        { id: "work", from: "buffer", to: "model" },
+      ],
+      drop: ["miss"],
+    };
+    const draft = root.getByRole("complementary", { name: "Map draft" });
+    const added = "[data-node=buffer]";
+    const original = "[data-link=miss]";
+    const map = root.locator(".flux-map");
+    const shared = await map.evaluate(renderFrame);
+    const result = await change(insert);
+    expect(result.ok).toBe(true);
+    expect(result.warnings?.join()).toContain("buffer overlaps cache");
+    expect(result.image).toMatch(/^iVBOR/);
+    await expect(root.locator(original)).toHaveCount(0);
+    await expect(root.locator(added)).toBeVisible();
+    await expect(peer.locator(added)).toHaveCount(0);
+    expect((await map.evaluate(renderFrame)) === shared).toBe(true);
+    await expect(peer.locator(original)).toBeVisible();
+    expect((await read()).rev).toBe(1);
+    const moved = await change({
+      action: "update",
+      move: [{ id: "buffer", x: 899, y: 335 }],
+    });
+    expect(moved.warnings).toEqual([]);
+    expect(moved.image).toBeUndefined();
+    expect(
+      await command({ action: "inspect", targets: ["buffer"], option: "" }),
+    ).toMatchObject({
+      details: {
+        node: { x: 899, y: 335 },
+        links: [{ id: "enqueue" }, { id: "work" }],
+      },
+    });
+    await draft.getByLabel("Undo draft change").click();
+    await expect(root.locator(added)).toHaveAttribute(
+      "transform",
+      "translate(626 103)",
+    );
+    await draft.getByText("Discard").click();
+    await expect(root.locator(added)).toHaveCount(0);
+    await expect(root.locator(original)).toBeVisible();
+    expect((await read()).rev).toBe(1);
+    await change(insert);
+    await change({
+      action: "update",
+      move: [{ id: "buffer", x: 899, y: 335 }],
+    });
+    loseReply();
+    await draft.getByText("Accept").click();
+    await expect(draft).toHaveCount(0);
+    await expect(root.getByRole("alert")).toHaveCount(0);
+    await expect(peer.locator(added)).toBeVisible();
+    await expect(peer.locator(original)).toHaveCount(0);
+    expect((await read()).rev).toBe(2);
+    await root.getByLabel(/^Undo ·/).click();
+    await expect(peer.locator(original)).toBeVisible();
+    await expect(root.locator(added)).toHaveCount(0);
+    await change(insert);
+    await expect(draft).toBeVisible();
+    await peer.getByLabel(/^Redo ·/).click();
+    await expect(draft.getByRole("alert")).toContainText("Map changed");
+    await expect(draft.getByText("Accept")).toHaveCount(0);
+    await draft.getByText("Discard").click();
+    expect((await read()).rev).toBe(4);
+  } finally {
+    await dispose();
+  }
 });

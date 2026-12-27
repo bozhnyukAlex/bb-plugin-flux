@@ -3,7 +3,7 @@ import type { z } from "zod";
 // Return a small correction list to the caller. Never echo the argument
 // object, SVG fragments, or the errors for every branch of a union.
 export function inputError(
-  tool: "draw" | "edit" | "canvas",
+  tool: "draw" | "edit" | "canvas" | "draft_map",
   error: z.ZodError,
 ) {
   const hints = error.issues.slice(0, 4).map((issue) => {

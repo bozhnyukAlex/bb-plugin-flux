@@ -12,7 +12,7 @@ import {
 import type { Scene } from "../../shared/scene";
 import type { Point } from "../canvas/geometry";
 import type { CanvasChannel } from "../live/channel";
-import type { MapData } from "../live/view";
+import type { MapDraft } from "../live/use-map-draft";
 import type { useScene } from "../use-scene";
 import { positionArt, type Viewport } from "./layout";
 
@@ -53,10 +53,11 @@ function checkMotion(parts: Part[]) {
 export function useAnnotations(
   scene: Scene,
   level: string,
-  view: MapData,
+  draft: MapDraft,
   channel: CanvasChannel | undefined,
   send: ReturnType<typeof useScene>["send"],
 ) {
+  const { view } = draft;
   const [books, store] = useState(new Map<string, Book>());
   const [open, show] = useState<Panel>();
   const [busy, setBusy] = useState(false);
@@ -95,7 +96,9 @@ export function useAnnotations(
     { action, groups, parts, changes, title }: DrawingCommand,
     viewport?: Viewport,
   ) {
-    if (busy) throw Error("Saving drawings.");
+    if (busy || draft.busy) throw Error("Saving drawings.");
+    if (action === "preview_save" && draft.patch)
+      throw Error("Accept or discard the map draft before saving drawings.");
     const id = groups[0];
     if (title && action !== "put" && action !== "edit")
       throw Error("Only put or edit can name a drawing.");
@@ -208,7 +211,7 @@ export function useAnnotations(
     change(drafts.map((d) => (d === a ? { ...d, offsets } : d)));
   }
   function select(focus?: string) {
-    if (busy) return;
+    if (busy || draft.patch) return;
     manual();
     show({ scope, focus });
   }
@@ -263,6 +266,7 @@ export function useAnnotations(
     }
   }
   return {
+    draft,
     visible,
     saved,
     drafts,

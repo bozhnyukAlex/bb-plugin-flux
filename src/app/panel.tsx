@@ -14,7 +14,7 @@ import { Icon } from "./components/ui/icon";
 import { NodeGallery, placeSample } from "./gallery";
 import { ConversationDock } from "./live/dock";
 import { useConversation } from "./live/use-conversation";
-import { mapView } from "./live/view";
+import { useMapDraft } from "./live/use-map-draft";
 import { useScene } from "./use-scene";
 import { useSpeech } from "./use-speech";
 import { useVoice, VoiceControls } from "./voice/voice";
@@ -52,22 +52,33 @@ function Board({ threadId }: { threadId: string }) {
   });
   const widgets = useWidgets(scene?.nodes ?? []);
 
-  const ink = useAnnotations(
+  const draft = useMapDraft(
     scene ?? empty,
+    level.id,
+    widgets,
+    call.canvas,
+    send,
+  );
+  const ink = useAnnotations(
+    draft.scene,
     level.id ?? "",
-    mapView(scene ?? empty, level.id, widgets),
+    draft,
     call.canvas,
     send,
   );
   function step(direction: HistoryStep["direction"]) {
     host.current?.focus({ preventScroll: true });
+    if (draft.patch) {
+      if (direction === "undo" && !draft.busy) draft.manual({ action: "undo" });
+      return;
+    }
     void send(direction);
   }
   const parent = scene?.nodes.find((n) => n.id === level.id);
-  const children = scene?.nodes.filter((n) => n.parent === level.id) ?? [];
+  const children = draft.scene.nodes.filter((n) => n.parent === level.id);
   const tables =
     children.length > 0 && children.every((n) => n.kind === "table");
-  const active = scene?.nodes.find(
+  const active = draft.scene.nodes.find(
     (n) => n.id === selected && n.parent === level.id,
   );
   async function addVector() {
@@ -182,18 +193,19 @@ function Board({ threadId }: { threadId: string }) {
             <Tool
               icon="Undo"
               title={isMac ? "Undo · ⌘Z" : "Undo · Ctrl+Z"}
-              disabled={!scene?.canUndo}
+              disabled={draft.busy || (!draft.patch && !scene?.canUndo)}
               action={() => step("undo")}
             />
             <Tool
               icon="Redo"
               title={isMac ? "Redo · ⇧⌘Z" : "Redo · Ctrl+Shift+Z"}
-              disabled={!scene?.canRedo}
+              disabled={!!draft.patch || !scene?.canRedo}
               action={() => step("redo")}
             />
             <Tool
               icon="Shapes"
               title="Node gallery"
+              disabled={!!draft.patch}
               action={() => choose(vectors[0])}
             />
           </>
@@ -242,19 +254,20 @@ function Board({ threadId }: { threadId: string }) {
             key={level.id ?? ""}
             level={level}
             navigate={navigate}
-            s={scene}
+            s={draft.scene}
             svg={svg}
             play={play && visible}
             selected={active?.id}
             select={select}
             send={async (edit) => {
               host.current?.focus({ preventScroll: true });
-              await send(edit);
+              if (draft.patch) draft.drag(edit);
+              else await send(edit);
             }}
           />
         )}
         {scene &&
-          !scene.nodes.length &&
+          !draft.scene.nodes.length &&
           !sample &&
           !call.canvas &&
           !ink.visible.length && (
