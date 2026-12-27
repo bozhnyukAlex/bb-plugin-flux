@@ -131,9 +131,49 @@ function Setup({
           </select>
         </label>
       </div>
+      <div className="flux-call-access">
+        <label>
+          <input
+            type="checkbox"
+            checked={!!choice.access}
+            onChange={(e) =>
+              onChange(
+                e.currentTarget.checked
+                  ? { ...choice, access: "map" }
+                  : { voice: choice.voice, model: choice.model },
+              )
+            }
+          />
+          Share map and enable voice controls
+        </label>
+        {choice.access && (
+          <label>
+            <input
+              type="checkbox"
+              checked={choice.access === "image"}
+              onChange={(e) =>
+                onChange({
+                  ...choice,
+                  access: e.currentTarget.checked ? "image" : "map",
+                })
+              }
+            />
+            Allow map snapshots on request
+          </label>
+        )}
+      </div>
       <p>
-        OpenAI processes call audio and bills your API project. Flux keeps the
-        map and BB chat out of the call.
+        OpenAI processes call audio and bills your API project.{" "}
+        {choice.access ? (
+          <>
+            Shares map text, links, scenarios and selection. Excludes BB chat,
+            web pages and form input.{" "}
+            {choice.model === "gpt-live-1.2" &&
+              "Map tools also use billed GPT-6 Luna calls."}
+          </>
+        ) : (
+          "Flux keeps the map and BB chat out of the call."
+        )}
       </p>
       {(error || failed) && (
         <div role="alert">

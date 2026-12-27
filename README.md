@@ -37,10 +37,15 @@ Widget layouts and starting values belong to the shared map. Your input stays in
 Choose **Voice** next to the microphone to have a two-way conversation while the map stays open.
 
 1. Choose **Open Flux settings** and enter an [OpenAI API key](https://platform.openai.com/api-keys) in the secret field. BB stores it on the server. Your OpenAI API project needs billing or available credits and access to the selected model.
-2. Return to Flux and choose **Voice**. Pick [Realtime 2.1](https://developers.openai.com/api/docs/guides/realtime-conversations) or [GPT-Live 1.2](https://developers.openai.com/api/docs/guides/live) and a voice. Flux uses only the model you select.
-3. Choose **Start conversation** and allow microphone access. Speak when you see **Listening**. The assistant speaks Russian by default and can switch languages. You can interrupt mid-answer.
+2. Return to Flux and choose **Voice**. Pick [Realtime 2.1](https://developers.openai.com/api/docs/guides/realtime-conversations) or [GPT-Live 1.2](https://developers.openai.com/api/docs/guides/live) and a voice.
+3. Optionally select **Share map and enable voice controls**. GPT-Live uses [Responses delegation](https://developers.openai.com/api/docs/guides/live-delegation) with GPT-6 Luna for map tools. Those calls are billed separately to your API project. Realtime calls the tools directly.
+4. Choose **Start conversation** and allow microphone access. Speak when you see **Listening**. The assistant speaks Russian by default and can switch languages. You can interrupt mid-answer.
 
-The BB server relays call audio to OpenAI. Flux does not store audio or transcripts, send your map or chat, or create messages in the thread during a call. The voice assistant has no access to the board or agent tools. To ask the BB agent to edit the map, end the call and use dictation.
+Try “Show the path from the client to the cache”, “Zoom in on the gateway” or “What does this do?” while pointing at a node. Ask for the next step, a replay or a comparison. The first link lights up immediately. Playback starts the step animation, which continues through pauses. Interrupt to freeze the current step, or use the arrows to step through it. Highlights disappear when the call ends. Navigation and preset choices stay local to the tab.
+
+BB relays call audio to OpenAI. Sharing adds map labels, links, diagram text, selected and pointed objects, visible scenarios and requested details, including child levels. **Allow map snapshots on request** also permits images of the current diagram. Web pages, form entries and BB chat are excluded. Only share diagrams you can send to OpenAI. End the call to stop sharing.
+
+Flux does not save call audio or transcripts or create thread messages during calls. For permanent edits or work requiring the BB agent, end the call and use dictation.
 
 **Mute** disables microphone input and sends silence while the session stays open. Use the red button to end the call. Leaving the Flux tab or hiding the page also ends it. Sessions close after five minutes of silence or 30 minutes total.
 

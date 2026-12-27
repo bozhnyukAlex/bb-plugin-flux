@@ -1,0 +1,413 @@
+import { type RefObject, useLayoutEffect, useRef, useState } from "react";
+
+import type { Command } from "../../shared/conversation";
+import type { Item, Scene } from "../../shared/scene";
+import { halfHeight, halfWidth, route } from "../canvas/geometry";
+import { renderFrame } from "../canvas/snapshot";
+import type { Level, useCamera } from "../canvas/use-camera";
+import { Tool } from "../components/tool";
+import type { useWidgets } from "../widgets/use-widgets";
+import type { CanvasChannel } from "./channel";
+import { type MapData, mapView, presets } from "./view";
+
+type Presentation = {
+  owner: CanvasChannel;
+  key: string;
+  action: Command["action"];
+  targets: string[];
+  step: number;
+  paused: boolean;
+  slow: boolean;
+};
+
+export function validate(
+  data: MapData,
+  { action, targets }: Pick<Command, "action" | "targets">,
+) {
+  const edges = targets.map((id) => data.links.get(id));
+  const allNodes = targets.every((id) => data.nodes.has(id));
+  if (
+    !targets.length ||
+    targets.some((id, i) => !data.nodes.has(id) && !edges[i])
+  )
+    throw Error("Use visible IDs from this level.");
+  if (
+    action === "trace" &&
+    edges.some((link, i) => !link || (i > 0 && link.from !== edges[i - 1]?.to))
+  )
+    throw Error(
+      "Expected a continuous path of directed link IDs in the active scenario.",
+    );
+  if (
+    action === "compare" &&
+    (targets.length !== 2 || targets[0] === targets[1] || !allNodes)
+  )
+    throw Error("Choose two distinct nodes.");
+  if (action === "point" && (targets.length !== 1 || !allNodes))
+    throw Error("Point to one node.");
+  return new Set(
+    targets.flatMap((id, i) => {
+      const link = edges[i];
+      return link ? [id, link.from, link.to] : [id];
+    }),
+  );
+}
+
+type Options = {
+  channel?: CanvasChannel;
+  scene: Scene;
+  widgets: ReturnType<typeof useWidgets>;
+  camera: ReturnType<typeof useCamera>;
+  level: Level;
+  navigate: (to: Level) => void;
+  selected?: string;
+  svg: RefObject<SVGSVGElement | null>;
+  play: boolean;
+  covered: boolean;
+};
+
+export function useGuide({
+  channel,
+  scene,
+  widgets,
+  camera,
+  level,
+  navigate,
+  selected,
+  svg,
+  play,
+  covered,
+}: Options) {
+  const [last, show] = useState<Presentation>();
+  const frames = useRef<number | null>(null);
+  const data =
+    channel && !covered ? mapView(scene, level.id, widgets) : undefined;
+  const guide =
+    last && last.owner === channel && last.key === data?.key ? last : undefined;
+  if (last && !guide) show(undefined);
+  const active = guide && data ? validate(data, guide) : undefined;
+  const trace = guide?.action === "trace";
+  const dim =
+    trace || guide?.action === "spotlight" || guide?.action === "compare";
+  const current = trace
+    ? data?.links.get(guide.targets[guide.step])
+    : undefined;
+  const stepCount = guide?.targets.length ?? 0;
+
+  function control(action: Command["action"]) {
+    if (action === "clear") {
+      show(undefined);
+      return;
+    }
+    if (!guide || !trace) throw Error("No route in progress.");
+    frames.current = 0;
+    const final = stepCount - 1;
+    const step =
+      action === "previous"
+        ? Math.max(0, guide.step - 1)
+        : action === "next"
+          ? Math.min(final, guide.step + 1)
+          : action === "replay"
+            ? 0
+            : guide.step;
+    show({
+      ...guide,
+      step,
+      paused: action === "pause" || action === "next" || action === "previous",
+      slow: guide.slow || action === "slower",
+    });
+  }
+
+  useLayoutEffect(() => {
+    if (!channel) return;
+    const { cancelCamera } = camera;
+    if (!data) {
+      channel.bind({
+        key: "unavailable",
+        context: { available: false },
+        details: () => ({}),
+        cancelCamera,
+        pause: () => {},
+        progress: () => {},
+        run: () => {
+          throw Error("Map unavailable.");
+        },
+      });
+      return;
+    }
+    const { nodes, links, children, path, cases } = data;
+    const selection = selected && nodes.has(selected) ? selected : undefined;
+    channel.bind({
+      key: JSON.stringify([data.key, selection]),
+      context: {
+        selected: selection ?? null,
+        path,
+        cases,
+        shown: guide
+          ? {
+              action: guide.action,
+              targets: guide.targets,
+              current: current?.id,
+              paused: guide.paused,
+            }
+          : null,
+        inFrame: data.inFrame(camera.cam, camera.size),
+      },
+      details: () => data.describe(selection),
+      cancelCamera,
+      pause: () => {
+        if (trace) control("pause");
+      },
+      progress(audible) {
+        if (!trace || guide.paused || guide.step >= stepCount - 1) return;
+        // Start on audible playback, then follow the 20 ms audio clock
+        // through pauses and short replies until the route ends or is stopped.
+        if (frames.current === null) {
+          if (!audible) return;
+          frames.current = 0;
+        }
+        if (++frames.current >= (guide.slow ? 90 : 48)) {
+          frames.current = 0;
+          show({ ...guide, step: guide.step + 1 });
+        }
+      },
+      run(command) {
+        const { action, targets, option } = command;
+        const id = targets[0],
+          node = nodes.get(id);
+        const single = targets.length === 1;
+        switch (action) {
+          case "inspect":
+            if (!targets.length) return {};
+            if (!single || !(node || links.has(id)))
+              throw Error("Inspect one visible target.");
+            return { info: { details: data.inspect(id) } };
+          case "snapshot":
+            if (!svg.current) throw Error("Map unavailable.");
+            return { image: renderFrame(svg.current, true) };
+          case "inside":
+          case "enter":
+            if (!single || !node || !children.has(id))
+              throw Error("No accessible child level.");
+            if (action === "inside")
+              return { info: mapView(scene, id, widgets).describe() };
+            camera.enter(node);
+            return { commit: true, navigate: true };
+          case "back":
+            if (!level.back) throw Error("At top level.");
+            navigate(level.back);
+            return { commit: true, navigate: true };
+          case "fit":
+            cancelCamera();
+            camera.fitAll();
+            return {};
+          case "choose": {
+            const matches =
+              node?.kind === "widget"
+                ? presets(node).filter((c) => c.label === option)
+                : [];
+            if (!single || node?.kind !== "widget" || matches.length !== 1)
+              throw Error("Expected one exact scenario option.");
+            widgets.update(node, matches[0].set);
+            show(undefined);
+            return { commit: true, navigate: true };
+          }
+          case "focus":
+          case "point":
+          case "spotlight":
+          case "compare":
+          case "trace":
+          case "highlight": {
+            const ids = validate(data, command);
+            const group = [...nodes.values()].filter((n) => ids.has(n.id));
+            const inFrame = data.inFrame(camera.cam, camera.size);
+            if (
+              action === "focus" ||
+              action === "compare" ||
+              group.some((n) => !inFrame.includes(n.id))
+            )
+              camera.frame(group, play);
+            frames.current = null;
+            show({
+              owner: channel,
+              key: data.key,
+              action,
+              targets,
+              step: 0,
+              paused: false,
+              slow: false,
+            });
+            break;
+          }
+          default:
+            if (action === "clear" && !guide) return {};
+            control(action);
+        }
+        return { commit: true };
+      },
+    });
+  });
+  const opacity = (id: string) => (dim && !active?.has(id) ? 0.2 : 1);
+  const pointer = (target: EventTarget | null) => {
+    const id =
+      target instanceof Element
+        ? target.closest("[data-node]")?.getAttribute("data-node")
+        : undefined;
+    channel?.point(id && data?.nodes.has(id) ? id : undefined);
+  };
+  const display = data && channel && (
+    <div className="flux-guide" role="group" aria-label="Shared map">
+      <span className="flux-guide-status" title={data.path.join(" / ")}>
+        {channel.images ? "Map + snapshots" : "Map"} · {data.path.at(-1)}
+        {data.cases.map((c) => (c.active ? " / " + c.active : ""))}
+      </span>
+      {trace && current && (
+        <>
+          <Tool
+            icon="Back"
+            title="Previous step"
+            disabled={guide.step === 0}
+            action={() => {
+              channel.invalidate();
+              control("previous");
+            }}
+          />
+          <span className="flux-guide-count">
+            {guide.step + 1} / {stepCount}
+          </span>
+          <Tool
+            icon="Forward"
+            title="Next step"
+            disabled={guide.step === stepCount - 1}
+            action={() => {
+              channel.invalidate();
+              control("next");
+            }}
+          />
+        </>
+      )}
+      {guide && (
+        <Tool
+          icon="X"
+          title="Clear highlights"
+          action={() => {
+            channel.invalidate();
+            control("clear");
+          }}
+        />
+      )}
+    </div>
+  );
+  return { opacity, display, pointer, guide, active, current };
+}
+
+export function guideOverlay(
+  { guide, active, current }: ReturnType<typeof useGuide>,
+  nodes: Map<string, Item>,
+  scene: Scene,
+  scale: number,
+  play: boolean,
+) {
+  if (!guide || !active) return null;
+  const ink = "#75ffdc";
+  const accent = "#d4abff";
+  const unit = 1 / scale;
+  return (
+    <g
+      className="flux-guide-overlay"
+      data-action={guide.action}
+      data-current={current?.id}
+      data-paused={guide.paused}
+      pointerEvents="none"
+      fill="none"
+    >
+      {scene.links
+        .filter((l) => active.has(l.id))
+        .map((l) => {
+          const a = nodes.get(l.from),
+            b = nodes.get(l.to);
+          if (!a || !b) return null;
+          const { path } = route(a, b, l);
+          const live = !current || current.id === l.id;
+          return (
+            <g
+              key={l.id}
+              opacity={live ? 1 : 0.45}
+              stroke={ink}
+              strokeLinecap="round"
+            >
+              <path d={path} strokeWidth={10 * unit} opacity=".16" />
+              <path d={path} strokeWidth={2.2 * unit} />
+              {live && play && (
+                <path
+                  className="flux-guide-flow"
+                  d={path}
+                  stroke="#fff"
+                  strokeWidth={4}
+                  style={{
+                    animationPlayState: guide.paused ? "paused" : "running",
+                    animationDuration: guide.slow ? "1.6s" : ".8s",
+                  }}
+                />
+              )}
+            </g>
+          );
+        })}
+      {[...nodes.values()]
+        .filter((n) => active.has(n.id))
+        .map((n) => {
+          const w = halfWidth(n) + 5 * unit,
+            h = halfHeight(n) + 5 * unit;
+          const live = !current || n.id === current.to || n.id === current.from;
+          const color =
+            guide.action === "compare" && guide.targets[1] === n.id
+              ? accent
+              : ink;
+          return (
+            <g
+              key={n.id}
+              data-ring={n.id}
+              transform={"translate(" + n.x + " " + n.y + ")"}
+              opacity={live ? 1 : 0.34}
+            >
+              <rect
+                x={-w}
+                y={-h}
+                width={2 * w}
+                height={2 * h}
+                rx={16 * unit}
+                stroke={color}
+                strokeWidth={8 * unit}
+                opacity=".13"
+              />
+              <rect
+                x={-w}
+                y={-h}
+                width={2 * w}
+                height={2 * h}
+                rx={16 * unit}
+                stroke={color}
+                strokeWidth={2 * unit}
+              />
+              {(guide.action === "point" || current?.to === n.id) && (
+                <g
+                  transform={
+                    "translate(" + w + " " + -h + ") scale(" + unit + ")"
+                  }
+                >
+                  <circle r="15" fill={color} opacity=".17" />
+                  <path
+                    d="M-5 5 L2 -15 5 -5 15 -2 Z"
+                    stroke="#092433"
+                    strokeLinejoin="round"
+                    strokeWidth="2"
+                    fill={color}
+                  />
+                </g>
+              )}
+            </g>
+          );
+        })}
+    </g>
+  );
+}

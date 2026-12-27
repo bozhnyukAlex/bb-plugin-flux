@@ -9,6 +9,7 @@ import type {
   FromProvider,
 } from "../../shared/conversation";
 import { base64FromInt16, openAudio } from "./audio";
+import { CanvasChannel } from "./channel";
 
 type Phase = "off" | "microphone" | "connecting" | "listening" | "speaking";
 
@@ -26,12 +27,14 @@ type Call = {
   controller: AbortController;
   audio?: Awaited<ReturnType<typeof openAudio>>;
   muted: boolean;
+  canvas?: CanvasChannel;
 };
 
 export function useConversation(visible: boolean) {
   const pluginId = experimental_usePluginId();
   const current = useRef<Call | null>(null);
   const level = useRef(0);
+  const [canvas, setCanvas] = useState<CanvasChannel>();
   const [phase, setPhase] = useState<Phase>("off");
   const [muted, setMuted] = useState(false);
   const [error, setError] = useState("");
@@ -40,6 +43,8 @@ export function useConversation(visible: boolean) {
   const stop = useCallback((message = "") => {
     const call = current.current;
     current.current = null;
+    call?.canvas?.close();
+    setCanvas(undefined);
     call?.controller.abort();
     level.current = 0;
     setMuted(false);
@@ -90,6 +95,7 @@ export function useConversation(visible: boolean) {
             send(frame);
             return;
           }
+          call.canvas?.frame(call.muted ? 0 : frame.rms, frame.output);
           quiet = frame.output > 0.004 ? 0 : quiet + 1;
           const audible = speaking ? quiet < 13 : quiet === 0;
           if (speaking !== audible) {
@@ -115,7 +121,7 @@ export function useConversation(visible: boolean) {
       );
       function send(data: FromCanvas) {
         if (ws.readyState !== WebSocket.OPEN) return;
-        if (ws.bufferedAmount > 128000)
+        if (ws.bufferedAmount > (call.canvas ? 2200000 : 128000))
           return fail("Audio connection is too slow. Try again.");
         ws.send(JSON.stringify(data));
       }
@@ -136,11 +142,22 @@ export function useConversation(visible: boolean) {
             case "ready":
               clearTimeout(timeout);
               ready = true;
+              if (choice.access) {
+                call.canvas = new CanvasChannel(
+                  send,
+                  choice.access === "image",
+                );
+                setCanvas(call.canvas);
+              }
               setStarted(Date.now());
               setPhase("listening");
               break;
+            case "command":
+              void call.canvas?.dispatch(event);
+              break;
             case "audio":
             case "interrupt":
+              if (event.type === "interrupt") call.canvas?.interrupt();
               if (ready) audio.play(event);
               break;
             case "error":
@@ -172,6 +189,7 @@ export function useConversation(visible: boolean) {
   }
   return {
     phase,
+    canvas,
     active: phase !== "off",
     level,
     error,

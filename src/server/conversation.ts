@@ -13,16 +13,32 @@ import {
   sampleRate,
   voices,
 } from "../shared/conversation";
+import { canvasBridge, canvasTool, guidance } from "./canvas-tools";
 
-const options = z.object({ model: z.enum(models), voice: z.enum(voices) });
-const instructions = [
+const options = z.strictObject({
+  model: z.enum(models),
+  voice: z.enum(voices),
+  access: z.enum(["map", "image"]).optional(),
+});
+const common = [
   "You are Flux, a conversational AI assistant. Speak natural Russian unless the user chooses another language. Use the informal ты in Russian.",
   "Listen for pauses and corrections. Answer directly, usually in one or two short sentences, and leave room for the user to interrupt. Avoid rote acknowledgements.",
-  "You only have this voice conversation. You cannot see the map, read the chat, run tools, or edit anything. Never claim to have done so or delegate work. For a canvas edit, suggest using the microphone button for dictation after the call.",
 ].join(" ");
+const audioOnly =
+  "You only have this voice conversation. You cannot see the map, read the chat, run tools, or edit anything. Never claim to have done so or delegate work. For a canvas edit, suggest using the microphone button for dictation after the call.";
 
-function openAI({ model, voice }: Choice) {
+function openAI({ model, voice, access }: Choice) {
   const live = model === "gpt-live-1.2";
+  const instructions =
+    common +
+    " " +
+    (access
+      ? guidance +
+        (live
+          ? " For ALL map questions and commands, immediately delegate to the backend with the current request, including pointed or selected IDs. Wait for its result."
+          : "")
+      : audioOnly);
+  const tools = access ? [canvasTool(access)] : [];
   const format = { type: "audio/pcm", rate: sampleRate };
   const output = { voice };
   return {
@@ -38,13 +54,27 @@ function openAI({ model, voice }: Choice) {
             model,
             instructions,
             audio: { format, output },
-            delegation: { type: "client" },
+            delegation: access
+              ? {
+                  type: "responses",
+                  responses: {
+                    model: "gpt-6-luna",
+                    instructions:
+                      guidance +
+                      " Inspect the view first if needed. Report actual results to the voice assistant in the user's language.",
+                    tools: tools.map((t) => ({ ...t, strict: true })),
+                    tool_choice: "auto",
+                    parallel_tool_calls: false,
+                  },
+                }
+              : { type: "client" },
           },
         }
       : {
           type: "session.update",
           session: {
             type: "realtime",
+            ...(access ? { tools, tool_choice: "auto" } : {}),
             instructions,
             output_modalities: ["audio"],
             audio: {
@@ -116,10 +146,20 @@ export function registerConversation(bb: BbPluginApi) {
     let lastItem = "";
     let cutItem = "";
     const started = Date.now();
+    const bridge =
+      provider && choice.data?.access
+        ? canvasBridge(
+            provider.live,
+            choice.data.access,
+            (m) => send?.(m),
+            write,
+          )
+        : undefined;
 
     function finish(message?: string) {
       if (closed) return;
       closed = true;
+      bridge?.close();
       clearTimeout(deadline);
       clearInterval(idle);
       if (socket) {
@@ -134,7 +174,7 @@ export function registerConversation(bb: BbPluginApi) {
     }
     function write(message: object) {
       if (!closed && socket?.readyState === WebSocket.OPEN) {
-        if (socket.bufferedAmount > 128000)
+        if (socket.bufferedAmount > (bridge ? 2200000 : 128000))
           return finish("Audio connection is too slow. Try again.");
         socket.send(JSON.stringify(message));
       }
@@ -189,6 +229,9 @@ export function registerConversation(bb: BbPluginApi) {
                 }, 5000);
                 return send?.({ type: "ready" });
               }
+              if (bridge && event.event?.type === "response.failed")
+                return finish(errorMessage(event.event.response?.error?.code));
+              bridge?.event(event);
               if (
                 event.type === provider.delta &&
                 typeof event.delta === "string"
@@ -221,7 +264,10 @@ export function registerConversation(bb: BbPluginApi) {
                 lastActivity = Date.now();
                 cutItem = lastItem;
                 send?.({ type: "interrupt" });
-              } else if (event.type === "session.delegation.created") {
+              } else if (
+                !bridge &&
+                event.type === "session.delegation.created"
+              ) {
                 write({
                   type: "session.commentary.append",
                   event_id: randomUUID(),
@@ -247,12 +293,16 @@ export function registerConversation(bb: BbPluginApi) {
       },
       onMessage(_client, data) {
         if (closed) return;
-        if (typeof data !== "string" || data.length > 1600)
+        if (typeof data !== "string" || data.length > (bridge ? 2200000 : 1600))
           return finish("Invalid voice frame.");
         try {
           const m = JSON.parse(data);
           if (m.type === "end") return finish();
           if (!ready || !provider) return;
+          if (bridge && m.type === "view")
+            return bridge.view(m.version, m.text);
+          if (bridge && m.type === "result")
+            return bridge.result(m.id, m.text, m.image, m.advanced);
           if (
             m.type === "audio" &&
             typeof m.pcm === "string" &&

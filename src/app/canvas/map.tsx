@@ -3,6 +3,8 @@ import { type RefObject, useId, useState } from "react";
 import type { Patch, Scene } from "../../shared/scene";
 import { BrowserWindow } from "../browser/browser-window";
 import { Tool } from "../components/tool";
+import type { CanvasChannel } from "../live/channel";
+import { guideOverlay, useGuide } from "../live/guide";
 import type { useWidgets } from "../widgets/use-widgets";
 import { Widget } from "../widgets/widget";
 import { InsideBadge, Tile } from "./nodes/tile";
@@ -11,6 +13,7 @@ import { interactiveTarget, useGestures } from "./use-gestures";
 import { Wire } from "./wire";
 
 type Props = {
+  channel?: CanvasChannel;
   widgets: ReturnType<typeof useWidgets>;
   fitRequest: number;
   covered: boolean;
@@ -27,6 +30,7 @@ type Props = {
 };
 
 export function MapView({
+  channel,
   widgets,
   fitRequest,
   covered,
@@ -68,10 +72,27 @@ export function MapView({
     select,
     send,
   });
+  const guide = useGuide({
+    channel,
+    scene: s,
+    widgets,
+    camera,
+    level,
+    navigate,
+    selected,
+    svg,
+    play,
+    covered,
+  });
   const focus = selected ? byId.get(selected) : undefined;
   const pitch = 28 * cam.k * Math.max(1, Math.ceil(0.5 / cam.k));
   return (
-    <div className="flux-canvas" inert={covered}>
+    <div
+      className="flux-canvas"
+      inert={covered}
+      onWheelCapture={camera.cancelCamera}
+      onPointerDownCapture={camera.cancelCamera}
+    >
       <svg
         ref={svg}
         className="flux-map"
@@ -82,6 +103,10 @@ export function MapView({
         width="100%"
         height="100%"
         {...handlers}
+        onPointerOverCapture={
+          channel ? (event) => guide.pointer(event.target) : undefined
+        }
+        onPointerLeave={channel ? () => guide.pointer(null) : undefined}
         fontFamily="system-ui, sans-serif"
       >
         <defs>
@@ -122,15 +147,20 @@ export function MapView({
               return (
                 <g
                   data-link={l.id}
+                  data-private={
+                    a.kind === "browser" || b.kind === "browser" || undefined
+                  }
                   data-bound-text={widgets.hasText(l.id) || undefined}
                   key={l.id}
                   opacity={
-                    !selected ||
-                    focus?.kind === "widget" ||
-                    a.id === selected ||
-                    b.id === selected
-                      ? 1
-                      : 0.18
+                    guide.guide
+                      ? guide.opacity(l.id)
+                      : !selected ||
+                          focus?.kind === "widget" ||
+                          a.id === selected ||
+                          b.id === selected
+                        ? 1
+                        : 0.18
                   }
                 >
                   <Wire
@@ -146,6 +176,8 @@ export function MapView({
               <g
                 key={n.id}
                 data-node={n.id}
+                opacity={guide.opacity(n.id)}
+                data-private={n.kind === "browser" || undefined}
                 data-bound-text={widgets.hasText(n.id) || undefined}
                 role={
                   n.kind === "browser" || n.kind === "widget"
@@ -210,9 +242,11 @@ export function MapView({
                 )}
               </g>
             ))}
+            {guideOverlay(guide, byId, s, cam.k, play)}
           </g>
         </g>
       </svg>
+      {guide.display}
       <div className="flux-zoom">
         <Tool
           icon="Minus"

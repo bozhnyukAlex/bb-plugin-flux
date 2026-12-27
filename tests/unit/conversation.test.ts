@@ -201,3 +201,125 @@ test("timeout and silence release the upstream socket", async () => {
     await h.lifecycle.dispose();
   }
 });
+
+test.each([true, false])(
+  "returns a tool result before the next response (Live = %s)",
+  async (live) => {
+    const h = setup();
+    try {
+      const client = await h.behavior.experimental_openWebSocket(
+        (live ? path.replace("gpt-realtime-2.1", "gpt-live-1.2") : path) +
+          "&access=image",
+      );
+      const [api] = sockets;
+      api.onopen!();
+      api.emit(live ? "session.started" : "session.updated");
+      await client.receive(
+        JSON.stringify({ type: "view", version: 7, text: "map here" }),
+      );
+      expect(api.sent[1].type).toBe(
+        live ? "session.thinking.append" : "conversation.item.create",
+      );
+      const emit = (type: string, fields: object) =>
+        live
+          ? api.emit("response.event", {
+              delegation_id: "d",
+              event: { type, ...fields },
+            })
+          : api.emit(type, { ...fields, response_id: "r" });
+      const command = { action: "snapshot", targets: [], option: "" };
+      emit("response.created", { response: { id: "r" } });
+      for (let i = 0; i < 2; i++)
+        emit("response.output_item.done", {
+          item: {
+            type: "function_call",
+            name: "canvas",
+            call_id: "read",
+            arguments: JSON.stringify(command),
+          },
+        });
+      expect(client.sent.length).toBe(1);
+      emit(live ? "response.completed" : "response.done", {
+        response: { id: "r", status: "completed", output: [] },
+      });
+      expect(client.sent.length).toBe(2);
+      const msg = JSON.parse(String(client.sent[1]));
+      expect(msg).toMatchObject({ type: "command", version: 7, command });
+      await client.receive(
+        JSON.stringify({ type: "result", id: "other", text: "invalid" }),
+      );
+      expect(api.sent.length).toBe(2);
+      await client.receive(
+        JSON.stringify({
+          type: "result",
+          id: msg.id,
+          text: "ok",
+          image: "iVBORw0KGgo=",
+        }),
+      );
+      const create = live ? "response.item.create" : "conversation.item.create";
+      expect(api.sent.slice(2)).toMatchObject([
+        {
+          type: create,
+          item: { type: "function_call_output", call_id: "read", output: "ok" },
+        },
+        {
+          type: create,
+          item: {
+            type: "message",
+            content: [
+              {
+                type: "input_image",
+                image_url: "data:image/png;base64,iVBORw0KGgo=",
+              },
+            ],
+          },
+        },
+        { type: "response.create" },
+      ]);
+      await client.close();
+    } finally {
+      await h.lifecycle.dispose();
+    }
+  },
+);
+
+test("rejects images without permission and discards a route after the view changes", async () => {
+  const h = setup();
+  try {
+    const client = await h.behavior.experimental_openWebSocket(
+      path + "&access=map",
+    );
+    const [api] = sockets;
+    api.onopen!();
+    api.emit("session.updated");
+    const view = (version: number) =>
+      client.receive(
+        JSON.stringify({ type: "view", version, text: "current" }),
+      );
+    await view(1);
+    for (const action of ["snapshot", "trace"]) {
+      api.emit("response.created", { response: { id: action } });
+      if (action === "trace") await view(2);
+      api.emit("response.output_item.done", {
+        response_id: action,
+        item: {
+          type: "function_call",
+          name: "canvas",
+          call_id: action,
+          arguments: JSON.stringify({ action, targets: [], option: "" }),
+        },
+      });
+      api.emit("response.done", {
+        response: { id: action, status: "completed" },
+      });
+      await Promise.resolve();
+    }
+    expect(client.sent).toHaveLength(1);
+    expect(JSON.stringify(api.sent)).toContain("Permission denied");
+    expect(JSON.stringify(api.sent)).toContain("View changed");
+    await client.close();
+  } finally {
+    await h.lifecycle.dispose();
+  }
+});

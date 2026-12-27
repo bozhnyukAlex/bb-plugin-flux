@@ -1,4 +1,10 @@
-import { type RefObject, useEffect, useRef, useState } from "react";
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
 import type { Item } from "../../shared/scene";
 import { type Camera, fit, type Point, zoom } from "./geometry";
@@ -43,6 +49,12 @@ export function useCamera({
     width: size.width,
     height: Math.max(1, size.height - 46),
   };
+  const animation = useRef(0);
+  const cancelCamera = useCallback(() => {
+    cancelAnimationFrame(animation.current);
+    animation.current = 0;
+  }, []);
+  useEffect(() => cancelCamera, [cancelCamera, fitRequest]);
   const fitted = fit(visible, usable);
   const cam = view ?? fitted;
 
@@ -107,6 +119,31 @@ export function useCamera({
     magnify(factor, p, target);
   }
 
+  function frame(nodes: Item[], animate: boolean) {
+    cancelCamera();
+    // Keep room for drill-down badges and the voice pointer.
+    const inset = Math.min(32, usable.width / 12, usable.height / 12);
+    const target = fit(nodes, {
+      width: usable.width - 2 * inset,
+      height: usable.height - 2 * inset,
+    });
+    target.x += inset;
+    target.y += inset;
+    if (!animate || matchMedia("(prefers-reduced-motion: reduce)").matches)
+      return setView(target);
+    const start = performance.now();
+    function move(now: number) {
+      const t = 1 - (1 - Math.min(1, Math.max(0, now - start) / 340)) ** 3;
+      setView({
+        x: cam.x + (target.x - cam.x) * t,
+        y: cam.y + (target.y - cam.y) * t,
+        k: cam.k + (target.k - cam.k) * t,
+      });
+      animation.current = t < 1 ? requestAnimationFrame(move) : 0;
+    }
+    animation.current = requestAnimationFrame(move);
+  }
+
   function step(k: number, focus?: Item) {
     const at = focus
       ? { x: cam.x + focus.x * cam.k, y: cam.y + focus.y * cam.k }
@@ -116,6 +153,9 @@ export function useCamera({
 
   return {
     cam,
+    size,
+    frame,
+    cancelCamera,
     setView,
     enter,
     wheelZoom,

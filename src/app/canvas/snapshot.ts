@@ -1,4 +1,4 @@
-export async function renderFrame(svg: SVGSVGElement) {
+export async function renderFrame(svg: SVGSVGElement, voice = false) {
   const clone = svg.cloneNode(true) as SVGSVGElement;
   // Serialized SVGs restart their clocks. Bake each layer's local transform
   // and paint into this copy while the live map keeps running.
@@ -35,6 +35,8 @@ export async function renderFrame(svg: SVGSVGElement) {
       "foreignObject, [data-bound-text] :is([data-detail],[data-label],title)",
     )
     .forEach((el) => el.remove());
+  if (voice)
+    clone.querySelectorAll("[data-private]").forEach((el) => el.remove());
   const { width, height } = svg.getBoundingClientRect();
   const scale = Math.min(2, 1440 / width, 1440 / height);
   clone.setAttribute("width", String(width));

@@ -223,6 +223,7 @@ function Board({ threadId }: { threadId: string }) {
       <div className="flux-stage">
         {scene && (
           <MapView
+            channel={call.canvas}
             widgets={widgets}
             fitRequest={fitRequest}
             covered={!!sample || !scene.nodes.length}

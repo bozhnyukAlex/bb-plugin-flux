@@ -290,3 +290,77 @@
     opacity: 0;
   }
 }
+.flux-call-access {
+  display: grid;
+  padding: 12px;
+  margin-top: 14px;
+  gap: 12px;
+  background: #0b1524aa;
+  border: 1px solid #2e4257;
+  border-radius: 12px;
+}
+.flux-call-access label {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  font-size: 13px;
+  color: #d5e8ff;
+  cursor: pointer;
+  line-height: 1.35;
+}
+.flux-call-access input {
+  margin: 0;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  accent-color: #77e9d8;
+}
+.flux-guide {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  max-width: calc(100% - 174px);
+  right: 12px;
+  bottom: 12px;
+  padding: 1px 8px;
+  min-height: 32px;
+  gap: 4px;
+  border: 1px solid #31545b;
+  border-radius: 14px;
+  background: #101f2ef2;
+  box-shadow: 0 6px 16px #03091663;
+  color: #c7e9f9;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.flux-guide-status {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0 6px;
+  color: #97f4dd;
+}
+.flux-guide-count {
+  font-variant-numeric: tabular-nums;
+}
+.flux-guide-flow {
+  animation: flux-guide-flow 0.8s linear infinite;
+  vector-effect: non-scaling-stroke;
+  stroke-dasharray: 8 36;
+}
+@keyframes flux-guide-flow {
+  to {
+    stroke-dashoffset: -44;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .flux-guide-flow {
+    animation: none;
+  }
+}
+
+@container (max-width: 485px) {
+  .flux-guide {
+    max-width: calc(100% - 42px);
+    bottom: 58px;
+  }
+}

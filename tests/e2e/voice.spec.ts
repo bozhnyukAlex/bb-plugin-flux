@@ -26,7 +26,61 @@ test.beforeEach(async ({ page }) => {
     route.fulfill({
       json: {
         ok: true,
-        result: { ...demo, rev: 1, canUndo: false, canRedo: false },
+        result: {
+          ...demo,
+          rev: 1,
+          canUndo: false,
+          canRedo: false,
+          nodes: [
+            ...demo.nodes!,
+            {
+              parent: "gateway",
+              id: "service",
+              title: "Router",
+              kind: "service",
+              x: 0,
+              y: 0,
+              color: "ice",
+            },
+            {
+              parent: "gateway",
+              id: "tools",
+              title: "Tools",
+              kind: "service",
+              x: 360,
+              y: 0,
+              color: "gold",
+            },
+            {
+              parent: "gateway",
+              id: "scenario",
+              title: "Scenario",
+              kind: "widget",
+              width: 310,
+              x: 160,
+              y: 260,
+              color: "ice",
+              initial: { search: "true" },
+              rows: [
+                [
+                  { type: "button", label: "Цена", set: { search: "true" } },
+                  {
+                    type: "button",
+                    label: "Без поиска",
+                    set: { search: "false" },
+                  },
+                ],
+              ],
+              bindings: [
+                { target: "tools", property: "visible", bind: "search" },
+              ],
+            },
+          ],
+          links: [
+            ...demo.links!,
+            { id: "lookup", from: "service", to: "tools" },
+          ],
+        },
       },
     }),
   );
@@ -216,6 +270,7 @@ test("duplex audio, local interruption and mute stay in the current Flux tab", a
     ended = false;
   await page.routeWebSocket(/plugins\/flux\/http\/conversation/, (ws) => {
     expect(new URL(ws.url()).searchParams.get("voice")).toBe("cedar");
+    expect(new URL(ws.url()).searchParams.has("access")).toBe(false);
     ws.onMessage((data) => {
       const m = JSON.parse(String(data));
       if (m.type === "audio") {
@@ -224,6 +279,7 @@ test("duplex audio, local interruption and mute stay in the current Flux tab", a
         expect(bytes.length).toBe(960);
         if (bytes.some((b) => b !== 0)) voice++;
       } else if (m.type === "cut") cut = m.ms;
+      else if (m.type === "view") throw Error("Map shared without permission");
       else if (m.type === "end") ended = true;
     });
     speak = () => {
@@ -344,4 +400,112 @@ test("cancelling while permission is pending releases a late microphone grant", 
     .toBe("ended");
   expect(connections).toBe(0);
   await expect(root.getByRole("alert")).toHaveCount(0);
+});
+
+test("shared map follows voice commands, guards changing scenarios and freezes on barge-in", async ({
+  page,
+}) => {
+  const root = page.locator(".flux-root");
+  await page.route("**/plugins/flux/rpc/voiceConfigured", (route) =>
+    route.fulfill({ json: { ok: true, result: true } }),
+  );
+  await page.evaluate(() => {
+    const ctx = new AudioContext(),
+      dest = ctx.createMediaStreamDestination();
+    navigator.mediaDevices.getUserMedia = async () => dest.stream;
+  });
+  let send: (data: object) => void;
+  let version = 0,
+    seq = 0;
+  let latest = "";
+  const results = new Map<string, { text: string; image?: string }>();
+  await page.routeWebSocket(/plugins\/flux\/http\/conversation/, (ws) => {
+    expect(new URL(ws.url()).searchParams.get("access")).toBe("image");
+    send = (data) => ws.send(JSON.stringify(data));
+    ws.onMessage((data) => {
+      const m = JSON.parse(String(data));
+      if (m.type === "view") {
+        version = m.version;
+        latest = m.text;
+      }
+      if (m.type === "result") results.set(m.id, m);
+    });
+    send({ type: "ready" });
+  });
+  async function command(
+    action: string,
+    targets: string[] = [],
+    option = "",
+    rev = version,
+  ) {
+    const id = String(++seq);
+    send({
+      type: "command",
+      id,
+      version: rev,
+      command: { action, targets, option },
+    });
+    await expect.poll(() => results.has(id)).toBe(true);
+    return JSON.parse(results.get(id)!.text);
+  }
+  await root.getByLabel("Toggle full screen / Esc").click();
+  await root.locator('[data-node="gateway"]').click();
+  await root.getByRole("button", { name: "Voice mode", exact: true }).click();
+  await root.getByLabel("Share map").check();
+  await root.getByLabel("Allow map snapshots").check();
+  await root.getByText("Start conversation").click();
+  await expect.poll(() => version).toBeGreaterThan(0);
+  expect(JSON.parse(latest).selected).toBe("gateway");
+  expect(latest).not.toContain("Router");
+  expect(await command("inside", ["gateway"])).toMatchObject({
+    cases: [{ active: "Цена" }],
+  });
+  await expect(root.locator(".flux-map")).toHaveAttribute("data-level", "");
+  expect(await command("enter", ["gateway"])).toMatchObject({
+    cases: [{ active: "Цена" }],
+  });
+  const old = version;
+  expect(await command("trace", ["lookup"])).toMatchObject({ ok: true });
+  await expect(root.locator("[data-current=lookup]")).toHaveCount(1);
+  expect(await command("choose", ["scenario"], "Без поиска")).toMatchObject({
+    cases: [{ active: "Без поиска" }],
+  });
+  await expect(
+    root.locator('[data-node="tools"],.flux-guide-overlay'),
+  ).toHaveCount(0);
+  expect((await command("trace", ["lookup"])).ok).toBe(false);
+  expect((await command("choose", ["scenario"], "Цена", old)).ok).toBe(false);
+  expect((await command("back")).ok).toBe(true);
+  expect((await command("focus", ["cache"])).ok).toBe(true);
+  await expect(root.locator(".flux-zoom")).toContainText("170%");
+  expect((await command("fit")).ok).toBe(true);
+  expect((await command("compare", ["client", "cache"])).ok).toBe(true);
+  await expect(root.locator("[data-ring]")).toHaveCount(2);
+  expect((await command("trace", ["hit", "api"])).ok).toBe(false);
+  expect((await command("trace", ["api", "hit"])).ok).toBe(true);
+  const overlay = root.locator(".flux-guide-overlay");
+  await expect(overlay).toHaveAttribute("data-current", "api");
+  // The route should finish even when the answer is shorter than one step.
+  const sound = Buffer.alloc(12000);
+  for (let i = 0; i < 6000; i++)
+    sound.writeInt16LE(5000 * Math.sin(i / 15), 2 * i);
+  send!({ type: "audio", item: "track", pcm: sound.toString("base64") });
+  await expect(overlay).toHaveAttribute("data-current", "hit");
+  const before = version;
+  await root.locator('[data-node="cache"]').hover();
+  send!({ type: "interrupt" });
+  await expect(overlay).toHaveAttribute("data-paused", "true");
+  await expect.poll(() => JSON.parse(latest).pointing).toBe("cache");
+  expect((await command("clear", [], "", before)).ok).toBe(false);
+  await root.getByLabel("Previous step").click();
+  await expect(overlay).toHaveAttribute("data-current", "api");
+  expect((await command("snapshot")).ok).toBe(true);
+  expect(results.get(String(seq))?.image).toMatch(/^iVBORw0KGgo/);
+  await root.getByLabel("Clear highlights").click();
+  await expect(overlay).toHaveCount(0);
+  expect((await command("point", ["model"])).ok).toBe(true);
+  await expect(overlay).toHaveAttribute("data-action", "point");
+  await root.getByLabel("End conversation").click();
+  await expect(overlay).toHaveCount(0);
+  await expect(root.getByRole("group", { name: "Shared map" })).toHaveCount(0);
 });
