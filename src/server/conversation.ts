@@ -6,10 +6,12 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
 import {
+  audioBacklog,
   type Choice,
   frameSize,
   type FromProvider,
   liveVoices,
+  mapAccess,
   models,
   sampleRate,
   voicesFor,
@@ -20,7 +22,7 @@ const options = z
   .strictObject({
     model: z.enum(models),
     voice: z.enum(liveVoices),
-    access: z.enum(["map", "image"]).optional(),
+    access: z.enum(mapAccess).optional(),
   })
   .refine(({ model, voice }) => voicesFor(model).includes(voice));
 const common = [
@@ -177,9 +179,10 @@ export function registerConversation(bb: BbPluginApi) {
       if (message) send?.({ type: "error", message });
       disconnect?.();
     }
+    const overloaded = audioBacklog();
     function write(message: object) {
       if (!closed && socket?.readyState === WebSocket.OPEN) {
-        if (socket.bufferedAmount > (bridge ? 2200000 : 128000))
+        if ("audio" in message && overloaded(socket.bufferedAmount))
           return finish("Audio connection is too slow. Try again.");
         socket.send(JSON.stringify(message));
       }
@@ -298,8 +301,7 @@ export function registerConversation(bb: BbPluginApi) {
       },
       onMessage(_client, data) {
         if (closed) return;
-        if (typeof data !== "string" || data.length > (bridge ? 2200000 : 1600))
-          return finish("Invalid voice frame.");
+        if (typeof data !== "string") return finish("Invalid voice frame.");
         try {
           const m = JSON.parse(data);
           if (m.type === "end") return finish();

@@ -2,7 +2,12 @@ import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { afterEach, expect, test, vi } from "vitest";
 
 import plugin from "../../src/server";
-import { frameSize, models, voicesFor } from "../../src/shared/conversation";
+import {
+  audioBacklog,
+  frameSize,
+  models,
+  voicesFor,
+} from "../../src/shared/conversation";
 
 const pcm = Buffer.alloc(frameSize * 2, 15).toString("base64");
 const key = "test-only-secret";
@@ -286,6 +291,7 @@ test.each([true, false])(
             })
           : api.emit(type, { ...fields, response_id: "r" });
       const command = { action: "snapshot", targets: [], option: "" };
+      const png = "iVBORw0KGgo" + "A".repeat(2400000) + "=";
       emit("response.created", { response: { id: "r" } });
       for (let i = 0; i < 2; i++)
         emit("response.output_item.done", {
@@ -312,7 +318,7 @@ test.each([true, false])(
           type: "result",
           id: msg.id,
           text: "ok",
-          image: "iVBORw0KGgo=",
+          image: png,
         }),
       );
       const create = live ? "response.item.create" : "conversation.item.create";
@@ -328,7 +334,7 @@ test.each([true, false])(
             content: [
               {
                 type: "input_image",
-                image_url: "data:image/png;base64,iVBORw0KGgo=",
+                image_url: "data:image/png;base64," + png,
               },
             ],
           },
@@ -380,4 +386,13 @@ test("rejects images without permission and discards a route after the view chan
   } finally {
     await h.lifecycle.dispose();
   }
+});
+
+test("an image does not trip the audio guard but a stalled stream does", () => {
+  const overloaded = audioBacklog();
+  expect(overloaded(4000000)).toBe(false);
+  expect(overloaded(0)).toBe(false);
+  for (let i = 0; i < 99; i++) expect(overloaded(4000000)).toBe(false);
+  expect(overloaded(4000000)).toBe(true);
+  expect(overloaded(0)).toBe(false);
 });

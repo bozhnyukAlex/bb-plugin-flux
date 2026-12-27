@@ -21,6 +21,46 @@ const outlineNames: Record<
   highlight: "Highlight",
 };
 
+function summary(a: Annotation, ink: Ink) {
+  const first = a.parts[0];
+  const subject = a.parts.find((p) => "title" in p);
+  const link =
+    first.kind === "arrow"
+      ? ink.view.links.get(first.target)
+      : first.kind === "proposal"
+        ? first
+        : undefined;
+  const title =
+    a.title ??
+    subject?.title ??
+    (link
+      ? ink.view.nodes.get(link.from)?.title +
+        " → " +
+        ink.view.nodes.get(link.to)?.title
+      : "target" in first
+        ? ink.view.nodes.get(first.target)?.title
+        : undefined) ??
+    "Drawing";
+  const counts = new Map<string, number>();
+  for (const p of a.parts) {
+    const type =
+      p.kind === "proposal" || p.kind === "arrow"
+        ? "link"
+        : p.kind === "ring"
+          ? "mark"
+          : p.kind === "vector"
+            ? "illustration"
+            : p.kind;
+    counts.set(type, (counts.get(type) ?? 0) + 1);
+  }
+  return {
+    title,
+    description: [...counts]
+      .map(([type, n]) => n + " " + type + (n === 1 ? "" : "s"))
+      .join(" · "),
+  };
+}
+
 function Contents({ a, ink }: { a: Annotation; ink: Ink }) {
   const name = (id: string) => ink.view.nodes.get(id)?.title ?? id;
   return (
@@ -139,9 +179,11 @@ export function AnnotationControls({ ink }: { ink: Ink }) {
           disabled={busy}
           onClick={() => (panel ? ink.close() : ink.select())}
         >
-          {drafts.length || canUndo
-            ? "Draft · " + drafts.length
-            : "Saved · " + saved.length}
+          {drafts.length
+            ? "Drafts · " + drafts.length
+            : saved.length
+              ? "Saved · " + saved.length
+              : "Drawings"}
         </button>
         {canUndo && (
           <Tool
@@ -163,7 +205,14 @@ export function AnnotationControls({ ink }: { ink: Ink }) {
               type="button"
               className="flux-ink-save"
               disabled={busy}
-              onClick={() => ink.action("preview_save")}
+              onClick={() =>
+                ink.action(
+                  "preview_save",
+                  panel?.focus && drafts.some((a) => a.id === panel.focus)
+                    ? [panel.focus]
+                    : [],
+                )
+              }
             >
               Save
             </button>
@@ -191,54 +240,70 @@ export function AnnotationControls({ ink }: { ink: Ink }) {
               action={ink.close}
             />
           </header>
-          <small>
-            {[...ink.view.path, ...ink.view.cases.map((c) => c.active)]
-              .filter(Boolean)
-              .join(" / ")}
-          </small>
-          {!preview && !!drafts.length && (
-            <p>Drafts disappear when you close this tab.</p>
+          {preview && (
+            <small>
+              {[...ink.view.path, ...ink.view.cases.map((c) => c.active)].join(
+                " / ",
+              )}
+            </small>
           )}
           <div className="flux-ink-list">
             {items.map((a) => {
               const draft = drafts.includes(a),
                 issue = ink.problem(a),
-                idea = a.parts.some(hypothetical);
+                idea = a.parts.some(hypothetical),
+                { title, description } = summary(a, ink);
               return (
                 <article key={a.id} data-idea={idea}>
                   <header>
-                    <label>
-                      {preview && !remove && (
-                        <input
-                          type="checkbox"
-                          aria-label={"Save " + a.id}
-                          disabled={busy}
-                          checked={preview.ids.includes(a.id)}
-                          onChange={() => ink.toggle(a.id)}
-                        />
-                      )}
-                      {draft ? "Draft · " + a.id : "Saved"}
-                    </label>
+                    {preview && !remove && (
+                      <input
+                        type="checkbox"
+                        aria-label={"Save " + title}
+                        disabled={busy}
+                        checked={preview.ids.includes(a.id)}
+                        onChange={() => ink.toggle(a.id)}
+                      />
+                    )}
+                    {preview || panel.focus ? (
+                      <strong>{title}</strong>
+                    ) : (
+                      <button
+                        className="flux-ink-focus"
+                        type="button"
+                        onClick={() => ink.select(a.id)}
+                      >
+                        {title}
+                      </button>
+                    )}
                     {!preview && (
                       <button
                         type="button"
+                        className="flux-ink-erase"
                         disabled={busy}
+                        title={
+                          draft
+                            ? "Erase this entire draft"
+                            : "Remove this saved drawing"
+                        }
                         onClick={() =>
                           draft
                             ? ink.action("remove", [a.id])
                             : ink.remove(a.id)
                         }
                       >
-                        {draft ? "Erase" : "Remove…"}
+                        {draft ? "Erase draft" : "Remove…"}
                       </button>
                     )}
                   </header>
-                  {idea && (
-                    <strong className="flux-ink-warning">
-                      Hypothesis · proposed change
-                    </strong>
-                  )}
-                  <Contents ink={ink} a={a} />
+                  <small>
+                    {draft ? "Draft" : "Saved"}
+                    {idea ? " · Proposed" : ""} · {description}
+                  </small>
+                  <details>
+                    <summary>Details</summary>
+                    <Contents ink={ink} a={a} />
+                  </details>
                   {issue && <p role="alert">{issue}</p>}
                 </article>
               );
@@ -263,7 +328,8 @@ export function AnnotationControls({ ink }: { ink: Ink }) {
               </button>
             </footer>
           ) : (
-            panel.focus && (
+            panel.focus &&
+            drafts.length + saved.length > 1 && (
               <button type="button" onClick={() => ink.select()}>
                 All drawings
               </button>

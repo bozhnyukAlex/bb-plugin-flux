@@ -2,6 +2,8 @@ import { memo, type ReactNode, useId, useLayoutEffect, useRef } from "react";
 
 import type { VectorNode } from "../../shared/scene";
 import type { Animation, Paint, Shape } from "../../shared/vector";
+import { SymbolArt } from "./nodes/symbol-art";
+import { Flow } from "./wire";
 
 function pigment(value: string) {
   return value === "accent" ? "currentColor" : value;
@@ -24,7 +26,7 @@ function paint(value: Paint, id: string) {
   };
 }
 
-function primitive(s: Shape) {
+function primitive(s: Exclude<Shape, { type: "symbol" | "flow" }>) {
   switch (s.type) {
     case "circle":
       return <circle cx={s.cx} cy={s.cy} r={s.r} />;
@@ -58,7 +60,48 @@ function primitive(s: Shape) {
   }
 }
 
+// Map symbols sit above a caption. Centre their actual painted bounds in
+// the requested square so rotating a layer spins the icon around its centre.
+const symbolBounds = {
+  database: [84, 0, 7.5],
+  client: [94, 0, 0],
+  compute: [104, -3, 6],
+  service: [110, 0, 9],
+  function: [98, 0, 3],
+  class: [98, 0, 3],
+};
+
 function figure(s: Shape, id: string) {
+  if (s.type === "symbol") {
+    const [span, x, y] = symbolBounds[s.name];
+    const fill = s.fill ?? "accent";
+    const surface = paint(fill, id);
+    return (
+      <g
+        key={id}
+        opacity={s.opacity}
+        fill="none"
+        stroke="none"
+        color={pigment(typeof fill === "string" ? fill : fill.from)}
+        transform={`translate(${s.x ?? 0} ${s.y ?? 0}) scale(${(s.size ?? 96) / span}) translate(${x} ${y})`}
+      >
+        {surface.gradient && <defs>{surface.gradient}</defs>}
+        <SymbolArt kind={s.name} surface={surface.color} />
+      </g>
+    );
+  }
+  if (s.type === "flow")
+    return (
+      <g key={id} opacity={s.opacity}>
+        <Flow
+          path={s.d}
+          color={pigment(s.stroke ?? "accent")}
+          width={s.strokeWidth}
+          duration={s.duration}
+          count={s.count}
+        />
+      </g>
+    );
   const fill = paint(
     s.fill ?? (s.type === "text" ? "accent" : "none"),
     id + "f",
@@ -172,10 +215,18 @@ export const Drawing = memo(function Drawing({
       strokeLinecap="round"
       pointerEvents={interactive ? "visiblePainted" : "none"}
     >
-      {node.layers.map((layer) => {
-        const content = layer.shapes.map((s, i) =>
-          figure(s, id + "-" + layer.id + "-" + i),
-        );
+      {node.layers.map((layer, index) => {
+        const content = layer.shapes.map((s, i) => (
+          <g
+            data-shape={s.type}
+            data-shape-path={
+              interactive ? ".layers." + index + ".shapes." + i : undefined
+            }
+            key={i}
+          >
+            {figure(s, id + "-" + layer.id + "-" + i)}
+          </g>
+        ));
         return (
           <g
             key={layer.id}

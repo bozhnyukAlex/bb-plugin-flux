@@ -4,7 +4,10 @@ import { CanvasChannel } from "../../src/app/live/channel";
 import { mapView } from "../../src/app/live/view";
 import { presentation } from "../../src/app/widgets/state";
 import { canvasBridge, drawTool } from "../../src/server/canvas-tools";
+import { motionExamples } from "../../src/server/drawing-guide";
+import { drawingCommand, editParts } from "../../src/shared/annotations";
 import type { FromCanvas } from "../../src/shared/conversation";
+import { traffic } from "../../src/shared/examples/traffic";
 import { apply, empty, type WidgetNode } from "../../src/shared/scene";
 import { scenario } from "../widgets";
 
@@ -47,6 +50,21 @@ test("the model sees the displayed level, excluding private fields, bound text a
   };
   expect(widgets.render(scene.nodes[1]).detail).toBe("private path");
   const map = mapView(scene, undefined, widgets);
+  const vertex = map.nodes.get("api")!;
+  const geometry = {
+    id: "api",
+    x: vertex.x,
+    y: vertex.y,
+    width: 212,
+    height: 212,
+  };
+  expect(map.inspect("api")).toMatchObject({ node: geometry });
+  expect(map.describe().nodes).toContainEqual(
+    expect.objectContaining(geometry),
+  );
+  expect(map.describe().links).toContainEqual(
+    expect.objectContaining({ x: expect.any(Number), y: expect.any(Number) }),
+  );
   expect(map.cases).toEqual([]);
   expect(map.nodes.has("web")).toBe(false);
   expect(map.inspect("api")).toMatchObject({
@@ -59,7 +77,7 @@ test("the model sees the displayed level, excluding private fields, bound text a
 
 test("command acknowledgements wait for committed presets and stale or duplicate actions cannot execute", async () => {
   const sent: FromCanvas[] = [];
-  const channel = new CanvasChannel((m) => sent.push(m), false);
+  const channel = new CanvasChannel((m) => sent.push(m), "map");
   const run = vi.fn(() => ({ commit: true, navigate: true }));
   const view = {
     key: "price",
@@ -150,7 +168,7 @@ test("Live cannot continue a previous delegation after an interruption", async (
 
 test("voice references the specific mark at speech start even after the pointer moves", () => {
   const sent: FromCanvas[] = [];
-  const channel = new CanvasChannel((m) => sent.push(m), false);
+  const channel = new CanvasChannel((m) => sent.push(m), "map");
   channel.bind({
     key: "map",
     context: {},
@@ -190,6 +208,116 @@ test("Live describes strict objects, coordinate pairs and shape unions in the pr
   };
   visit(drawTool(true).parameters);
 });
+
+const streams = {
+  kind: "vector",
+  title: "Requests",
+  target: "",
+  side: "auto",
+  mode: "explanation",
+  width: 232,
+  height: 168,
+  layers: [traffic],
+} as const;
+
+test("the guide uses a working traffic sample and edits keep the original drawing intact", () => {
+  const command = drawingCommand.parse({
+    action: "put",
+    groups: ["queries"],
+    parts: [streams],
+  });
+  for (const live of [true, false]) {
+    expect(drawTool(live).description).toContain(JSON.stringify(traffic));
+    expect(drawTool(live).description).toContain(
+      JSON.stringify(motionExamples),
+    );
+  }
+  for (const layer of motionExamples) {
+    drawingCommand.parse({
+      ...command,
+      parts: [{ ...streams, layers: [layer] }],
+    });
+  }
+  const path = "0.layers.0.shapes.1.count";
+  const changed = editParts(command.parts, [
+    { path, value: 4 },
+    { path: "0.layers.0.shapes.4.fill.to", value: "#D25333" },
+  ]);
+  expect(changed[0]).toMatchObject({
+    layers: [
+      { shapes: [{}, { count: 4 }, {}, {}, { fill: { to: "#D25333" } }] },
+    ],
+  });
+  expect(() => editParts(changed, [{ path, value: 0 }])).toThrow(
+    /0\.layers\.0\.shapes\.1\.count/,
+  );
+  expect(command.parts).toEqual([streams]);
+});
+
+test.each([true, false])(
+  "invalid tool input returns a field and correction without dispatch (Live = %s)",
+  async (live) => {
+    const send = vi.fn(),
+      write = vi.fn();
+    const bridge = canvasBridge(live, "map", send, write);
+    bridge.view(1, "map");
+    const event = (e: Parameters<typeof bridge.event>[0]) =>
+      bridge.event(
+        live
+          ? { type: "response.event", delegation_id: "d", event: e }
+          : { ...e, response_id: "r" },
+      );
+    const reject = async (args: string, name = "draw") => {
+      write.mockClear();
+      event({ type: "response.created", response: { id: "r" } });
+      event({
+        type: "response.output_item.done",
+        item: {
+          type: "function_call",
+          name,
+          call_id: "invalid",
+          arguments: args,
+        },
+      });
+      event({
+        type: live ? "response.completed" : "response.done",
+        response: { id: "r", status: "completed" },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(send).not.toHaveBeenCalled();
+      return write.mock.calls[0][0].item.output;
+    };
+    const shape = (s: unknown) =>
+      JSON.stringify({
+        action: "put",
+        groups: ["draft"],
+        parts: [{ ...streams, layers: [{ id: "l", shapes: [s] }] }],
+      });
+    const bad = await reject(
+      shape({ type: "flow", d: "M0 0L42 0", count: 0, duration: 0 }),
+    );
+    expect(bad).toContain("parts.0.layers.0.shapes.0.count");
+    expect(bad).toContain("duration");
+    const fill = await reject(
+      shape({ type: "symbol", name: "database", fill: "url(private-data)" }),
+    );
+    expect(fill).toContain("parts.0.layers.0.shapes.0.fill");
+    expect(fill).toContain("#RRGGBB");
+    expect(fill).not.toContain("private-data");
+    expect(await reject(shape({ type: "database" }))).toMatch(
+      /shapes\.0\.type.*symbol/,
+    );
+    expect(
+      await reject(shape({ type: "symbol", name: "client", markup: "<svg/>" })),
+    ).toContain("Remove unsupported fields markup");
+    expect(await reject('{"action":')).toContain("Invalid draw JSON");
+    expect(await reject('{"action":"fit","targets":[]}', "canvas")).toContain(
+      "option",
+    );
+    bridge.close();
+  },
+);
 
 test.each([true, false])(
   "draw forwards the same styled mark from either provider (Live = %s)",
@@ -245,3 +373,153 @@ test.each([true, false])(
     bridge.close();
   },
 );
+
+test("uniform resizing keeps the authored coordinates and paths intact", () => {
+  const parts = drawingCommand.parse({
+    action: "put",
+    groups: ["sketch"],
+    parts: [streams],
+  }).parts;
+  const resized = editParts(parts, [
+    { path: "0.width", value: 116 },
+    { path: "0.height", value: 100 },
+  ]);
+  expect(resized).toEqual([{ ...streams, scale: 0.5 }]);
+  expect(editParts(resized, [{ path: "0.scale", value: 0.8 }])).toEqual([
+    { ...streams, scale: 0.8 },
+  ]);
+  expect(() =>
+    editParts(resized, [
+      { path: "0.width", value: 500 },
+      { path: "0.scale", value: 0.9 },
+    ]),
+  ).toThrow(/scale or dimensions/);
+  expect(parts).toEqual([streams]);
+});
+
+test.each([
+  ["map", 1, false],
+  ["image", 1, false],
+  ["after-draw", 0, true],
+  ["on-warning", 0, false],
+  ["on-warning", 1, true],
+  ["on-warning", 1, "failed capture"],
+] as const)(
+  "snapshot policy %s with %i warnings, outcome %s",
+  async (access, count, expected) => {
+    const sent: FromCanvas[] = [];
+    const channel = new CanvasChannel((m) => sent.push(m), access);
+    const image = vi.fn(async () => {
+      if (expected === "failed capture")
+        throw Error("Cannot capture a hidden map.");
+      return "iVBORw0KGgo" + "A".repeat(2400000);
+    });
+    const warnings = Array.from({ length: count }, () => "clipped");
+    const view = {
+      key: "test",
+      context: {},
+      details: () => ({}),
+      run: () => ({ commit: true, review: () => warnings, image }),
+      pause: vi.fn(),
+      progress: vi.fn(),
+      cancelCamera: vi.fn(),
+    };
+    channel.bind(view);
+    const done = channel.dispatch({
+      type: "command",
+      id: "a",
+      version: 1,
+      command: {
+        action: "draw",
+        edit: { action: "put", groups: ["a"], parts: [] },
+      },
+    });
+    expect(image).not.toHaveBeenCalled();
+    channel.bind(view);
+    await done;
+    const last = sent.at(-1);
+    if (last?.type !== "result") throw Error("Missing draw result");
+    expect(JSON.parse(last.text)).toMatchObject({ ok: true, warnings });
+    expect(image).toHaveBeenCalledTimes(expected ? 1 : 0);
+    expect(last.image?.length ?? 0).toBe(expected === true ? 2400011 : 0);
+    if (expected === "failed capture")
+      expect(JSON.parse(last.text).reviewError).toBe(
+        "Cannot capture a hidden map.",
+      );
+    channel.close();
+  },
+);
+
+test.each([
+  ["map", ["clipped"], false],
+  ["image", ["clipped"], false],
+  ["on-warning", [], false],
+  ["on-warning", ["clipped"], true],
+  ["after-draw", [], true],
+] as const)(
+  "bridge enforces %s on incoming draw images with warnings %j",
+  async (access, warnings, expected) => {
+    const send = vi.fn(),
+      write = vi.fn();
+    const bridge = canvasBridge(false, access, send, write);
+    bridge.view(1, "map");
+    bridge.event({ type: "response.created", response: { id: "r" } });
+    bridge.event({
+      type: "response.output_item.done",
+      response_id: "r",
+      item: {
+        type: "function_call",
+        name: "draw",
+        call_id: "c",
+        arguments: JSON.stringify({
+          action: "put",
+          groups: ["traffic"],
+          parts: [streams],
+        }),
+      },
+    });
+    bridge.event({
+      type: "response.done",
+      response: { id: "r", status: "completed" },
+    });
+    bridge.result(
+      send.mock.calls[0][0].id,
+      JSON.stringify({ ok: true, warnings }),
+      "iVBORw0KGgo=",
+    );
+    await Promise.resolve();
+    expect(JSON.stringify(write.mock.calls).includes("input_image")).toBe(
+      expected,
+    );
+    bridge.close();
+  },
+);
+
+test("interrupting a snapshot drops the frame and distinguishes a changed view from a failed render", async () => {
+  const sent: FromCanvas[] = [];
+  const channel = new CanvasChannel((m) => sent.push(m), "image");
+  const view = {
+    key: "test",
+    context: {},
+    details: () => ({}),
+    run: () => ({ image: async () => "iVBORw0KGgo=" }),
+    pause: vi.fn(),
+    progress: vi.fn(),
+    cancelCamera: vi.fn(),
+  };
+  channel.bind(view);
+  const done = channel.dispatch({
+    type: "command",
+    id: "s",
+    version: 1,
+    command: { action: "snapshot", targets: [], option: "" },
+  });
+  channel.invalidate();
+  await done;
+  expect(sent.at(-1)).toMatchObject({
+    type: "result",
+    text: expect.stringContaining("View changed during snapshot"),
+    image: undefined,
+  });
+  channel.close();
+});

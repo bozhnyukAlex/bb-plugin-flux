@@ -1,16 +1,16 @@
 import { z } from "zod";
 
+import { inputError } from "./input-error";
 import type { Item, Link, WidgetNode } from "./scene";
-import { vectorFields } from "./vector";
+import { drawingId as id, vectorFields } from "./vector";
 
-const id = z.string().regex(/^[A-Za-z0-9_-]{1,48}$/);
 const line = z.string().trim().min(1).max(120);
 const label = z.string().trim().max(64);
 const side = z.enum(["auto", "left", "right", "above", "below"]);
 
 const color = z
   .union([
-    z.string().regex(/^#[0-9a-fA-F]{6}$/),
+    z.string().regex(/^#[0-9a-fA-F]{6}$/, "Use #RRGGBB, e.g. #FF3355."),
     z.enum([
       "red",
       "orange",
@@ -39,6 +39,12 @@ const pen = {
     .optional(),
 };
 const mode = z.enum(["explanation", "hypothesis"]);
+// Map coordinates for a standalone drawing, offsets for an attached drawing.
+const transform = {
+  x: z.number().optional(),
+  y: z.number().optional(),
+  scale: z.number().positive().optional(),
+};
 const blockShape = z.enum([
   "box",
   "diamond",
@@ -48,7 +54,7 @@ const blockShape = z.enum([
   "ellipse",
   "cloud",
 ]);
-export const part = z.union([
+export const part = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("ring"),
     target: id,
@@ -88,6 +94,7 @@ export const part = z.union([
   }),
   z.strictObject({
     kind: z.literal("diagram"),
+    ...transform,
     target: z.string(),
     title: line,
     side,
@@ -115,6 +122,7 @@ export const part = z.union([
   }),
   z.strictObject({
     ...vectorFields,
+    ...transform,
     title: line,
     mode,
     target: z.string(),
@@ -126,13 +134,17 @@ export const part = z.union([
 export const drawingCommand = z.strictObject({
   action: z.enum(["put", "edit", "remove", "undo", "clear", "preview_save"]),
   groups: z.array(id),
+  title: line.optional(),
   parts: z.array(part),
   changes: z
     .array(
       z.strictObject({
         path: z
           .string()
-          .regex(/^(0|[1-9][0-9]*)(\.([a-zA-Z][a-zA-Z0-9]*|0|[1-9][0-9]*))+$/),
+          .regex(
+            /^(0|[1-9][0-9]*)(\.([a-zA-Z][a-zA-Z0-9]*|0|[1-9][0-9]*))+$/,
+            "Use a zero-based path such as 0.layers.1.shapes.0.fill.",
+          ),
         value: z.union([z.string(), z.number(), z.boolean()]),
       }),
     )
@@ -142,6 +154,7 @@ export const drawingCommand = z.strictObject({
 
 export const annotation = z.strictObject({
   id,
+  title: line.optional(),
   level: z.string(),
   cases: z.array(z.strictObject({ widget: id, label: line })),
   parts: z.array(part).min(1),
@@ -197,10 +210,24 @@ export function editParts(
     (at as Record<string, unknown>)[last] = value;
   }
   const parsed = z.array(part).safeParse(copy);
-  if (!parsed.success)
-    throw Error(
-      "Invalid drawing change. Inspect the group and use its part fields.",
+  if (!parsed.success) throw Error(inputError("edit", parsed.error));
+  // Width/height define the author's coordinate system. An edit specifying
+  // output dimensions fits the original drawing into that box, uniformly.
+  parsed.data.forEach((p, index) => {
+    const old = parts[index];
+    if (p.kind !== "vector" || old.kind !== "vector") return;
+    const resize = (field: string) =>
+      changes.some((c) => c.path === index + "." + field);
+    if (!resize("width") && !resize("height")) return;
+    if (resize("scale"))
+      throw Error("Resize using scale or dimensions, not both.");
+    p.scale = Math.min(
+      resize("width") ? p.width / old.width : Infinity,
+      resize("height") ? p.height / old.height : Infinity,
     );
+    p.width = old.width;
+    p.height = old.height;
+  });
   return parsed.data;
 }
 
@@ -263,7 +290,7 @@ export function annotationError(
         return "Use two different visible nodes for a hypothetical connection.";
     } else if (p.kind === "vector") {
       if (p.target && !node(p.target) && !edge(p.target))
-        return "Choose a visible node or link, or leave the illustration target empty.";
+        return 'vector.target must be a visible node or link ID. For a standalone drawing use target="".';
     } else if (p.kind === "diagram") {
       if (p.target && !node(p.target))
         return "Choose a visible node or an empty diagram target.";

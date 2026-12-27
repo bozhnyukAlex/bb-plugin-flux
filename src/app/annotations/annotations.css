@@ -67,9 +67,9 @@
   flex-direction: column;
   gap: 9px;
   min-height: 0;
-  width: 324px;
+  width: 248px;
   max-width: 100%;
-  padding: 12px 14px;
+  padding: 9px 10px;
   overflow-wrap: anywhere;
 }
 .flux-ink-panel header {
@@ -104,18 +104,31 @@
 .flux-ink-list header {
   font-weight: 600;
   color: #88e8d6;
+  align-items: baseline;
+  gap: 6px;
 }
-.flux-ink-list label {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 4px 0;
+.flux-ink-list .flux-ink-focus {
+  text-align: left;
+  padding: 3px 0;
+  color: #97eede;
 }
-.flux-ink-list input {
-  accent-color: #7dfadd;
+.flux-ink-list .flux-ink-erase {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: #cedce3;
+  padding: 3px;
 }
-.flux-ink-warning {
-  color: #ffbf77;
+.flux-ink-list details {
+  font-size: 12px;
+}
+.flux-ink-list summary {
+  cursor: pointer;
+  width: fit-content;
+  margin-top: 4px;
+  color: #b6ccdf;
+}
+.flux-map [data-selected] > [data-mark] {
+  filter: drop-shadow(0 0 4px #73f5df99);
 }
 .flux-ink-swatch {
   display: inline-block;
@@ -141,9 +154,6 @@
     stroke-dasharray: 1;
     animation: flux-hand 310ms ease-out;
   }
-  .flux-map[data-animate="true"] .flux-ink-card {
-    animation: flux-caption 170ms 115ms ease-out backwards;
-  }
 }
 @keyframes flux-hand {
   from {
@@ -151,15 +161,5 @@
   }
   to {
     stroke-dashoffset: 0;
-  }
-}
-@keyframes flux-caption {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
   }
 }

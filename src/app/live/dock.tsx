@@ -2,7 +2,12 @@ import { useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { rpcContract } from "../../server";
-import { type Choice, models, voicesFor } from "../../shared/conversation";
+import {
+  allowsImages,
+  type Choice,
+  models,
+  voicesFor,
+} from "../../shared/conversation";
 import { Icon } from "../components/ui/icon";
 import { Signal } from "./signal";
 import type { Conversation } from "./use-conversation";
@@ -158,7 +163,7 @@ function Setup({
           <label>
             <input
               type="checkbox"
-              checked={choice.access === "image"}
+              checked={allowsImages(choice.access)}
               onChange={(e) =>
                 onChange({
                   ...choice,
@@ -166,7 +171,25 @@ function Setup({
                 })
               }
             />
-            Allow map snapshots on request
+            Allow map snapshots
+          </label>
+        )}
+        {allowsImages(choice.access) && (
+          <label className="flux-call-policy">
+            Send snapshots
+            <select
+              value={choice.access}
+              onChange={(e) =>
+                onChange({
+                  ...choice,
+                  access: e.currentTarget.value as Choice["access"],
+                })
+              }
+            >
+              <option value="image">Only on request</option>
+              <option value="after-draw">Also after every draw or edit</option>
+              <option value="on-warning">Also on drawing warnings</option>
+            </select>
           </label>
         )}
       </div>

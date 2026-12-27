@@ -66,13 +66,7 @@ export function MapView({
     visible,
     counts,
     roomForNotes: ink.visible.some((a) =>
-      a.parts.some(
-        (p) =>
-          (p.kind === "note" ||
-            p.kind === "diagram" ||
-            (p.kind === "vector" && p.side !== "overlay")) &&
-          p.target,
-      ),
+      a.parts.some((p) => p.kind === "note" && p.target),
     ),
   });
   const { cam } = camera;
@@ -140,7 +134,12 @@ export function MapView({
             <stop offset="1" stopColor="#090c13" />
           </radialGradient>
         </defs>
-        <rect width="100%" height="100%" fill={"url(#" + glow + ")"} />
+        <rect
+          data-backdrop=""
+          width="100%"
+          height="100%"
+          fill={"url(#" + glow + ")"}
+        />
         <rect width="100%" height="100%" fill={"url(#" + grid + ")"} />
         <g
           className="flux-world"

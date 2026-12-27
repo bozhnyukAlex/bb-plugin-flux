@@ -5,6 +5,52 @@ import { route } from "./geometry";
 import { mono } from "./labels";
 import { colors } from "./palette";
 
+// One path drives the fixed track and every moving packet. A paused vector
+// keeps its packets mounted so its SVG clock can resume on the same frame.
+export function Flow({
+  path,
+  color,
+  duration = 3.3,
+  count = 2,
+  width = 1.7,
+  marker,
+  still,
+}: {
+  path: string;
+  color: string;
+  duration?: number;
+  count?: number;
+  width?: number;
+  marker?: string;
+  still?: boolean;
+}) {
+  return (
+    <g fill="none" stroke={color}>
+      <path d={path} opacity=".06" strokeWidth={Math.max(9, width * 2)} />
+      <path
+        d={path}
+        opacity=".66"
+        strokeWidth={width}
+        strokeDasharray={still ? "4 6" : undefined}
+        markerEnd={marker}
+      />
+      {Array.from({ length: count }, (_, i) => (
+        <g key={i} stroke="none">
+          <circle r="10" opacity=".11" fill={color} />
+          <circle r="5" opacity=".4" fill={color} />
+          <circle r="2.8" fill="#ffffff" />
+          <animateMotion
+            dur={duration + "s"}
+            begin={(-duration * i) / count + "s"}
+            path={path}
+            repeatCount="indefinite"
+          />
+        </g>
+      ))}
+    </g>
+  );
+}
+
 export function Wire({
   a,
   b,
@@ -36,32 +82,14 @@ export function Wire({
           <path d="M1 1L9 5L1 9" fill="none" strokeWidth="1.5" />
         </marker>
       </defs>
-      <path d={path} opacity=".06" strokeWidth="9" />
-      <path
-        d={path}
-        opacity=".66"
-        strokeWidth="1.7"
-        strokeDasharray={still ? "4 6" : undefined}
-        markerEnd={"url(#" + id + ")"}
+      <Flow
+        path={path}
+        color={color}
+        marker={"url(#" + id + ")"}
+        duration={link.motion === "fast" ? 1.65 : 3.3}
+        count={!still && play ? 2 : 0}
+        still={still}
       />
-      {!still &&
-        play &&
-        [0, 1].map((i) => {
-          const duration = link.motion === "fast" ? 1.65 : 3.3;
-          return (
-            <g key={i} stroke="none">
-              <circle r="10" opacity=".11" fill={color} />
-              <circle r="5" opacity=".4" fill={color} />
-              <circle r="2.8" fill="#ffffff" />
-              <animateMotion
-                dur={duration + "s"}
-                begin={(-duration * i) / 2 + "s"}
-                path={path}
-                repeatCount="indefinite"
-              />
-            </g>
-          );
-        })}
       {link.label && (
         <g data-label="" transform={"translate(" + x + " " + (y - 19) + ")"}>
           <rect

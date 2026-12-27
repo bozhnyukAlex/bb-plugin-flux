@@ -115,6 +115,7 @@
   gap: 10px;
   margin-top: 12px;
 }
+.flux-call-access select,
 .flux-call-choices select {
   appearance: auto;
   color-scheme: dark;
@@ -129,7 +130,7 @@
   font-size: 13px;
   font-weight: 500;
 }
-.flux-call-choices select:focus-visible {
+.flux-call-setup select:focus-visible {
   outline: 2px solid #63f5d0;
 }
 .flux-call-setup p {
@@ -307,6 +308,10 @@
   color: #d5e8ff;
   cursor: pointer;
   line-height: 1.35;
+}
+.flux-call-access .flux-call-policy {
+  display: block;
+  min-width: 0;
 }
 .flux-call-access input {
   margin: 0;

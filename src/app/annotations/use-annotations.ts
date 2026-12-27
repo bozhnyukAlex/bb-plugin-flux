@@ -6,6 +6,7 @@ import {
   describesCase,
   type DrawingCommand,
   editParts,
+  type Part,
   scenarioDefinition,
 } from "../../shared/annotations";
 import type { Scene } from "../../shared/scene";
@@ -13,6 +14,7 @@ import type { Point } from "../canvas/geometry";
 import type { CanvasChannel } from "../live/channel";
 import type { MapData } from "../live/view";
 import type { useScene } from "../use-scene";
+import { positionArt, type Viewport } from "./layout";
 
 type Book = { drafts: Annotation[]; past: Annotation[][] };
 type Panel = {
@@ -21,6 +23,32 @@ type Panel = {
   preview?: { rev: number; ids: string[]; remove?: string };
 };
 const empty: Book = { drafts: [], past: [] };
+
+// A legal SVG path can consist of a move alone. Check new commands in the
+// browser that will animate them, without invalidating older saved scenes.
+function checkMotion(parts: Part[]) {
+  function check(d: string, field: string) {
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", d);
+    if (!(path.getTotalLength() > 0))
+      throw Error(
+        `${field} has no travel distance. Use a complete route like M-60 0 Q0 -40 60 0. For a circular orbit use rotate [0,360] on an offset shape.`,
+      );
+  }
+  parts.forEach((part, i) => {
+    if (part.kind !== "vector") return;
+    part.layers.forEach((layer, j) => {
+      const base = `parts.${i}.layers.${j}`;
+      layer.shapes.forEach((shape, k) => {
+        if (shape.type === "flow") check(shape.d, `${base}.shapes.${k}.d`);
+      });
+      layer.animations?.forEach((motion, k) => {
+        if (motion.type === "follow")
+          check(motion.path, `${base}.animations.${k}.path`);
+      });
+    });
+  });
+}
 
 export function useAnnotations(
   scene: Scene,
@@ -63,20 +91,27 @@ export function useAnnotations(
   function change(next: Annotation[]) {
     replace({ drafts: next, past: [...past, drafts] });
   }
-  function run({ action, groups, parts, changes }: DrawingCommand) {
+  function run(
+    { action, groups, parts, changes, title }: DrawingCommand,
+    viewport?: Viewport,
+  ) {
     if (busy) throw Error("Saving drawings.");
     const id = groups[0];
+    if (title && action !== "put" && action !== "edit")
+      throw Error("Only put or edit can name a drawing.");
     if (changes && action !== "edit") throw Error("Only edit accepts changes.");
     if (action === "put" || action === "edit") {
+      if (groups.length !== 1)
+        throw Error("groups must contain exactly one draft ID.");
+      if (action === "put" && !parts.length)
+        throw Error("parts must contain at least one mark for put.");
       if (
-        groups.length !== 1 ||
-        (action === "put" && !parts.length) ||
         view.nodes.has(id) ||
         view.links.has(id) ||
         saved.some((a) => a.id === id)
       )
         throw Error(
-          "Use one draft ID distinct from map IDs and at least one mark.",
+          "groups.0 is a map ID. Use a distinct draft ID and put the map ID in the mark's target.",
         );
       const previous = drafts.find((g) => g.id === id);
       if (action === "edit") {
@@ -85,6 +120,21 @@ export function useAnnotations(
             "Choose one existing draft and supply changes with empty parts.",
           );
         parts = editParts(previous.parts, changes);
+        parts.forEach((p, i) => {
+          const old = previous.parts[i];
+          if (
+            (p.kind === "vector" || p.kind === "diagram") &&
+            "side" in old &&
+            (old.target !== p.target || old.side !== p.side)
+          ) {
+            if (
+              !changes.some((c) => c.path === i + ".x" || c.path === i + ".y")
+            ) {
+              delete p.x;
+              delete p.y;
+            }
+          }
+        });
       }
       const offsets = previous?.offsets?.filter(({ index }) => {
         const old = previous.parts[index],
@@ -99,8 +149,10 @@ export function useAnnotations(
           old.side === next.side
         );
       });
+      const name = title ?? previous?.title;
       const group: Annotation = {
         id,
+        ...(name ? { title: name } : {}),
         level,
         cases,
         parts,
@@ -108,12 +160,14 @@ export function useAnnotations(
       };
       const error = problem(group);
       if (error) throw Error(error);
+      checkMotion(parts);
+      if (viewport) positionArt(group, visible, view, viewport);
       change(
         previous
           ? drafts.map((a) => (a === previous ? group : a))
           : [...drafts, group],
       );
-      return;
+      return group;
     }
     if (parts.length || groups.some((key) => !drafts.some((a) => a.id === key)))
       throw Error("Expected existing draft IDs and no parts.");
@@ -136,9 +190,17 @@ export function useAnnotations(
     else replace(book);
   }
 
-  function move(a: Annotation, index: number, offset: Point) {
+  function move(a: Annotation, index: number, offset: Point, scale: number) {
     if (busy || !drafts.includes(a)) return;
     manual();
+    const part = a.parts[index];
+    if (part.kind === "vector" || part.kind === "diagram") {
+      const parts = a.parts.map((p, i) =>
+        i === index ? { ...part, ...offset, scale } : p,
+      );
+      change(drafts.map((d) => (d === a ? { ...d, parts } : d)));
+      return;
+    }
     const offsets = [
       ...(a.offsets ?? []).filter((o) => o.index !== index),
       { index, ...offset },

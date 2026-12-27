@@ -10,6 +10,7 @@ import type {
   Part,
 } from "../../src/shared/annotations";
 import { demo } from "../../src/shared/examples/demo";
+import { traffic } from "../../src/shared/examples/traffic";
 import { empty } from "../../src/shared/scene";
 
 test.use({
@@ -65,7 +66,7 @@ const art: Part = {
   ],
 };
 
-async function call(page: Page) {
+async function call(page: Page, feedback?: string) {
   const root = page.locator(".flux-root");
   await page.evaluate(() => {
     const ctx = new AudioContext(),
@@ -77,19 +78,31 @@ async function call(page: Page) {
     seq = 0;
   const results = new Map<
     string,
-    { ok: boolean; error?: string; drawing?: unknown }
+    {
+      ok: boolean;
+      error?: string;
+      drawing?: unknown;
+      warnings?: string[];
+      image?: string;
+    }
   >();
   await page.routeWebSocket(/plugins\/flux\/http\/conversation/, (ws) => {
     send = (frame) => ws.send(JSON.stringify(frame));
     ws.onMessage((data) => {
       const m = JSON.parse(String(data));
       if (m.type === "view") version = m.version;
-      if (m.type === "result") results.set(m.id, JSON.parse(m.text));
+      if (m.type === "result")
+        results.set(m.id, { ...JSON.parse(m.text), image: m.image });
     });
     send({ type: "ready" });
   });
   await root.getByRole("button", { name: "Voice mode", exact: true }).click();
   await root.getByLabel("Share map").check();
+  if (feedback) {
+    await root.getByLabel("Allow map snapshots").check();
+    await expect(root.getByLabel("Send snapshots")).toHaveValue("image");
+    await root.getByLabel("Send snapshots").selectOption(feedback);
+  }
   await root.getByText("Start conversation").click();
   await expect.poll(() => version).toBeGreaterThan(0);
   async function command(command: object, rev = version) {
@@ -187,6 +200,31 @@ test("draw, edit, interrupt, save selectively and synchronize shared history acr
     await root.getByLabel("Toggle full screen / Esc").click();
     const voice = await call(page);
     const { draw } = voice;
+    const covering = await draw(
+      "put",
+      ["cover"],
+      [
+        {
+          ...art,
+          target: "miss",
+          scale: 1,
+          layers: [
+            {
+              id: "names",
+              shapes: [
+                { type: "text", text: "A label", y: -15 },
+                { type: "text", text: "Other label", y: -15 },
+              ],
+            },
+          ],
+        },
+      ],
+    );
+    expect(covering.warnings?.join()).toContain("label of miss");
+    expect(covering.warnings?.join()).toMatch(
+      /shapes\.0 overlaps parts\.0.*shapes\.1/,
+    );
+    await draw("remove", ["cover"]);
     const ring = {
       kind: "ring",
       target: "model",
@@ -220,6 +258,10 @@ test("draw, edit, interrupt, save selectively and synchronize shared history acr
     );
     const card = root.locator('[data-card="note"]');
     await card.click();
+    await expect(root.getByRole("dialog").locator("blockquote")).toBeHidden();
+    await expect(root.getByRole("dialog")).toContainText("1 mark · 1 note");
+    await expect(root.getByRole("dialog")).not.toContainText("gpu");
+    await root.getByText("Details", { exact: true }).click();
     await expect(root.getByRole("dialog")).toContainText("GPU · 4 replicas");
     await root.getByLabel("Close drawings").click();
     const p = (await card.boundingBox())!;
@@ -270,8 +312,8 @@ test("draw, edit, interrupt, save selectively and synchronize shared history acr
     await expect(
       root.locator("[data-card=diagram] [marker-start][marker-end]"),
     ).toHaveCSS("stroke", "rgb(0, 221, 255)");
-    await expect(root.locator('[data-card="diagram"]')).toContainText(
-      "HYPOTHESIS",
+    await expect(root.locator(".flux-annotations")).not.toContainText(
+      /HYPOTHESIS|Hypothesis ·|EXPLANATION/,
     );
     const edited = {
       ...sketch,
@@ -302,9 +344,9 @@ test("draw, edit, interrupt, save selectively and synchronize shared history acr
     await root.getByLabel("Undo drawing").click();
     await expect(root.locator("[data-block]")).toHaveCount(4);
     expect((await draw("preview_save", ["gpu"])).ok).toBe(true);
-    await expect(root.getByLabel("Save gpu")).toBeChecked();
-    await expect(root.getByLabel("Save plan")).not.toBeChecked();
-    await root.getByLabel("Save plan").check();
+    await expect(root.getByLabel("Save Model")).toBeChecked();
+    await expect(root.getByLabel("Save Cache lookup")).not.toBeChecked();
+    await root.getByLabel("Save Cache lookup").check();
     await expect(peer.locator("[data-drawing]")).toHaveCount(0);
     expect((await read()).rev).toBe(1);
     lostReply = true;
@@ -344,9 +386,7 @@ test("draw, edit, interrupt, save selectively and synchronize shared history acr
   }
 });
 
-test("an empty map accepts a standalone sketch and ordinary snapshots stay private", async ({
-  page,
-}) => {
+async function openEmptyMap(page: Page) {
   const { BB_SERVER_URL: base, BB_THREAD_ID: threadId } = process.env;
   if (!base || !threadId)
     throw Error("Run in a BB thread with Flux installed.");
@@ -365,6 +405,13 @@ test("an empty map accepts a standalone sketch and ordinary snapshots stay priva
   await page.getByRole("button", { name: "Flux", exact: true }).click();
   const root = page.locator(".flux-root");
   await root.getByLabel("Toggle full screen / Esc").click();
+  return root;
+}
+
+test("an empty map accepts a standalone sketch and ordinary snapshots stay private", async ({
+  page,
+}) => {
+  const root = await openEmptyMap(page);
   const { draw, command } = await call(page);
   const map = root.locator(".flux-map");
   const frame = await map.evaluate(renderFrame);
@@ -424,8 +471,194 @@ test("an empty map accepts a standalone sketch and ordinary snapshots stay priva
   ).toBe(true);
   await expect(root.locator("[data-card=diagram]")).toBeVisible();
   expect((await map.evaluate(renderFrame)) === frame).toBe(true);
+  expect((await draw("clear")).ok).toBe(true);
+  const query = { ...art, width: 232, height: 168, layers: [traffic] };
+  const parked = {
+    ...query,
+    layers: [
+      {
+        ...traffic,
+        animations: [{ type: "follow" as const, path: "M83 0", duration: 1 }],
+      },
+    ],
+  };
+  expect((await draw("put", ["queries"], [parked])).error).toContain(
+    "parts.0.layers.0.animations.0.path",
+  );
+  await expect(vector).toHaveCount(0);
+  expect((await draw("put", ["queries"], [query])).ok).toBe(true);
+  const tracks = vector.locator("[data-layer=traffic]");
+  await expect(tracks.locator("animateMotion")).toHaveCount(6);
+  await expect(tracks.locator("ellipse")).toHaveCount(7);
+  await expect(tracks.locator("radialGradient")).toHaveCount(1);
+  await expect(tracks.locator("linearGradient")).toHaveCount(1);
+  await root.getByLabel("Pause animations").click();
+  const positions = await tracks.evaluate((g) => {
+    const svg = (g as SVGGElement).ownerSVGElement!;
+    const packet = g.querySelector("animateMotion")!.parentNode as SVGGElement;
+    const path = g.querySelector("path")!;
+    return [0, 0.9].map((time) => {
+      svg.setCurrentTime(time);
+      const xy = (el: SVGGraphicsElement) => {
+        const m = svg.getScreenCTM()!.inverse().multiply(el.getScreenCTM()!);
+        return [m.e, m.f];
+      };
+      return { packet: xy(packet), track: xy(path) };
+    });
+  });
+  expect(positions[0].track).toEqual(positions[1].track);
+  expect(positions[0].packet[0]).toBeCloseTo(-102);
+  expect(positions[1].packet[0]).toBeGreaterThan(-80);
+  await root.getByLabel("Resume animations").click();
+  const countPath = "0.layers.0.shapes.1.count";
+  const changeCount = (value: number) =>
+    command({
+      action: "draw",
+      edit: {
+        action: "edit",
+        groups: ["queries"],
+        parts: [],
+        changes: [{ path: countPath, value }],
+      },
+    });
+  expect((await changeCount(0)).error).toContain(countPath);
+  const noDistance = await command({
+    action: "draw",
+    edit: {
+      action: "edit",
+      groups: ["queries"],
+      parts: [],
+      changes: [{ path: "0.layers.0.shapes.1.d", value: "M0 0 L0 0" }],
+    },
+  });
+  expect(noDistance.error).toContain("parts.0.layers.0.shapes.1.d");
+  await expect(tracks.locator("animateMotion")).toHaveCount(6);
+  expect((await changeCount(3)).ok).toBe(true);
+  await expect(tracks.locator("animateMotion")).toHaveCount(7);
+  expect(await map.evaluate(renderFrame)).toBe(frame);
   await root.getByLabel("End conversation").click();
   await expect(root.locator(".flux-start")).toHaveCount(0);
   await root.getByLabel("Clear drafts").click();
   await expect(root.locator(".flux-start")).toBeVisible();
+});
+
+test("map artwork scales as a whole by voice, pointer and camera, and reports clipped motion", async ({
+  page,
+}) => {
+  const root = await openEmptyMap(page);
+  const { draw, command } = await call(page, "on-warning");
+  const edit = (path: string, value: number) =>
+    command({
+      action: "draw",
+      edit: {
+        action: "edit",
+        groups: ["test_art"],
+        parts: [],
+        changes: [{ path, value }],
+      },
+    });
+  const item: Part = {
+    ...art,
+    side: "auto",
+    width: 720,
+    height: 320,
+    layers: [
+      {
+        id: "cache",
+        shapes: [
+          { type: "symbol", name: "client", size: 96, x: -240 },
+          { type: "symbol", name: "database", size: 96, x: 240 },
+          { type: "text", text: "База данных", x: 240, y: 75, size: 18 },
+          { type: "flow", d: "M-185 0 Q0 -42 185 0" },
+        ],
+      },
+    ],
+  };
+  const first = await draw("put", ["test_art"], [item]);
+  expect(first.warnings).toEqual([]);
+  expect(first.image).toBeUndefined();
+  const v = root.locator("[data-mark=vector]");
+  const client = v.locator("[data-shape=symbol]").first();
+  const sizes = () =>
+    v
+      .locator("[data-shape]")
+      .evaluateAll((els) => els.map((e) => e.getBoundingClientRect().width));
+  const original = await sizes();
+  const resize = await command({
+    action: "draw",
+    edit: {
+      action: "edit",
+      groups: ["test_art"],
+      parts: [],
+      changes: [
+        { path: "0.width", value: 540 },
+        { path: "0.height", value: 240 },
+      ],
+    },
+  });
+  expect(resize.warnings).toEqual([]);
+  (await sizes()).forEach((w, i) =>
+    expect(w / original[i]).toBeCloseTo(0.75, 2),
+  );
+  await expect(v).not.toContainText("EXPLANATION");
+  await expect(v.locator("[data-card] > rect")).toHaveCount(0);
+  expect((await edit("0.scale", 0)).ok).toBe(false);
+  const before = (await client.boundingBox())!;
+  await client.click();
+  const handle = root.locator("[data-resize]");
+  await expect(handle).toBeVisible();
+  const corner = (await handle.boundingBox())!;
+  await page.mouse.move(corner.x + 7, corner.y + 7);
+  await page.mouse.down();
+  await page.mouse.move(corner.x - 128, corner.y - 53, { steps: 5 });
+  await page.mouse.up();
+  await expect
+    .poll(async () => (await client.boundingBox())!.width / before.width)
+    .toBeCloseTo(0.75, 1);
+  await root.getByLabel("Undo drawing").click();
+  await expect
+    .poll(async () => (await client.boundingBox())!.width)
+    .toBeCloseTo(before.width, 1);
+  await page.mouse.move(before.x + 28, before.y + 30);
+  await page.mouse.down();
+  await page.mouse.move(before.x + 58, before.y + 50, { steps: 6 });
+  await page.mouse.up();
+  await expect
+    .poll(async () => (await client.boundingBox())!.x - before.x)
+    .toBeCloseTo(30, 0);
+  await root.getByLabel("Zoom in", { exact: true }).click();
+  await expect
+    .poll(async () => (await client.boundingBox())!.width)
+    .toBeGreaterThan(before.width);
+  await root.getByLabel("Fit all", { exact: true }).click();
+  const clipped = await edit("0.layers.0.shapes.2.x", 350);
+  expect(clipped.warnings?.join()).toMatch(/shapes\.2 .*text.*right/);
+  expect(clipped.warnings?.join()).toContain("0.layers.0.shapes.2.x=");
+  expect(clipped.image).toMatch(/^iVBOR/);
+  const orbit = await draw(
+    "put",
+    ["test_art"],
+    [{ ...art, width: 150, height: 64 }],
+  );
+  expect(orbit.warnings?.join()).toMatch(/layers\.1.*clipped/);
+  expect(orbit.image).toMatch(/^iVBOR/);
+  expect((await draw("clear")).image).toBeUndefined();
+});
+
+test("opt-in review returns the newly committed image, even with no warnings", async ({
+  page,
+}) => {
+  const root = await openEmptyMap(page);
+  const { draw, command } = await call(page, "after-draw");
+  const response = await draw(
+    "put",
+    ["check"],
+    [{ ...art, layers: art.layers.slice(0, 1) }],
+  );
+  expect(response.warnings).toEqual([]);
+  expect(response.image).toMatch(/^iVBOR/);
+  expect(
+    (await command({ action: "snapshot", targets: [], option: "" })).image,
+  ).toBe(response.image);
+  await root.getByLabel("End conversation").click();
 });

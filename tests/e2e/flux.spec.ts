@@ -11,6 +11,7 @@ import plugin from "../../src/server";
 import { browserWindows } from "../../src/server/browser";
 import { board } from "../../src/server/history";
 import { demo } from "../../src/shared/examples/demo";
+import { vectors } from "../../src/shared/examples/vectors";
 import {
   browserBar,
   empty,
@@ -457,7 +458,7 @@ test("the gallery keeps the map intact and adds a layered drawing that can pause
   const gallery = root.locator(".flux-gallery");
   const map = root.locator(".flux-map");
   await root.getByLabel("Node gallery").click();
-  await expect(gallery.getByRole("button")).toHaveCount(12);
+  await expect(gallery.getByRole("button")).toHaveCount(vectors.length);
   await gallery.getByRole("button", { name: "Queue", exact: true }).click();
   expect(flux.current).toEqual(before);
   await root.getByRole("button", { name: "Add to map" }).click();

@@ -48,15 +48,17 @@ Try “Show the path from the client to the cache”, “Zoom in on the gateway�
 With map sharing on, try “Draw a thick red outline around the gateway and put Redis in a blue box”. Point to a mark and ask “Make just this one dotted”. Interrupting stops pending steps. Completed drawings remain in this tab after the call.
 
 - Choose a color, thickness, opacity, glow or line pattern. Ask for a hand-drawn outline, ellipse, box, brackets, underline, highlight, cross or cloud.
-- Sketch a decision with a diamond, a database with a cylinder and different colors for each branch. Hypothetical connections carry a visible label. Sketch paths never change which routes can be traced.
-- For a custom illustration, try “Draw a spinning sun and a blue cloud next to the client”, then “Make just the cloud pink”. The assistant can layer paths, shapes, gradients and text over the map or in a separate card. The map's animation controls also pause and resume these drawings.
-- A numbered claim in a note needs a matching quotation from a visible card. Click the note to read the excerpt. A quotation confirms the words on the card. Illustrations are explanatory and do not verify measurements.
-- Drag a draft card or illustration to reposition it. Select the draft count for the list. Draft undo and clear apply to the current level and scenario. Closing the tab discards drafts. Ordinary BB snapshots omit them.
+- Sketch a decision with a diamond, a database with a cylinder and different colors for each branch. Proposed connections use dashed lines. The Drawings panel marks the group as proposed. Sketch paths never change which routes can be traced.
+- For a custom illustration, try “Draw a spinning sun and a blue cloud next to the client”, then “Make just the cloud pink”. Paths, shapes, gradients and text sit directly on the map. They pan and zoom with it. The map's animation controls also pause and resume these drawings.
+- Try “Draw a blue database with two teal query streams flowing in and one gold response coming out”. Flux includes six reusable dimensional symbols and animated paths. Packets move along the same curve as the line. In **Node gallery**, try **Query streams**, **Round trip**, **Handoff** and **Fan-out** to see how they work, or **Echo**, **Pendulum**, **Eclipse** and **Charging** for other motion ideas.
+- A numbered claim in a note needs a matching quotation from a visible card. Select the note and expand **Details** to read the excerpt. A quotation confirms the words on the card. Illustrations are explanatory and do not verify measurements.
+- Drag a draft note or illustration to reposition it. Select a sketch or illustration and drag its bottom-right corner to resize it proportionally. Flux checks for clipping when the assistant draws or edits.
+- Select the draft count to see groups. Click a drawing to highlight the group. **Erase draft** removes the entire group. Draft undo and clear apply to the current level and scenario. Closing the tab discards drafts. Ordinary BB snapshots omit them.
 - Ask to save specific drawings or choose **Save**, review the selection and confirm **Save to map**. Only this click writes the selected groups to the shared map. Use the map's undo and redo controls across tabs. Remove saved groups from the list with confirmation.
 
 ### Sharing and privacy
 
-BB relays call audio to OpenAI. Sharing adds map labels, links, diagram text, visible drafts and saved drawings, selected and pointed objects, visible scenarios and requested details, including child levels. **Allow map snapshots on request** also permits images of the current diagram. Web pages, form entries and BB chat are excluded. Only share diagrams you can send to OpenAI. End the call to stop sharing.
+BB relays call audio to OpenAI. Sharing adds map labels, links, diagram text, visible drafts and saved drawings, selected and pointed objects, visible scenarios and requested details, including child levels. Snapshots are off by default. **Allow map snapshots** lets the assistant request an image of the visible map, including drafts. **Send snapshots** defaults to **Only on request**. You can also send a snapshot after each voice drawing or edit, or only when Flux detects a drawing warning. Web pages, form entries and BB chat are excluded. Only share diagrams you can send to OpenAI. End the call to stop sharing.
 
 Flux does not save call audio or transcripts or create thread messages during calls. For edits to the underlying graph or work requiring the BB agent, end the call and use dictation.
 

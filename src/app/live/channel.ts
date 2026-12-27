@@ -1,4 +1,9 @@
-import type { CanvasRequest, FromCanvas } from "../../shared/conversation";
+import {
+  allowsImages,
+  type CanvasRequest,
+  type Choice,
+  type FromCanvas,
+} from "../../shared/conversation";
 
 type View = {
   key: string;
@@ -6,7 +11,8 @@ type View = {
   details: () => object;
   run: (command: CanvasRequest["command"]) => {
     info?: object;
-    image?: Promise<string>;
+    image?: () => Promise<string>;
+    review?: () => string[];
     commit?: boolean;
     navigate?: boolean;
   };
@@ -34,8 +40,12 @@ export class CanvasChannel {
 
   constructor(
     private send: (frame: FromCanvas) => void,
-    readonly images: boolean,
+    private access: Choice["access"],
   ) {}
+
+  get images() {
+    return allowsImages(this.access);
+  }
 
   bind(view: View) {
     if (this.closed) return;
@@ -139,10 +149,30 @@ export class CanvasChannel {
           };
         });
       if (this.closed) return;
-      if (result.image) {
-        image = await result.image;
-        if (version !== this.version || image.length > 2000000)
-          throw Error("View changed or snapshot too large.");
+      const feedback: { warnings?: string[]; reviewError?: string } = {};
+      try {
+        if (result.review) {
+          if (version !== this.version)
+            throw Error("View changed before drawing review.");
+          feedback.warnings = result.review();
+        }
+        const automatic =
+          result.review &&
+          (this.access === "after-draw" ||
+            (this.access === "on-warning" && feedback.warnings?.length));
+        if (result.image && (command.action === "snapshot" || automatic)) {
+          const frame = await result.image();
+          if (version !== this.version)
+            throw Error(
+              "View changed during snapshot. Request a new snapshot.",
+            );
+          image = frame;
+        }
+      } catch (error) {
+        // A failed review does not undo the already committed edit.
+        if (!result.review) throw error;
+        feedback.reviewError =
+          error instanceof Error ? error.message : "Drawing review failed.";
       }
       if (result.navigate && version + 1 === this.version)
         advanced = this.version;
@@ -151,6 +181,7 @@ export class CanvasChannel {
         (command.action === "inspect" && !command.targets.length);
       text = JSON.stringify({
         ok: true,
+        ...feedback,
         ...(this.referenced ?? { pointing: null }),
         ...this.view.context,
         ...(updated ? this.view.details() : result.info),

@@ -35,10 +35,13 @@ export async function renderFrame(svg: SVGSVGElement, voice = false) {
       "foreignObject, [data-bound-text] :is([data-detail],[data-label],title)",
     )
     .forEach((el) => el.remove());
-  if (voice)
+  clone.querySelectorAll("[data-decoration]").forEach((el) => el.remove());
+  if (voice) {
     clone.querySelectorAll("[data-private]").forEach((el) => el.remove());
-  else clone.querySelectorAll("[data-draft]").forEach((el) => el.remove());
+    clone.querySelector("[data-backdrop]")?.setAttribute("fill", "#0e1723");
+  } else clone.querySelectorAll("[data-draft]").forEach((el) => el.remove());
   const { width, height } = svg.getBoundingClientRect();
+  if (!width || !height) throw Error("Cannot capture a hidden map.");
   const scale = Math.min(2, 1440 / width, 1440 / height);
   clone.setAttribute("width", String(width));
   clone.setAttribute("height", String(height));

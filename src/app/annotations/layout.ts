@@ -1,5 +1,14 @@
-import type { Diagram } from "../../shared/annotations";
-import type { Point, Size } from "../canvas/geometry";
+import type { Annotation, Diagram, Part } from "../../shared/annotations";
+import type { Item } from "../../shared/scene";
+import {
+  type Camera,
+  halfHeight,
+  halfWidth,
+  type Point,
+  route,
+  type Size,
+} from "../canvas/geometry";
+import type { MapData } from "../live/view";
 
 // Use graph depth for rows and stable block order within each row.
 // Back edges stay outside the columns, including a return to the first block.
@@ -161,4 +170,80 @@ export function leader(from: Point, to: Point, boxes: Box[]) {
     " " +
     to.y
   );
+}
+
+type Artwork = Extract<Part, { kind: "vector" | "diagram" }>;
+export type Viewport = { cam: Camera; size: Size };
+
+function target(view: MapData, id: string): Point {
+  const edge = view.links.get(id);
+  if (edge)
+    return route(view.nodes.get(edge.from)!, view.nodes.get(edge.to)!, edge);
+  return view.nodes.get(id) ?? { x: 0, y: 0 };
+}
+
+// Choose a spot once. Persist it in map units so panning, zooming and
+// reopening a saved drawing never run the screen-space layout again.
+export function positionArt(
+  group: Annotation,
+  visible: Annotation[],
+  view: MapData,
+  { cam, size }: Viewport,
+) {
+  const k = cam.k;
+  const box = (at: Point, width: number, height: number) => ({
+    x: cam.x + (at.x - width / 2) * k,
+    y: cam.y + (at.y - height / 2) * k,
+    width: width * k,
+    height: height * k,
+  });
+  const obstacle = (n: Item) => box(n, halfWidth(n) * 2, halfHeight(n) * 2);
+  const occupied = [...view.nodes.values()].map(obstacle);
+  function reserve(p: Artwork) {
+    const geometry = p.kind === "vector" ? p : diagramLayout(p);
+    const at = target(view, p.target);
+    occupied.push(
+      box(
+        { x: at.x + (p.x ?? 0), y: at.y + (p.y ?? 0) },
+        geometry.width * (p.scale ?? 1),
+        geometry.height * (p.scale ?? 1),
+      ),
+    );
+  }
+  for (const a of visible)
+    if (a.id !== group.id)
+      for (const p of a.parts)
+        if (p.kind === "diagram" || p.kind === "vector") reserve(p);
+  for (const p of group.parts) {
+    if (p.kind !== "diagram" && p.kind !== "vector") continue;
+    const at = target(view, p.target);
+    const n = view.nodes.get(p.target);
+    const anchor = n
+      ? obstacle(n)
+      : p.target
+        ? box(at, 0, 0)
+        : { x: size.width / 2, y: size.height / 2, width: 0, height: 0 };
+    const art = p.kind === "vector" ? p : diagramLayout(p);
+    const overlay = p.side === "overlay";
+    p.scale ??= Math.min(
+      1,
+      Math.max(1, size.width - 32) / (art.width * k),
+      Math.max(1, size.height - 132) / (art.height * k),
+      overlay && n ? (anchor.width + 24 * k) / (art.width * k) : 1,
+      overlay && n ? (anchor.height + 24 * k) / (art.height * k) : 1,
+    );
+    if (p.x === undefined && p.y === undefined) {
+      const width = art.width * k * p.scale,
+        height = art.height * k * p.scale;
+      const slot =
+        p.side !== "overlay" && (occupied.length || p.target)
+          ? place(anchor, { width, height }, p.side, size, occupied)
+          : undefined;
+      const x = slot ? slot.x + width / 2 : anchor.x + anchor.width / 2;
+      const y = slot ? slot.y + height / 2 : anchor.y + anchor.height / 2;
+      p.x = (x - cam.x) / k - at.x;
+      p.y = (y - cam.y) / k - at.y;
+    }
+    reserve(p);
+  }
 }

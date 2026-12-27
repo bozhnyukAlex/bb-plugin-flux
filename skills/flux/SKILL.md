@@ -11,7 +11,7 @@ The microphone on the canvas sends a transcript to this thread through BB's conf
 
 - Run `bb flux patch '<JSON>'` for each edit. Include the current integer `rev`. If it conflicts, read the scene again and account for manual moves and undos. Preserve unrelated objects and their positions.
 - Every command that changes nodes, links or saved drawings adds one step to the thread’s shared undo history (macOS ⌘Z / ⇧⌘Z, Windows and Linux Ctrl+Z / Ctrl+Shift+Z). Send each visible stage of a drawing separately. Editing an element after an undo clears redo. If the user undoes a step, do not restore it automatically.
-- Voice calls can draw local drafts. Only confirmed drawings appear in `annotations` in the shared scene. Each group belongs to a level and scenario. Each mark may have its own color. Use the hypothesis label and mode to identify proposed changes. Sketch paths and illustrations are separate from graph links. A vector annotation uses the same geometry as a vector node, with a target ID (empty for standalone), side (including `overlay`) and mode (`explanation` or `hypothesis`). Moving a node preserves drawings. Removing an anchor, changing its scenario definition or invalidating a quote removes affected groups in the same undo step. To remove an explicitly requested saved drawing, pass its group ID in `removeAnnotations`.
+- Voice calls can draw local drafts. Only confirmed drawings appear in `annotations` in the shared scene. Each group belongs to a level and scenario. Each mark may have its own color. Use the group title for a short human-readable name. Proposed links are dashed and the group is marked as proposed in Drawings. Sketch paths and illustrations are separate from graph links. A vector annotation uses the same geometry as a vector node, with a target ID (empty for standalone), side (including `overlay`) and mode (`explanation` or `hypothesis`). Illustrations and sketches sit directly on the map. Their center (`x`, `y`) is in map units, relative to the anchor when attached. Use `scale` for uniform resizing without changing local geometry. Moving a node preserves drawings. Removing an anchor, changing its scenario definition or invalidating a quote removes affected groups in the same undo step. To remove an explicitly requested saved drawing, pass its group ID in `removeAnnotations`.
 - All other fields are optional. Use `title` and `source` for the map’s title and data source. When you finish a request, update `say` with a short English summary of up to 240 characters. Flux reads it aloud only when speech is on.
 - `nodes` and `links` add or fully replace objects by ID. Use `move` to change only coordinates. Use `drop` to remove IDs along with their descendants and links. IDs must be unique across all levels, nodes, and links. Use 1–48 ASCII letters, digits, hyphens, or underscores.
 
@@ -179,10 +179,47 @@ Each entry in `shapes` has a `type` and uses SVG geometry. Omitted `x`, `y`, `cx
 | `path`                | `d` using M L H V C S Q T A Z in either case                                                       |
 | `text`                | `text`, `x`, `y`, `size`, `anchor` (`middle`, `start`, `end`), and boolean `bold` and `mono` flags |
 
-Style shapes with `fill`, `stroke`, `strokeWidth`, `dash` (an array of lengths), and `opacity` (0–1). Use the node’s `accent`, `none`, `#RRGGBB`, or `#RRGGBBAA`. For gradients, use `{"kind":"radial","from":"accent","to":"#00000000"}` or choose `linear` for a top-to-bottom gradient. By default, text uses an accent fill and shapes use an accent outline. Do not include markup or executable code.
+Style the shapes above with `fill`, `stroke`, `strokeWidth`, `dash` (an array of lengths), and `opacity` (0–1). Use the node’s `accent`, `none`, `#RRGGBB`, or `#RRGGBBAA`. For gradients, use `{"kind":"radial","from":"accent","to":"#00000000"}` or choose `linear` for a top-to-bottom gradient. By default, text uses an accent fill and shapes use an accent outline. Do not include markup or executable code.
+
+### Symbols and packet streams
+
+Use the following two shapes in the same `layers` as custom artwork. Both accept `opacity`. They are illustrations and do not create graph nodes or links.
+
+- `symbol` draws a dimensional `database`, `client`, `service`, `compute`, `function` or `class`. Use `name`, centre `x` and `y`, `size` (default 96) and `fill` (solid colour or gradient). One database already includes three shaded disks.
+- `flow` draws a stationary SVG path `d` with evenly spaced packets. Use a solid `stroke`, optional `strokeWidth`, `duration` in seconds per trip (default 3.3) and `count` from 1 to 8 (default 2). Reverse the path for the opposite direction. Keep the layer still and leave room for the packet glow.
+
+This 280 × 160 illustration uses one layer. Run `bb flux vector traffic`, `exchange`, `handoff` or `fanout` for complete editable examples.
+
+```json
+{
+  "id": "request",
+  "shapes": [
+    {
+      "type": "flow",
+      "d": "M-120 -44 Q-80 -44 -36 0",
+      "stroke": "#51F5D7",
+      "duration": 2
+    },
+    {
+      "type": "flow",
+      "d": "M36 0 Q80 44 120 44",
+      "stroke": "#FFBE64",
+      "count": 3
+    },
+    {
+      "type": "symbol",
+      "name": "database",
+      "size": 80,
+      "fill": { "kind": "linear", "from": "#9CEBFF", "to": "#317AFF" }
+    }
+  ]
+}
+```
 
 ### Animation
 
 Add up to six looping `animations` per layer. Flux applies them in list order, from outermost to innermost. Each needs a `type` and a `duration` in seconds (0.2–600). Optionally set `offset` to the starting time in seconds and `smooth:true` for easing.
+
+Animations move the entire layer. Keep labels and tracks separate from travellers. For a circular orbit, place the layer at the pivot, offset the circle by its orbital radius and rotate through 360°. For a custom path, centre the traveller at local (0,0) and put the starting point in `follow.path` only. A single move has zero travel distance. See `bb flux vector sonar` for scale with fading, `pendulum` for a swinging pivot, `eclipse` for a transit and `charge` for staggered motion.
 
 Use 2–32 keyframes in `values`. Give `rotate` angles in degrees, `translate` pairs of `[x,y]`, `scale` factors or `[kx,ky]` pairs, `opacity` numbers from 0 to 1, and `dash` stroke offsets. For `follow`, omit `values` and supply a `path`. Set `orient:true` to turn along the path. For example, `{"type":"follow","path":"M-60 0 Q0 -40 60 0","duration":2}`.

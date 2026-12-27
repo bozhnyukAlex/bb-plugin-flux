@@ -1,8 +1,10 @@
 import { type RefObject, useLayoutEffect, useRef, useState } from "react";
 
-import { presets } from "../../shared/annotations";
+import { type Part, presets } from "../../shared/annotations";
 import type { Command } from "../../shared/conversation";
 import type { Item, Scene } from "../../shared/scene";
+import { diagramLayout } from "../annotations/layout";
+import { reviewDrawing } from "../annotations/review";
 import type { Ink } from "../annotations/use-annotations";
 import { halfHeight, halfWidth, route } from "../canvas/geometry";
 import { renderFrame } from "../canvas/snapshot";
@@ -11,6 +13,12 @@ import { Tool } from "../components/tool";
 import type { useWidgets } from "../widgets/use-widgets";
 import type { CanvasChannel } from "./channel";
 import { type MapData, mapView } from "./view";
+
+function artGeometry(part: Extract<Part, { kind: "vector" | "diagram" }>) {
+  const { width, height } = part.kind === "vector" ? part : diagramLayout(part);
+  const { x, y, scale = 1, side } = part;
+  return { x, y, scale, side, width: width * scale, height: height * scale };
+}
 
 type Presentation = {
   owner: CanvasChannel;
@@ -144,14 +152,24 @@ export function useGuide({
       key: JSON.stringify([data.key, selection]),
       context: {
         selected: selection ?? null,
+        viewport: {
+          center: [
+            (camera.size.width / 2 - camera.cam.x) / camera.cam.k,
+            (camera.size.height / 2 - camera.cam.y) / camera.cam.k,
+          ].map(Math.round),
+          width: Math.round(camera.size.width / camera.cam.k),
+          height: Math.round(camera.size.height / camera.cam.k),
+        },
         drawings: ink.visible.map((a) => ({
           id: a.id,
+          title: a.title,
           saved: ink.saved.includes(a),
           selected: ink.panel?.focus === a.id || undefined,
           parts: a.parts.map((p) =>
             p.kind === "diagram" || p.kind === "vector" || p.kind === "note"
               ? {
                   kind: p.kind,
+                  ...(p.kind !== "note" ? artGeometry(p) : {}),
                   title: p.title,
                   mode: p.kind === "note" ? undefined : p.mode,
                   target: p.target,
@@ -191,8 +209,13 @@ export function useGuide({
         }
       },
       run(command) {
+        const map = () => {
+          if (!svg.current) throw Error("Map unavailable.");
+          return svg.current;
+        };
+        const image = () => renderFrame(map(), true);
         if (command.action === "draw") {
-          ink.run(command.edit);
+          const drawn = ink.run(command.edit, camera);
           if (command.edit.action === "clear") show(undefined);
           // Late packets from the erased explanation cannot re-create it.
           const erased = ["remove", "undo", "clear"].includes(
@@ -202,6 +225,12 @@ export function useGuide({
           return {
             commit: true,
             navigate: erased,
+            ...(drawn
+              ? {
+                  review: () => reviewDrawing(map(), drawn),
+                  image,
+                }
+              : {}),
             info:
               command.edit.action === "preview_save"
                 ? { pending: "User must confirm Save to map." }
@@ -222,8 +251,7 @@ export function useGuide({
             return { info: { details: data.inspect(id) } };
           }
           case "snapshot":
-            if (!svg.current) throw Error("Map unavailable.");
-            return { image: renderFrame(svg.current, true) };
+            return { image };
           case "inside":
           case "enter":
             if (!single || !node || !children.has(id))

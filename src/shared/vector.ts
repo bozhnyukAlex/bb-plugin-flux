@@ -1,6 +1,12 @@
 import { z } from "zod";
 
 // Scene data describes geometry only. SVG tags, references and styles belong to the renderer.
+export const drawingId = z
+  .string()
+  .regex(
+    /^[A-Za-z0-9_-]{1,48}$/,
+    "Use 1–48 ASCII letters, digits, _ or - for the ID.",
+  );
 const coordinate = z.number().min(-10000).max(10000);
 const size = z.number().positive().max(10000);
 const alpha = z.number().min(0).max(1);
@@ -10,20 +16,25 @@ const path = z
   .trim()
   .min(5)
   .max(2048)
-  .regex(/^[Mm][\s+\-.\d][MmLlHhVvCcSsQqTtAaZz\s+\-.,\d]+$/);
+  .regex(
+    /^[Mm][\s+\-.\d][MmLlHhVvCcSsQqTtAaZz\s+\-.,\d]+$/,
+    'Use SVG path data, e.g. "M-60 0 Q0 -40 60 0", without markup.',
+  );
 const color = z.union([
   z.literal("accent"),
-  z.string().regex(/^#[\da-f]{6}([\da-f]{2})?$/i),
+  z
+    .string()
+    .regex(
+      /^#[\da-f]{6}([\da-f]{2})?$/i,
+      'Use "accent", #RRGGBB or #RRGGBBAA.',
+    ),
 ]);
-const paint = z.union([
-  color,
-  z.literal("none"),
-  z.strictObject({
-    kind: z.enum(["linear", "radial"]),
-    from: color,
-    to: color,
-  }),
-]);
+const gradient = z.strictObject({
+  kind: z.enum(["linear", "radial"]),
+  from: color,
+  to: color,
+});
+const paint = z.union([color, z.literal("none"), gradient]);
 const style = z.strictObject({
   fill: paint.optional(),
   stroke: paint.optional(),
@@ -33,7 +44,32 @@ const style = z.strictObject({
 });
 const position = { x: coordinate.optional(), y: coordinate.optional() };
 const center = { cx: coordinate.optional(), cy: coordinate.optional() };
+const duration = z.number().min(0.2).max(600);
 const shape = z.discriminatedUnion("type", [
+  z.strictObject({
+    type: z.literal("symbol"),
+    name: z.enum([
+      "database",
+      "service",
+      "client",
+      "compute",
+      "function",
+      "class",
+    ]),
+    ...position,
+    size: size.optional(),
+    fill: z.union([color, gradient]).optional(),
+    opacity: alpha.optional(),
+  }),
+  z.strictObject({
+    type: z.literal("flow"),
+    d: path,
+    stroke: color.optional(),
+    strokeWidth: z.number().positive().max(128).optional(),
+    duration: duration.optional(),
+    count: z.int().min(1).max(8).optional(),
+    opacity: alpha.optional(),
+  }),
   style.extend({ type: z.literal("circle"), ...center, r: size }),
   style.extend({ type: z.literal("ellipse"), ...center, rx: size, ry: size }),
   style.extend({
@@ -70,7 +106,7 @@ const shape = z.discriminatedUnion("type", [
   }),
 ]);
 const timing = z.strictObject({
-  duration: z.number().min(0.2).max(600),
+  duration,
   offset: z.number().min(0).max(600).optional(),
   smooth: z.boolean().optional(),
 });
@@ -105,7 +141,7 @@ const animation = z.discriminatedUnion("type", [
   }),
 ]);
 const layer = z.strictObject({
-  id: z.string().regex(/^[a-zA-Z0-9_-]{1,48}$/),
+  id: drawingId,
   ...position,
   rotate: z.number().optional(),
   shapes: z.array(shape).min(1).max(160),

@@ -3,10 +3,11 @@
 import { experimental_usePluginId } from "@get-bb/plugin-sdk/app";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type {
-  Choice,
-  FromCanvas,
-  FromProvider,
+import {
+  audioBacklog,
+  type Choice,
+  type FromCanvas,
+  type FromProvider,
 } from "../../shared/conversation";
 import { base64FromInt16, openAudio } from "./audio";
 import { CanvasChannel } from "./channel";
@@ -119,9 +120,10 @@ export function useConversation(visible: boolean) {
         () => fail("Connection timed out. Check your network."),
         18000,
       );
+      const overloaded = audioBacklog();
       function send(data: FromCanvas) {
         if (ws.readyState !== WebSocket.OPEN) return;
-        if (ws.bufferedAmount > (call.canvas ? 2200000 : 128000))
+        if (data.type === "audio" && overloaded(ws.bufferedAmount))
           return fail("Audio connection is too slow. Try again.");
         ws.send(JSON.stringify(data));
       }
@@ -143,10 +145,7 @@ export function useConversation(visible: boolean) {
               clearTimeout(timeout);
               ready = true;
               if (choice.access) {
-                call.canvas = new CanvasChannel(
-                  send,
-                  choice.access === "image",
-                );
+                call.canvas = new CanvasChannel(send, choice.access);
                 setCanvas(call.canvas);
               }
               setStarted(Date.now());

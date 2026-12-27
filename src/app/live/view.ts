@@ -4,6 +4,7 @@ import {
   type Camera,
   halfHeight,
   halfWidth,
+  route,
   type Size,
 } from "../canvas/geometry";
 import type { useWidgets } from "../widgets/use-widgets";
@@ -76,15 +77,24 @@ export function mapView(
     id: n.id,
     title: n.title,
     kind: n.kind,
+    x: n.x,
+    y: n.y,
+    width: 2 * halfWidth(n),
+    height: 2 * halfHeight(n),
     detail: privateText.has(n.id) ? undefined : widgets.render(n).detail,
     enter: children.has(n.id) || undefined,
   }));
-  const edges = [...links.values()].map((l) => ({
-    id: l.id,
-    from: l.from,
-    to: l.to,
-    label: privateText.has(l.id) ? undefined : widgets.render(l).label,
-  }));
+  const edges = [...links.values()].map((l) => {
+    const { x, y } = route(nodes.get(l.from)!, nodes.get(l.to)!, l);
+    return {
+      id: l.id,
+      from: l.from,
+      to: l.to,
+      x,
+      y,
+      label: privateText.has(l.id) ? undefined : widgets.render(l).label,
+    };
+  });
   const key = JSON.stringify([
     scene.rev,
     parent,

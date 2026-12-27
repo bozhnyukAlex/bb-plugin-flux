@@ -1,5 +1,6 @@
 import type { VectorNode } from "../scene";
 import type { Animation, Layer, Paint, Shape } from "../vector";
+import { traffic } from "./traffic";
 
 // These are plain scene data, shared by the picker and "bb flux vector".
 // Coordinates are relative to the centre, positive Y points down.
@@ -96,7 +97,11 @@ const float = (duration: number, offset = 0): Animation => ({
   ],
   smooth: true,
 });
-const follow = (path: string, duration: number, offset = 0): Animation => ({
+const follow = (
+  path: string,
+  duration: number,
+  offset = 0,
+): Extract<Animation, { type: "follow" }> => ({
   type: "follow",
   path,
   duration,
@@ -611,6 +616,229 @@ const cluster = example(
   ],
 );
 
+const symbol = (
+  name: Extract<Shape, { type: "symbol" }>["name"],
+  x: number,
+  y: number,
+  size: number,
+  fill: Paint = a,
+): Shape => ({
+  type: "symbol",
+  name,
+  x,
+  y,
+  size,
+  fill,
+});
+const flow = (d: string, stroke: string, duration: number): Shape => ({
+  type: "flow",
+  d,
+  stroke,
+  duration,
+});
+
+const trafficSample = example(
+  "traffic",
+  "Query streams",
+  "ice",
+  "Two requests in, one response out",
+  [traffic],
+);
+
+const exchange = example(
+  "exchange",
+  "Round trip",
+  "mint",
+  "Requests and responses travel on separate curves",
+  [
+    layer("lanes", [
+      flow("M-49 -12 C-25 -60 25 -60 49 -12", mint, 1.9),
+      flow("M49 12 C25 60 -25 60 -49 12", "#ffbd63", 2.4),
+    ]),
+    layer("user", [symbol("client", -72, 0, 58, blue)]),
+    layer("server", [symbol("service", 72, 0, 68, gradient(mint, "#1375AD"))]),
+    layer("ack", [dot(0, 0, 11, halo(mint)), dot(0, 0, 4, ink)], [pulse(1.2)]),
+  ],
+);
+
+const handoffPath = "M-50 0 C-20 -66 20 66 50 0";
+const handoff = example(
+  "handoff",
+  "Handoff",
+  "violet",
+  "A directional payload follows a fixed path",
+  [
+    layer("route", [
+      line(handoffPath, a, 2, 0.65),
+      symbol("function", -76, 0, 50, blue),
+      symbol("class", 76, 0, 50, mint),
+    ]),
+    layer(
+      "parcel",
+      [dot(0, 0, 17, halo(a)), face("M-7 -6 L9 0 -7 6 -4 0Z", ink)],
+      [{ ...follow(handoffPath, 2), orient: true }],
+    ),
+  ],
+);
+
+const fanout = example(
+  "fanout",
+  "Fan-out",
+  "ice",
+  "A compute node dispatches three concurrent jobs",
+  [
+    layer(
+      "jobs",
+      [-1, 0, 1].flatMap((i) => [
+        flow(
+          `M-39 0 C0 0 0 ${i * 53} 48 ${i * 53}`,
+          [mint, blue, pink][i + 1],
+          2 + i * 0.4,
+        ),
+        symbol("compute", 72, i * 53, 42, [mint, blue, pink][i + 1]),
+      ]),
+    ),
+    layer("dispatcher", [symbol("service", -69, 0, 72, gradient(ink, blue))]),
+  ],
+);
+
+const sonar = example(
+  "sonar",
+  "Echo",
+  "mint",
+  "Concentric waves fade as they expand",
+  [
+    ...range(3, (i) =>
+      layer("echo" + i, [ring(72, 0.85, 2)], ripple((i * 2.6) / 3)),
+    ),
+    layer("beacon", [dot(0, 0, 36, halo(a)), ...light(0, 0)], [pulse(1.3)]),
+  ],
+);
+
+const pendulum = example(
+  "pendulum",
+  "Pendulum",
+  "gold",
+  "An eased rotation swings about a raised pivot",
+  [
+    layer("arc", [
+      line("M-77 21 Q0 97 77 21", a, 1.2, 0.48),
+      line("M-46 -52 H46", ink, 3),
+    ]),
+    layer(
+      "arm",
+      [
+        line("M0 0 V105", ink, 2),
+        dot(0, 105, 19, gradient("#FFE4AC", "#E67526")),
+        dot(-5, 99, 5, ink, 0.7),
+      ],
+      [{ type: "rotate", duration: 3.4, values: [-43, 43, -43], smooth: true }],
+      0,
+      -52,
+    ),
+    layer("hinge", light(0, -52)),
+  ],
+);
+
+const eclipse = example(
+  "eclipse",
+  "Eclipse",
+  "rose",
+  "A moon passes over a pulsing stellar halo",
+  [
+    layer(
+      "stars",
+      range(28, (i) =>
+        dot(
+          ((43 * i) % 197) - 98,
+          ((79 * i) % 141) - 70,
+          i % 3 === 0 ? 1.3 : 0.7,
+          ink,
+          0.6,
+        ),
+      ),
+    ),
+    layer("corona", [dot(0, 0, 84, halo("#FF7B3D"))], [pulse(4.5)]),
+    layer("sun", [dot(0, 0, 42, gradient("#FFEFA6", "#FF673D"))]),
+    layer(
+      "moon",
+      [dot(0, 0, 39, gradient("#253653", "#070E21"))],
+      [
+        {
+          type: "translate",
+          duration: 9,
+          values: [
+            [-158, -22],
+            [158, 22],
+          ],
+        },
+      ],
+    ),
+  ],
+);
+
+const charge = example(
+  "charge",
+  "Charging",
+  "mint",
+  "A marching outline and sequential charge bars",
+  [
+    layer("battery", [
+      {
+        type: "rect",
+        x: -76,
+        y: -35,
+        width: 144,
+        height: 70,
+        rx: 13,
+        stroke: a,
+        strokeWidth: 2,
+        opacity: 0.4,
+      },
+      plate(71, -14, 8, 28, a),
+    ]),
+    layer(
+      "tracer",
+      [
+        {
+          type: "rect",
+          x: -76,
+          y: -35,
+          width: 144,
+          height: 70,
+          rx: 13,
+          stroke: ink,
+          strokeWidth: 2,
+          dash: [14, 12],
+        },
+      ],
+      [{ type: "dash", duration: 1, values: [0, -26] }],
+    ),
+    ...range(5, (i) =>
+      layer(
+        "cell" + i,
+        [plate(-66 + 26 * i, -25, 20, 50, gradient(mint, "#15799C"), 5)],
+        [
+          {
+            type: "scale",
+            duration: 3,
+            offset: 2.9 - i * 0.36,
+            values: [
+              [1, 0.13],
+              [1, 1],
+              [1, 1],
+              [1, 1],
+              [1, 0.13],
+              [1, 0.13],
+            ],
+            smooth: true,
+          },
+        ],
+      ),
+    ),
+  ],
+);
+
 export const vectors = [
   radar,
   crystal,
@@ -624,4 +852,12 @@ export const vectors = [
   branch,
   trace,
   cluster,
+  trafficSample,
+  exchange,
+  handoff,
+  fanout,
+  sonar,
+  pendulum,
+  eclipse,
+  charge,
 ];
