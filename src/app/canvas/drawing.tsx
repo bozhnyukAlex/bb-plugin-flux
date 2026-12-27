@@ -145,8 +145,10 @@ function animate(children: ReactNode, a: Animation) {
 export const Drawing = memo(function Drawing({
   node,
   play,
+  interactive = false,
 }: {
-  node: VectorNode;
+  interactive?: boolean;
+  node: Pick<VectorNode, "width" | "height" | "layers">;
   play: boolean;
 }) {
   const id = useId();
@@ -168,7 +170,7 @@ export const Drawing = memo(function Drawing({
       overflow="hidden"
       strokeLinejoin="round"
       strokeLinecap="round"
-      pointerEvents="none"
+      pointerEvents={interactive ? "visiblePainted" : "none"}
     >
       {node.layers.map((layer) => {
         const content = layer.shapes.map((s, i) =>
@@ -178,7 +180,10 @@ export const Drawing = memo(function Drawing({
           <g
             key={layer.id}
             data-layer={layer.id}
-            transform={`translate(${layer.x ?? 0} ${layer.y ?? 0})`}
+            transform={
+              `translate(${layer.x ?? 0} ${layer.y ?? 0})` +
+              (layer.rotate ? " rotate(" + layer.rotate + ")" : "")
+            }
           >
             {layer.animations
               ? layer.animations.reduceRight<ReactNode>(animate, content)

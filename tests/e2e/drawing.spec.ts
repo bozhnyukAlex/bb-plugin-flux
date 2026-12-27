@@ -4,7 +4,11 @@ import { expect, type Page, test, type WebSocketRoute } from "@playwright/test";
 import { renderFrame } from "../../src/app/canvas/snapshot";
 import plugin from "../../src/server";
 import { board } from "../../src/server/history";
-import type { Diagram, DrawingCommand } from "../../src/shared/annotations";
+import type {
+  Diagram,
+  DrawingCommand,
+  Part,
+} from "../../src/shared/annotations";
 import { demo } from "../../src/shared/examples/demo";
 import { empty } from "../../src/shared/scene";
 
@@ -21,13 +25,43 @@ const sketch: Diagram = {
   mode: "hypothesis",
   side: "auto",
   blocks: [
-    { id: "cache", label: "Check" },
-    { id: "hit", label: "Read" },
+    { id: "cache", label: "Check", shape: "diamond", color: "#6A55FA" },
+    { id: "hit", label: "Read", shape: "cylinder" },
     { id: "miss", label: "Compute" },
   ],
   paths: [
-    { from: "cache", to: "hit", label: "fresh" },
+    { from: "cache", to: "hit", label: "fresh", color: "#00DDFF", both: true },
     { from: "cache", to: "miss", label: "miss" },
+  ],
+};
+
+const art: Part = {
+  kind: "vector",
+  title: "Orbit",
+  target: "",
+  mode: "explanation",
+  side: "overlay",
+  color: "#AA44FF",
+  width: 200,
+  height: 136,
+  layers: [
+    {
+      id: "planet",
+      x: -20,
+      rotate: 10,
+      shapes: [
+        {
+          type: "circle",
+          r: 28,
+          fill: { kind: "linear", from: "#52C2DC", to: "accent" },
+        },
+      ],
+    },
+    {
+      id: "satellite",
+      shapes: [{ type: "path", d: "M30 -8 L50 0 L30 8 Z", fill: "#FFCC00" }],
+      animations: [{ type: "rotate", duration: 20, values: [0, 360] }],
+    },
   ],
 };
 
@@ -153,7 +187,13 @@ test("draw, edit, interrupt, save selectively and synchronize shared history acr
     await root.getByLabel("Toggle full screen / Esc").click();
     const voice = await call(page);
     const { draw } = voice;
-    const ring = { kind: "ring", target: "model" } as const;
+    const ring = {
+      kind: "ring",
+      target: "model",
+      color: "#FF0000",
+      shape: "box",
+      style: { width: 5, pattern: "dotted", glow: true },
+    } as const;
     const note = {
       kind: "note",
       target: "model",
@@ -168,6 +208,16 @@ test("draw, edit, interrupt, save selectively and synchronize shared history acr
     ).toBe(false);
     await expect(root.locator("[data-drawing]")).toHaveCount(0);
     expect((await draw("put", ["gpu"], [ring, note])).ok).toBe(true);
+    const outline = "[data-drawing] [data-outline=box]";
+    await expect(root.locator(outline)).toHaveCSS("stroke", "rgb(255, 0, 0)");
+    await expect(root.locator(outline + " rect").last()).toHaveCSS(
+      "stroke-width",
+      "5px",
+    );
+    await expect(root.locator(outline + " rect").last()).toHaveAttribute(
+      "stroke-dasharray",
+      "1.25 10.75",
+    );
     const card = root.locator('[data-card="note"]');
     await card.click();
     await expect(root.getByRole("dialog")).toContainText("GPU · 4 replicas");
@@ -196,12 +246,30 @@ test("draw, edit, interrupt, save selectively and synchronize shared history acr
           ["plan"],
           [
             sketch,
-            { kind: "proposal", from: "model", to: "gateway", label: "return" },
+            {
+              kind: "proposal",
+              from: "model",
+              to: "gateway",
+              label: "return",
+              both: true,
+              bend: 110,
+              color: "#BB33FF",
+            },
           ],
         )
       ).ok,
     ).toBe(true);
     await expect(root.locator("[data-block]")).toHaveCount(3);
+    await expect(root.locator("[data-block=cache] path")).toHaveCSS(
+      "stroke",
+      "rgb(106, 85, 250)",
+    );
+    await expect(
+      root.locator("[data-mark=proposal] [marker-start][marker-end]"),
+    ).toHaveCSS("stroke", "rgb(187, 51, 255)");
+    await expect(
+      root.locator("[data-card=diagram] [marker-start][marker-end]"),
+    ).toHaveCSS("stroke", "rgb(0, 221, 255)");
     await expect(root.locator('[data-card="diagram"]')).toContainText(
       "HYPOTHESIS",
     );
@@ -210,7 +278,8 @@ test("draw, edit, interrupt, save selectively and synchronize shared history acr
       blocks: [...sketch.blocks, { id: "stale", label: "Refresh" }],
       paths: [...sketch.paths, { from: "cache", to: "stale", label: "stale" }],
     };
-    expect((await draw("put", ["plan"], [edited])).ok).toBe(true);
+    const illustration = { ...art, side: "right" as const, target: "client" };
+    expect((await draw("put", ["plan"], [edited, illustration])).ok).toBe(true);
     await expect(root.locator("[data-block]")).toHaveCount(4);
     expect(
       (
@@ -220,12 +289,12 @@ test("draw, edit, interrupt, save selectively and synchronize shared history acr
           option: "",
         })
       ).drawing,
-    ).toMatchObject({ parts: [edited] });
+    ).toMatchObject({ parts: [edited, illustration] });
     const old = voice.version();
     voice.interrupt();
     await expect.poll(voice.version).toBeGreaterThan(old);
     expect((await draw("clear", [], [], old)).ok).toBe(false);
-    await expect(root.locator("[data-draft]")).toHaveCount(3);
+    await expect(root.locator("[data-drawing][data-draft]")).toHaveCount(3);
     const beforeErase = voice.version();
     expect((await draw("remove", ["plan"])).ok).toBe(true);
     expect((await draw("put", ["plan"], [sketch], beforeErase)).ok).toBe(false);
@@ -240,15 +309,19 @@ test("draw, edit, interrupt, save selectively and synchronize shared history acr
     expect((await read()).rev).toBe(1);
     lostReply = true;
     await root.getByText("Save to map", { exact: true }).click();
-    await expect(root.locator("[data-draft]")).toHaveCount(1);
+    await expect(root.locator("[data-drawing][data-draft]")).toHaveCount(1);
     await expect(peer.locator("[data-drawing]")).toHaveCount(2);
+    await expect(peer.locator(outline)).toHaveCSS("stroke", "rgb(255, 0, 0)");
+    await expect(
+      peer.locator("[data-card=vector] [data-layer=satellite] path"),
+    ).toHaveCSS("fill", "rgb(255, 204, 0)");
     const saved = await read();
     expect(saved.rev).toBe(2);
     expect(saved.annotations).toHaveLength(2);
     expect(saved.annotations![0].offsets).toHaveLength(1);
     expect(saved.links).toHaveLength(demo.links!.length);
     await root.getByLabel("End conversation").click();
-    await expect(root.locator("[data-draft]")).toHaveCount(1);
+    await expect(root.locator("[data-drawing][data-draft]")).toHaveCount(1);
     await root.getByRole("button", { name: "Save", exact: true }).click();
     await peer.getByLabel(/^Undo ·/).click();
     await expect(root.locator("[data-drawing]")).toHaveCount(1);
@@ -258,7 +331,7 @@ test("draw, edit, interrupt, save selectively and synchronize shared history acr
     await peer.getByLabel(/^Redo ·/).click();
     await expect(root.locator("[data-drawing]")).toHaveCount(3);
     await root.getByLabel("Undo drawing").click();
-    await expect(root.locator("[data-draft]")).toHaveCount(0);
+    await expect(root.locator("[data-drawing][data-draft]")).toHaveCount(0);
     await expect(root.locator("[data-drawing]")).toHaveCount(2);
     await root.locator(".flux-ink-count").click();
     await root.getByText("Remove…").first().click();
@@ -292,9 +365,54 @@ test("an empty map accepts a standalone sketch and ordinary snapshots stay priva
   await page.getByRole("button", { name: "Flux", exact: true }).click();
   const root = page.locator(".flux-root");
   await root.getByLabel("Toggle full screen / Esc").click();
-  const { draw } = await call(page);
+  const { draw, command } = await call(page);
   const map = root.locator(".flux-map");
   const frame = await map.evaluate(renderFrame);
+  expect((await draw("put", ["orbit"], [art])).ok).toBe(true);
+  const vector = root.locator("[data-card=vector]");
+  await expect(vector.locator("linearGradient stop").last()).toHaveCSS(
+    "stop-color",
+    "rgb(170, 68, 255)",
+  );
+  await expect(vector.locator("[data-layer=planet]")).toHaveAttribute(
+    "transform",
+    "translate(-20 0) rotate(10)",
+  );
+  await expect(vector.locator("animateTransform")).toHaveAttribute(
+    "dur",
+    "20s",
+  );
+  await root.getByLabel("Pause animations").click();
+  expect(
+    await vector
+      .locator("svg")
+      .evaluate((el) => (el as SVGSVGElement).animationsPaused()),
+  ).toBe(true);
+  await root.getByLabel("Resume animations").click();
+  const sprite = vector.locator("[data-layer=satellite] path");
+  const path = "0.layers.1.shapes.0.fill";
+  const edit = (changes: DrawingCommand["changes"]) =>
+    command({
+      action: "draw",
+      edit: { action: "edit", groups: ["orbit"], parts: [], changes },
+    });
+  expect(
+    (
+      await edit([
+        { path, value: "#FF00AA" },
+        { path: "0.target", value: "missing" },
+      ])
+    ).ok,
+  ).toBe(false);
+  await expect(sprite).toHaveCSS("fill", "rgb(255, 204, 0)");
+  expect((await edit([{ path, value: "#FF00AA" }])).ok).toBe(true);
+  await expect(sprite).toHaveCSS("fill", "rgb(255, 0, 170)");
+  await expect(vector.locator("linearGradient stop").last()).toHaveCSS(
+    "stop-color",
+    "rgb(170, 68, 255)",
+  );
+  expect((await draw("undo")).ok).toBe(true);
+  await expect(sprite).toHaveCSS("fill", "rgb(255, 204, 0)");
   expect(
     (
       await draw(

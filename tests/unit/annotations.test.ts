@@ -9,6 +9,8 @@ import {
   describesCase,
   type Diagram,
   drawingCommand,
+  editParts,
+  type Part,
 } from "../../src/shared/annotations";
 import { demo } from "../../src/shared/examples/demo";
 import { apply, empty, patch } from "../../src/shared/scene";
@@ -209,4 +211,87 @@ test("one save, delete with anchor, reload and undo/redo keep groups atomic", as
   } finally {
     await host.harness.lifecycle.dispose();
   }
+});
+
+test("style and vector edits validate every field together and keep the original", () => {
+  const drawing: Part[] = [
+    ...a.parts,
+    {
+      kind: "vector",
+      title: "Orbit",
+      target: "miss",
+      side: "overlay",
+      mode: "explanation",
+      width: 200,
+      height: 200,
+      layers: [
+        {
+          id: "sun",
+          shapes: [
+            {
+              type: "circle",
+              r: 12,
+              fill: { kind: "radial", from: "#FFFFFF", to: "#FFE255" },
+            },
+            { type: "line", x1: 0, y1: 16, x2: 0, y2: 30, stroke: "accent" },
+          ],
+          animations: [{ type: "rotate", duration: 20, values: [0, 360] }],
+        },
+      ],
+    },
+  ];
+  const { changes } = drawingCommand.parse({
+    action: "edit",
+    groups: ["gpu"],
+    parts: [],
+    changes: [
+      { path: "0.color", value: "red" },
+      { path: "0.style.width", value: 4 },
+      { path: "2.layers.0.rotate", value: 20 },
+      { path: "2.layers.0.shapes.0.fill.to", value: "#FF0011" },
+      { path: "2.layers.0.shapes.1.x1", value: 2 },
+    ],
+  });
+  const result = editParts(drawing, changes!);
+  expect(result[0]).toMatchObject({ color: "red", style: { width: 4 } });
+  expect(result[1]).toEqual(note);
+  expect(result[2]).toMatchObject({
+    layers: [
+      {
+        rotate: 20,
+        shapes: [{ fill: { kind: "radial", to: "#FF0011" } }, { x1: 2 }],
+        animations: [{ type: "rotate" }],
+      },
+    ],
+  });
+  expect(
+    apply(base, { rev: base.rev, addAnnotations: [{ ...a, parts: result }] })
+      .annotations?.[0].parts,
+  ).toEqual(result);
+  expect(drawing[0]).toEqual({ kind: "ring", target: "gateway" });
+  expect(drawing[2]).toMatchObject({
+    layers: [{ shapes: [{ fill: { to: "#FFE255" } }, { x1: 0 }] }],
+  });
+  for (const path of [
+    "0.color",
+    "0.style.opacity",
+    "2.layers.0.shapes.1.stroke",
+    "2.layers.0.shapes.3.fill",
+    "0.__proto__.color",
+    "0.constructor.prototype",
+    "2.layers.length",
+    "1.innerHTML",
+  ]) {
+    expect(() =>
+      editParts(drawing, [
+        ...changes!,
+        { path, value: "url(https://example.org)" },
+      ]),
+    ).toThrow();
+  }
+  expect(drawing[0]).toEqual(a.parts[0]);
+  const invalid = editParts(drawing, [{ path: "2.target", value: "absent" }]);
+  expect(() =>
+    apply(base, { rev: base.rev, addAnnotations: [{ ...a, parts: invalid }] }),
+  ).toThrow(/visible/);
 });

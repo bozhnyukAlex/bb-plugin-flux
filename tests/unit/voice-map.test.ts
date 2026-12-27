@@ -3,7 +3,7 @@ import { expect, test, vi } from "vitest";
 import { CanvasChannel } from "../../src/app/live/channel";
 import { mapView } from "../../src/app/live/view";
 import { presentation } from "../../src/app/widgets/state";
-import { canvasBridge } from "../../src/server/canvas-tools";
+import { canvasBridge, drawTool } from "../../src/server/canvas-tools";
 import type { FromCanvas } from "../../src/shared/conversation";
 import { apply, empty, type WidgetNode } from "../../src/shared/scene";
 import { scenario } from "../widgets";
@@ -147,3 +147,101 @@ test("Live cannot continue a previous delegation after an interruption", async (
   );
   bridge.close();
 });
+
+test("voice references the specific mark at speech start even after the pointer moves", () => {
+  const sent: FromCanvas[] = [];
+  const channel = new CanvasChannel((m) => sent.push(m), false);
+  channel.bind({
+    key: "map",
+    context: {},
+    details: () => ({}),
+    run: () => ({}),
+    pause: vi.fn(),
+    progress: vi.fn(),
+    cancelCamera: vi.fn(),
+  });
+  channel.point("flowers", 0);
+  channel.interrupt();
+  channel.point("flowers", 1);
+  channel.invalidate();
+  expect(sent[1]).toMatchObject({
+    type: "view",
+    text: expect.stringContaining('"pointedPart":0'),
+  });
+  expect(sent[2]).toMatchObject({ type: "view", text: "" });
+  channel.close();
+});
+
+test("Live describes strict objects, coordinate pairs and shape unions in the provider schema", () => {
+  const visit = (schema: unknown) => {
+    if (!schema || typeof schema !== "object") return;
+    if (
+      "properties" in schema &&
+      schema.properties &&
+      typeof schema.properties === "object"
+    )
+      expect(schema).toMatchObject({
+        additionalProperties: false,
+        required: Object.keys(schema.properties),
+      });
+    expect(schema).not.toHaveProperty("oneOf");
+    expect(schema).not.toHaveProperty("prefixItems");
+    Object.values(schema).forEach(visit);
+  };
+  visit(drawTool(true).parameters);
+});
+
+test.each([true, false])(
+  "draw forwards the same styled mark from either provider (Live = %s)",
+  (live) => {
+    const send = vi.fn();
+    const bridge = canvasBridge(live, "map", send, vi.fn());
+    bridge.view(1, "map");
+    const event = (e: Parameters<typeof bridge.event>[0]) =>
+      bridge.event(
+        live
+          ? { type: "response.event", delegation_id: "delegation", event: e }
+          : { ...e, response_id: "r" },
+      );
+    const ring = {
+      kind: "ring",
+      target: "client",
+      color: "#FF0000",
+      shape: "hand",
+      style: { width: 5 },
+    };
+    const edit = { action: "put", groups: ["red"], parts: [ring] };
+    const raw = live
+      ? {
+          ...edit,
+          changes: null,
+          parts: [
+            {
+              ...ring,
+              style: { width: 5, opacity: null, glow: null, pattern: null },
+            },
+          ],
+        }
+      : edit;
+    event({ type: "response.created", response: { id: "r" } });
+    event({
+      type: "response.output_item.done",
+      item: {
+        type: "function_call",
+        name: "draw",
+        call_id: "red",
+        arguments: JSON.stringify(raw),
+      },
+    });
+    event({
+      type: live ? "response.completed" : "response.done",
+      response: { id: "r", status: "completed" },
+    });
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0][0].command).toStrictEqual({
+      action: "draw",
+      edit,
+    });
+    bridge.close();
+  },
+);

@@ -1,20 +1,80 @@
 import { z } from "zod";
 
 import type { Item, Link, WidgetNode } from "./scene";
+import { vectorFields } from "./vector";
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,48}$/);
 const line = z.string().trim().min(1).max(120);
 const label = z.string().trim().max(64);
 const side = z.enum(["auto", "left", "right", "above", "below"]);
 
+const color = z
+  .union([
+    z.string().regex(/^#[0-9a-fA-F]{6}$/),
+    z.enum([
+      "red",
+      "orange",
+      "yellow",
+      "lime",
+      "green",
+      "cyan",
+      "blue",
+      "purple",
+      "violet",
+      "pink",
+      "white",
+      "black",
+    ]),
+  ])
+  .optional();
+const pen = {
+  color,
+  style: z
+    .strictObject({
+      width: z.number().positive().optional(),
+      opacity: z.number().min(0).max(1).optional(),
+      pattern: z.enum(["solid", "dashed", "dotted"]).optional(),
+      glow: z.boolean().optional(),
+    })
+    .optional(),
+};
+const mode = z.enum(["explanation", "hypothesis"]);
+const blockShape = z.enum([
+  "box",
+  "diamond",
+  "capsule",
+  "cylinder",
+  "hexagon",
+  "ellipse",
+  "cloud",
+]);
 export const part = z.union([
-  z.strictObject({ kind: z.literal("ring"), target: id }),
-  z.strictObject({ kind: z.literal("arrow"), target: id, label }),
+  z.strictObject({
+    kind: z.literal("ring"),
+    target: id,
+    ...pen,
+    shape: z
+      .enum([
+        "hand",
+        "ellipse",
+        "box",
+        "underline",
+        "cross",
+        "brackets",
+        "highlight",
+        "cloud",
+      ])
+      .optional(),
+  }),
+  z.strictObject({ kind: z.literal("arrow"), target: id, label, ...pen }),
   z.strictObject({
     kind: z.literal("proposal"),
     from: id,
     to: id,
     label: line,
+    ...pen,
+    both: z.boolean().optional(),
+    bend: z.number().optional(),
   }),
   z.strictObject({
     kind: z.literal("note"),
@@ -24,22 +84,60 @@ export const part = z.union([
     source: z.string(),
     quote: z.string().max(480),
     side,
+    ...pen,
   }),
   z.strictObject({
     kind: z.literal("diagram"),
     target: z.string(),
     title: line,
     side,
-    mode: z.enum(["explanation", "hypothesis"]),
-    blocks: z.array(z.strictObject({ id, label: line })).min(1),
-    paths: z.array(z.strictObject({ from: id, to: id, label })),
+    mode,
+    ...pen,
+    blocks: z
+      .array(
+        z.strictObject({
+          id,
+          label: line,
+          shape: blockShape.optional(),
+          color,
+        }),
+      )
+      .min(1),
+    paths: z.array(
+      z.strictObject({
+        from: id,
+        to: id,
+        label,
+        color,
+        both: z.boolean().optional(),
+      }),
+    ),
+  }),
+  z.strictObject({
+    ...vectorFields,
+    title: line,
+    mode,
+    target: z.string(),
+    side: side.or(z.literal("overlay")),
+    color,
   }),
 ]);
 
 export const drawingCommand = z.strictObject({
-  action: z.enum(["put", "remove", "undo", "clear", "preview_save"]),
+  action: z.enum(["put", "edit", "remove", "undo", "clear", "preview_save"]),
   groups: z.array(id),
   parts: z.array(part),
+  changes: z
+    .array(
+      z.strictObject({
+        path: z
+          .string()
+          .regex(/^(0|[1-9][0-9]*)(\.([a-zA-Z][a-zA-Z0-9]*|0|[1-9][0-9]*))+$/),
+        value: z.union([z.string(), z.number(), z.boolean()]),
+      }),
+    )
+    .min(1)
+    .optional(),
 });
 
 export const annotation = z.strictObject({
@@ -61,6 +159,50 @@ export type Annotation = z.infer<typeof annotation>;
 export type DrawingCommand = z.infer<typeof drawingCommand>;
 export type Part = z.infer<typeof part>;
 export type Diagram = Extract<Part, { kind: "diagram" }>;
+
+// Only descend into own data. A pen may acquire its first style during an edit.
+// Validate the full result before replacing any part of the drawing.
+export function editParts(
+  parts: Part[],
+  changes: NonNullable<DrawingCommand["changes"]>,
+) {
+  const copy = structuredClone(parts);
+  for (const { path, value } of changes) {
+    const keys = path.split(".");
+    const last = keys.pop()!;
+    let at: unknown = copy;
+    for (const key of keys) {
+      if (
+        key === "style" &&
+        at &&
+        typeof at === "object" &&
+        Object.hasOwn(at, "kind") &&
+        !Object.hasOwn(at, key)
+      )
+        Object.assign(at, { style: {} });
+      if (!at || typeof at !== "object" || !Object.hasOwn(at, key))
+        throw Error("Unknown drawing path: " + path);
+      at = (at as Record<string, unknown>)[key];
+    }
+    if (
+      !at ||
+      typeof at !== "object" ||
+      last === "__proto__" ||
+      last === "length" ||
+      last === "constructor" ||
+      last === "prototype" ||
+      (Array.isArray(at) && !Object.hasOwn(at, last))
+    )
+      throw Error("Invalid drawing field: " + path);
+    (at as Record<string, unknown>)[last] = value;
+  }
+  const parsed = z.array(part).safeParse(copy);
+  if (!parsed.success)
+    throw Error(
+      "Invalid drawing change. Inspect the group and use its part fields.",
+    );
+  return parsed.data;
+}
 
 // Only preset buttons. Never use form input or computed form output.
 export function presets(n: WidgetNode) {
@@ -119,6 +261,9 @@ export function annotationError(
     if (p.kind === "proposal") {
       if (!node(p.from) || !node(p.to) || p.from === p.to)
         return "Use two different visible nodes for a hypothetical connection.";
+    } else if (p.kind === "vector") {
+      if (p.target && !node(p.target) && !edge(p.target))
+        return "Choose a visible node or link, or leave the illustration target empty.";
     } else if (p.kind === "diagram") {
       if (p.target && !node(p.target))
         return "Choose a visible node or an empty diagram target.";
@@ -173,6 +318,7 @@ export function describesCase(
 
 export function hypothetical(p: Part) {
   return (
-    p.kind === "proposal" || (p.kind === "diagram" && p.mode === "hypothesis")
+    p.kind === "proposal" ||
+    ((p.kind === "diagram" || p.kind === "vector") && p.mode === "hypothesis")
   );
 }

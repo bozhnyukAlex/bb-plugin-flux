@@ -7,6 +7,7 @@ import {
   type Part,
 } from "../../shared/annotations";
 import type { Item } from "../../shared/scene";
+import { Drawing } from "../canvas/drawing";
 import {
   type Camera,
   halfHeight,
@@ -16,6 +17,7 @@ import {
   type Size,
 } from "../canvas/geometry";
 import { type Box, diagramLayout, leader, place } from "./layout";
+import { Block, dash, Outline } from "./marks";
 import type { Ink } from "./use-annotations";
 
 const mint = "#70f4d4",
@@ -42,7 +44,7 @@ function Sketch({
 }: {
   p: Diagram;
   layout: ReturnType<typeof diagramLayout>;
-  tip: string;
+  tip: (color?: string) => string;
 }) {
   const { points, width } = layout;
   return (
@@ -81,14 +83,20 @@ function Sketch({
             " " +
             (b.y - 21);
         return (
-          <g key={i}>
+          <g key={i} color={e.color}>
             <path
               d={path}
               fill="none"
               stroke="currentColor"
-              strokeWidth="1.6"
-              markerEnd={tip}
-              strokeDasharray={hypothetical(p) ? "4 3" : undefined}
+              strokeWidth={p.style?.width ?? 1.6}
+              strokeLinecap="round"
+              markerStart={e.both ? tip(e.color) : undefined}
+              markerEnd={tip(e.color)}
+              strokeDasharray={dash(
+                p.style,
+                p.style?.width ?? 1.6,
+                hypothetical(p),
+              )}
             />
             {e.label && (
               <text
@@ -111,18 +119,20 @@ function Sketch({
         const at = points.get(b.id)!;
         const lines = wrap(b.label, 16);
         return (
-          <g key={b.id} data-block={b.id} transform={translate(at)}>
-            <rect
-              x={-60}
-              y={-20}
-              width="120"
-              height="40"
-              rx="10"
+          <g
+            key={b.id}
+            data-block={b.id}
+            color={b.color}
+            transform={translate(at)}
+          >
+            <g
               fill="currentColor"
-              fillOpacity=".09"
+              fillOpacity=".12"
               stroke="currentColor"
-              strokeOpacity=".7"
-            />
+              strokeOpacity=".87"
+            >
+              <Block shape={b.shape} />
+            </g>
             {lines.slice(0, 2).map((text, i) => (
               <text
                 key={i}
@@ -143,17 +153,28 @@ function Sketch({
 }
 
 type LayerProps = {
+  play: boolean;
   ink: Ink;
   nodes: Map<string, Item>;
   cam: Camera;
   size: Size;
 };
 type Drag = { part: Part; start: Point; delta: Point };
-export function AnnotationLayer({ ink, nodes, cam, size }: LayerProps) {
+export function AnnotationLayer({ ink, nodes, cam, size, play }: LayerProps) {
   const key = useId();
   const [drag, setDrag] = useState<Drag>();
   if (!ink.visible.length || !size.width) return null;
   const { k } = cam;
+  const accent = (p: Part) => p.color ?? (hypothetical(p) ? gold : mint);
+  const marker = (color: string) => key + "-tip-" + color.replace("#", "hex");
+  const colors = new Set<string>();
+  for (const a of ink.visible)
+    for (const p of a.parts) {
+      if (p.kind === "diagram" || p.kind === "arrow" || p.kind === "proposal")
+        colors.add(accent(p));
+      if (p.kind === "diagram")
+        for (const e of p.paths) if (e.color) colors.add(e.color);
+    }
   const screen = (p: Point) => ({ x: cam.x + p.x * k, y: cam.y + p.y * k });
   function bounds(n: Item) {
     const at = screen(n),
@@ -165,6 +186,10 @@ export function AnnotationLayer({ ink, nodes, cam, size }: LayerProps) {
     const l = ink.view.links.get(id)!;
     return route(nodes.get(l.from)!, nodes.get(l.to)!, l);
   };
+  const arrowRoute = (p: Extract<Part, { kind: "arrow" | "proposal" }>) =>
+    p.kind === "arrow"
+      ? routeFor(p.target)
+      : route(nodes.get(p.from)!, nodes.get(p.to)!, undefined, p.bend);
   const obstacles = [...nodes.values()].map(bounds);
   const occupied: Box[] = [...obstacles];
   for (const l of ink.view.links.values()) {
@@ -176,14 +201,7 @@ export function AnnotationLayer({ ink, nodes, cam, size }: LayerProps) {
   for (const a of ink.visible) {
     for (const p of a.parts) {
       if (p.kind !== "arrow" && p.kind !== "proposal") continue;
-      const link = p.kind === "arrow" ? ink.view.links.get(p.target)! : p;
-      const point = screen(
-        route(
-          nodes.get(link.from)!,
-          nodes.get(link.to)!,
-          p.kind === "arrow" ? ink.view.links.get(p.target) : undefined,
-        ),
-      );
+      const point = screen(arrowRoute(p));
       occupied.push({
         x: point.x - 85,
         y: point.y - 46,
@@ -193,10 +211,23 @@ export function AnnotationLayer({ ink, nodes, cam, size }: LayerProps) {
       });
     }
   }
+  // Paint every leader behind every card, including cards from other drafts.
+  const leaders: ReactNode[] = [];
+  function appearance(p: Part) {
+    const inkColor = accent(p);
+    const style = p.kind === "vector" ? undefined : p.style;
+    return {
+      color: inkColor,
+      opacity: style?.opacity,
+      style: style?.glow
+        ? { filter: "drop-shadow(0 0 5px " + inkColor + ")" }
+        : undefined,
+    };
+  }
   function card(
     a: Annotation,
-    p: Extract<Part, { kind: "note" | "diagram" }>,
-    tip: string,
+    p: Extract<Part, { kind: "note" | "diagram" | "vector" }>,
+    tip: (color?: string) => string,
     index: number,
   ) {
     const n = nodes.get(p.target);
@@ -204,36 +235,46 @@ export function AnnotationLayer({ ink, nodes, cam, size }: LayerProps) {
       ? screen(n ?? routeFor(p.target))
       : { x: size.width / 2, y: size.height / 2 };
     const anchor = n ? bounds(n) : { ...at, width: 0, height: 0 };
-    const compact = !!p.target && k < 0.19;
+    const overlay = p.kind === "vector" && p.side === "overlay";
+    const compact = !overlay && !!p.target && k < 0.19;
     const layout = p.kind === "diagram" ? diagramLayout(p) : undefined;
     const lines =
       p.kind === "note" && p.title !== p.text ? wrap(p.text, 28) : [];
-    const width = compact
-      ? 32
-      : Math.max(
-          120,
-          Math.min(
-            size.width - 24,
-            layout ? Math.max(226, layout.width + 16) : 228,
-          ),
-        );
-    const scale = layout
+    const art = p.kind === "vector" ? p : layout;
+    const header = overlay ? 0 : 66;
+    const scale = art
       ? Math.max(
-          0.1,
+          0.01,
           Math.min(
-            1,
-            (width - 16) / layout.width,
-            (size.height - 196) / layout.height,
+            overlay && n
+              ? Math.min(
+                  (anchor.width + 24) / art.width,
+                  (anchor.height + 24) / art.height,
+                )
+              : 1,
+            (size.width - 42) / art.width,
+            (size.height - header - 120) / art.height,
           ),
         )
       : 1;
+    const width = compact
+      ? 32
+      : overlay && art
+        ? art.width * scale
+        : Math.max(
+            120,
+            Math.min(
+              size.width - 24,
+              art ? Math.max(226, art.width * scale + 16) : 228,
+            ),
+          );
     const height = compact
       ? 32
-      : layout
-        ? 66 + scale * layout.height
+      : art
+        ? header + scale * art.height
         : 66 + lines.length * 17 + (p.kind === "note" && p.source ? 26 : 0);
     const slot =
-      p.target || occupied.length
+      p.side !== "overlay" && (p.target || occupied.length)
         ? place(anchor, { width, height }, p.side, size, occupied)
         : { x: at.x - width / 2, y: at.y - height / 2, width, height };
     const offset = a.offsets?.find((o) => o.index === a.parts.indexOf(p));
@@ -254,72 +295,104 @@ export function AnnotationLayer({ ink, nodes, cam, size }: LayerProps) {
     );
     const from = { x: at.x + t * dx, y: at.y + t * dy };
     const idea = hypothetical(p);
-
-    return (
-      <>
-        {p.target && (
-          <g pointerEvents="none">
-            <path
-              d={leader(from, { x: cx, y: cy }, obstacles)}
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.6"
-              strokeDasharray={idea ? "5 4" : undefined}
-            />
-            <circle cx={from.x} cy={from.y} r="3" fill="currentColor" />
-          </g>
-        )}
+    const style = p.kind === "vector" ? undefined : p.style;
+    const illustration = p.kind === "vector" && (
+      <g
+        transform={`translate(${width / 2} ${(overlay ? 0 : 54) + (p.height * scale) / 2}) scale(${scale})`}
+      >
+        <Drawing node={p} play={play} interactive={overlay} />
+      </g>
+    );
+    if (p.target && !overlay)
+      leaders.push(
         <g
-          transform={translate({ x, y })}
-          data-card={p.kind}
-          style={{
-            cursor: ink.saved.includes(a)
-              ? "pointer"
-              : drag
-                ? "grabbing"
-                : "grab",
-          }}
-          onPointerDown={(e) => {
-            e.stopPropagation();
-            if (ink.busy || e.button !== 0 || ink.saved.includes(a)) return;
-            ink.manual();
-            e.currentTarget.setPointerCapture(e.pointerId);
-            setDrag({
-              part: p,
-              start: { x: e.clientX, y: e.clientY },
-              delta: { x: 0, y: 0 },
-            });
-          }}
-          onPointerMove={(e) => {
-            if (
-              drag?.part !== p ||
-              !e.currentTarget.hasPointerCapture(e.pointerId)
-            )
-              return;
-            e.stopPropagation();
-            setDrag({
-              ...drag,
-              delta: {
-                x: e.clientX - drag.start.x,
-                y: e.clientY - drag.start.y,
-              },
-            });
-          }}
-          onPointerCancel={() => setDrag(undefined)}
-          onPointerUp={(e) => {
-            if (drag?.part !== p) return;
-            e.stopPropagation();
-            setDrag(undefined);
-            const dx = e.clientX - drag.start.x,
-              dy = e.clientY - drag.start.y;
-            if (Math.hypot(dx, dy) > 3)
-              ink.move(a, a.parts.indexOf(p), {
-                x: (left + width / 2 + dx - at.x) / k,
-                y: (top + height / 2 + dy - at.y) / k,
-              });
-            else ink.select(a.id);
-          }}
+          key={a.id + ":" + a.parts.indexOf(p)}
+          data-draft={ink.drafts.includes(a) || undefined}
+          pointerEvents="none"
+          {...appearance(p)}
         >
+          <path
+            d={leader(from, { x: cx, y: cy }, obstacles)}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={style?.width ?? 1.6}
+            strokeDasharray={dash(style, style?.width ?? 1.6, idea)}
+          />
+          <circle cx={from.x} cy={from.y} r="3" fill="currentColor" />
+        </g>,
+      );
+    return (
+      <g
+        transform={translate({ x, y })}
+        data-card={p.kind}
+        style={{
+          cursor: ink.saved.includes(a)
+            ? "pointer"
+            : drag
+              ? "grabbing"
+              : "grab",
+        }}
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          if (ink.busy || e.button !== 0 || ink.saved.includes(a)) return;
+          ink.manual();
+          e.currentTarget.setPointerCapture(e.pointerId);
+          setDrag({
+            part: p,
+            start: { x: e.clientX, y: e.clientY },
+            delta: { x: 0, y: 0 },
+          });
+        }}
+        onPointerMove={(e) => {
+          if (
+            drag?.part !== p ||
+            !e.currentTarget.hasPointerCapture(e.pointerId)
+          )
+            return;
+          e.stopPropagation();
+          setDrag({
+            ...drag,
+            delta: {
+              x: e.clientX - drag.start.x,
+              y: e.clientY - drag.start.y,
+            },
+          });
+        }}
+        onPointerCancel={() => setDrag(undefined)}
+        onPointerUp={(e) => {
+          if (drag?.part !== p) return;
+          e.stopPropagation();
+          setDrag(undefined);
+          const dx = e.clientX - drag.start.x,
+            dy = e.clientY - drag.start.y;
+          if (Math.hypot(dx, dy) > 3)
+            ink.move(a, a.parts.indexOf(p), {
+              x: (left + width / 2 + dx - at.x) / k,
+              y: (top + height / 2 + dy - at.y) / k,
+            });
+          else ink.select(a.id);
+        }}
+      >
+        {overlay ? (
+          <g className="flux-ink-card">
+            {illustration}
+            {idea && (
+              <text
+                x={width / 2}
+                y="-5"
+                textAnchor="middle"
+                fill="currentColor"
+                fontWeight="bold"
+                fontSize="11"
+                stroke="#101822"
+                strokeWidth="4"
+                paintOrder="stroke"
+              >
+                HYPOTHESIS
+              </text>
+            )}
+          </g>
+        ) : (
           <g className="flux-ink-card">
             <rect
               y="5"
@@ -333,10 +406,11 @@ export function AnnotationLayer({ ink, nodes, cam, size }: LayerProps) {
               width={width}
               height={height}
               rx="14"
-              fill={idea ? "#2c221d" : "#10282c"}
+              fill={p.color ? "#101c2a" : idea ? "#2c221d" : "#10282c"}
               stroke="currentColor"
-              strokeWidth="1.3"
-              strokeDasharray={idea ? "6 4" : undefined}
+              strokeWidth={style?.width ?? 1.3}
+              strokeDasharray={dash(style, style?.width ?? 1.3, idea)}
+              strokeLinecap="round"
             />
             {compact ? (
               <text
@@ -411,6 +485,7 @@ export function AnnotationLayer({ ink, nodes, cam, size }: LayerProps) {
                     )}
                   </>
                 )}
+                {illustration}
                 {p.kind === "diagram" && layout && (
                   <g
                     transform={
@@ -427,48 +502,29 @@ export function AnnotationLayer({ ink, nodes, cam, size }: LayerProps) {
               </>
             )}
           </g>
-        </g>
-      </>
+        )}
+      </g>
     );
   }
   function render(a: Annotation, p: Part, i: number): ReactNode {
     const idea = hypothetical(p);
-    const tip = "url(#" + key + Number(idea) + ")";
-    if (p.kind === "diagram" || p.kind === "note") return card(a, p, tip, i);
+    const tip = (color?: string) => "url(#" + marker(color ?? accent(p)) + ")";
+    if (p.kind === "diagram" || p.kind === "note" || p.kind === "vector")
+      return card(a, p, tip, i);
     if (p.kind === "ring") {
       const n = nodes.get(p.target)!;
-      const w = halfWidth(n) * k + 9,
-        h = halfHeight(n) * k + 7;
       return (
-        <g
-          transform={translate(screen(n)) + " rotate(-4)"}
-          fill="none"
-          stroke="currentColor"
-        >
-          <ellipse rx={w} ry={h} strokeWidth={14} strokeOpacity={0} />
-          <ellipse
-            rx={w}
-            ry={h}
-            className="flux-ink-line"
-            pathLength="1"
-            strokeWidth="2.6"
-          />
-          <ellipse
-            rx={w + 3}
-            ry={h - 2}
-            transform="rotate(6)"
-            className="flux-ink-line"
-            pathLength="1"
-            opacity=".52"
-            strokeWidth="1"
-          />
-        </g>
+        <Outline
+          p={p}
+          at={screen(n)}
+          w={halfWidth(n) * k + 9}
+          h={halfHeight(n) * k + 7}
+        />
       );
     }
-    const edge =
-      p.kind === "arrow"
-        ? routeFor(p.target)
-        : route(nodes.get(p.from)!, nodes.get(p.to)!);
+    const edge = arrowRoute(p);
+    const weight = (p.style?.width ?? 3) / k;
+    const pattern = dash(p.style, weight, idea);
     const label = short((idea ? "Hypothesis · " : "") + p.label, 36);
     const w = label.length * 7.7 + 20;
     return (
@@ -481,11 +537,13 @@ export function AnnotationLayer({ ink, nodes, cam, size }: LayerProps) {
           <path d={edge.path} strokeWidth={14 / k} strokeOpacity=".1" />
           <path
             d={edge.path}
-            className={idea ? undefined : "flux-ink-line"}
-            pathLength={idea ? undefined : 1}
-            strokeDasharray={idea ? 6 / k + " " + 4 / k : undefined}
-            strokeWidth={3 / k}
-            markerEnd={tip}
+            className={pattern ? undefined : "flux-ink-line"}
+            pathLength={pattern ? undefined : 1}
+            strokeLinecap="round"
+            strokeDasharray={pattern}
+            strokeWidth={weight}
+            markerStart={p.kind === "proposal" && p.both ? tip() : undefined}
+            markerEnd={tip()}
           />
         </g>
         {label && (
@@ -496,7 +554,7 @@ export function AnnotationLayer({ ink, nodes, cam, size }: LayerProps) {
               width={w}
               height="24"
               rx={10}
-              fill={idea ? "#342821" : "#10282c"}
+              fill={p.color ? "#101c2a" : idea ? "#342821" : "#10282c"}
               stroke="currentColor"
               strokeOpacity=".48"
             />
@@ -514,16 +572,32 @@ export function AnnotationLayer({ ink, nodes, cam, size }: LayerProps) {
       </>
     );
   }
+  const drawings = ink.visible.map((a, i) => (
+    <g
+      key={a.id}
+      data-drawing={a.id}
+      data-draft={ink.drafts.includes(a) || undefined}
+      style={{ cursor: "pointer" }}
+      onPointerDown={(e) => e.stopPropagation()}
+      onPointerUp={() => ink.select(a.id)}
+    >
+      {a.parts.map((p, j) => (
+        <g key={j} data-mark={p.kind} data-part={j} {...appearance(p)}>
+          {render(a, p, i)}
+        </g>
+      ))}
+    </g>
+  ));
   return (
     <g className="flux-annotations">
       <defs>
-        {[mint, gold].map((c, i) => (
+        {[...colors].map((c) => (
           <marker
             key={c}
-            id={key + i}
+            id={marker(c)}
             markerWidth="6"
             markerHeight="6"
-            orient="auto"
+            orient="auto-start-reverse"
             refX="5"
             refY="3"
             viewBox="0 0 6 6"
@@ -532,22 +606,8 @@ export function AnnotationLayer({ ink, nodes, cam, size }: LayerProps) {
           </marker>
         ))}
       </defs>
-      {ink.visible.map((a, i) => (
-        <g
-          key={a.id}
-          data-drawing={a.id}
-          data-draft={ink.drafts.includes(a) || undefined}
-          style={{ cursor: "pointer" }}
-          onPointerDown={(e) => e.stopPropagation()}
-          onPointerUp={() => ink.select(a.id)}
-        >
-          {a.parts.map((p, j) => (
-            <g key={j} data-mark={p.kind} color={hypothetical(p) ? gold : mint}>
-              {render(a, p, i)}
-            </g>
-          ))}
-        </g>
-      ))}
+      {leaders}
+      {drawings}
     </g>
   );
 }

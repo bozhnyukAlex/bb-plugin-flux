@@ -5,6 +5,7 @@ import {
   annotationError,
   describesCase,
   type DrawingCommand,
+  editParts,
   scenarioDefinition,
 } from "../../shared/annotations";
 import type { Scene } from "../../shared/scene";
@@ -62,13 +63,14 @@ export function useAnnotations(
   function change(next: Annotation[]) {
     replace({ drafts: next, past: [...past, drafts] });
   }
-  function run({ action, groups, parts }: DrawingCommand) {
+  function run({ action, groups, parts, changes }: DrawingCommand) {
     if (busy) throw Error("Saving drawings.");
     const id = groups[0];
-    if (action === "put") {
+    if (changes && action !== "edit") throw Error("Only edit accepts changes.");
+    if (action === "put" || action === "edit") {
       if (
         groups.length !== 1 ||
-        !parts.length ||
+        (action === "put" && !parts.length) ||
         view.nodes.has(id) ||
         view.links.has(id) ||
         saved.some((a) => a.id === id)
@@ -77,6 +79,13 @@ export function useAnnotations(
           "Use one draft ID distinct from map IDs and at least one mark.",
         );
       const previous = drafts.find((g) => g.id === id);
+      if (action === "edit") {
+        if (!previous || !changes?.length || parts.length)
+          throw Error(
+            "Choose one existing draft and supply changes with empty parts.",
+          );
+        parts = editParts(previous.parts, changes);
+      }
       const offsets = previous?.offsets?.filter(({ index }) => {
         const old = previous.parts[index],
           next = parts[index];

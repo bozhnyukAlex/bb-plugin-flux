@@ -1,19 +1,51 @@
-import { type Annotation, hypothetical } from "../../shared/annotations";
+import {
+  type Annotation,
+  hypothetical,
+  type Part,
+} from "../../shared/annotations";
+import { Drawing } from "../canvas/drawing";
 import { Tool } from "../components/tool";
 import type { Ink } from "./use-annotations";
+
+const outlineNames: Record<
+  NonNullable<Extract<Part, { kind: "ring" }>["shape"]>,
+  string
+> = {
+  hand: "Outline",
+  box: "Box",
+  ellipse: "Ellipse",
+  cloud: "Cloud",
+  brackets: "Brackets",
+  underline: "Underline",
+  cross: "Cross",
+  highlight: "Highlight",
+};
 
 function Contents({ a, ink }: { a: Annotation; ink: Ink }) {
   const name = (id: string) => ink.view.nodes.get(id)?.title ?? id;
   return (
     <div className="flux-ink-contents">
       {a.parts.map((p, i) => {
+        const swatch = p.color && (
+          <span
+            className="flux-ink-swatch"
+            title={p.color}
+            style={{ backgroundColor: p.color }}
+          />
+        );
         switch (p.kind) {
           case "ring":
-            return <span key={i}>◯ · {name(p.target)}</span>;
+            return (
+              <span key={i}>
+                {swatch}
+                {outlineNames[p.shape ?? "hand"]} · {name(p.target)}
+              </span>
+            );
           case "arrow": {
             const link = ink.view.links.get(p.target);
             return (
               <span key={i}>
+                {swatch}
                 {link ? name(link.from) + " → " + name(link.to) : p.target}{" "}
                 {p.label}
               </span>
@@ -22,12 +54,14 @@ function Contents({ a, ink }: { a: Annotation; ink: Ink }) {
           case "proposal":
             return (
               <span key={i}>
-                {name(p.from)} ⇢ {name(p.to)} · {p.label}
+                {swatch}
+                {name(p.from)} {p.both ? "↔" : "⇢"} {name(p.to)} · {p.label}
               </span>
             );
           case "note":
             return (
               <div key={i}>
+                {swatch}
                 <strong>{p.title}</strong> · {name(p.target)}
                 <div>{p.text}</div>
                 {p.source && (
@@ -38,17 +72,39 @@ function Contents({ a, ink }: { a: Annotation; ink: Ink }) {
                 )}
               </div>
             );
+          case "vector":
+            return (
+              <div key={i}>
+                {swatch}
+                <strong>{p.title}</strong> {p.target && "· " + name(p.target)}
+                <svg
+                  width="100%"
+                  height="128"
+                  viewBox={[
+                    -p.width / 2,
+                    -p.height / 2,
+                    p.width,
+                    p.height,
+                  ].join(" ")}
+                  color={p.color ?? (hypothetical(p) ? "#ffbf77" : "#70f4d4")}
+                  aria-label={p.title}
+                >
+                  <Drawing node={p} play={false} />
+                </svg>
+              </div>
+            );
           case "diagram": {
             const labels = new Map(p.blocks.map((b) => [b.id, b.label]));
             return (
               <div key={i}>
+                {swatch}
                 <strong>{p.title}</strong> {p.target && "· " + name(p.target)}
                 {p.blocks.map((b) => (
                   <div key={b.id}>• {b.label}</div>
                 ))}
                 {p.paths.map((e, j) => (
                   <div key={j}>
-                    {labels.get(e.from)} → {labels.get(e.to)}{" "}
+                    {labels.get(e.from)} {e.both ? "↔" : "→"} {labels.get(e.to)}{" "}
                     {e.label && "· " + e.label}
                   </div>
                 ))}

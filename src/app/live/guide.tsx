@@ -149,11 +149,15 @@ export function useGuide({
           saved: ink.saved.includes(a),
           selected: ink.panel?.focus === a.id || undefined,
           parts: a.parts.map((p) =>
-            p.kind === "diagram"
-              ? { kind: p.kind, title: p.title, mode: p.mode, target: p.target }
-              : p.kind === "note"
-                ? { kind: p.kind, title: p.title, target: p.target }
-                : p,
+            p.kind === "diagram" || p.kind === "vector" || p.kind === "note"
+              ? {
+                  kind: p.kind,
+                  title: p.title,
+                  mode: p.kind === "note" ? undefined : p.mode,
+                  target: p.target,
+                  color: p.color,
+                }
+              : p,
           ),
         })),
         path,
@@ -284,16 +288,14 @@ export function useGuide({
   });
   const opacity = (id: string) => (dim && !active?.has(id) ? 0.2 : 1);
   const pointer = (target: EventTarget | null) => {
+    if (!(target instanceof Element)) return channel?.point();
     const id =
-      target instanceof Element
-        ? (target.closest("[data-drawing]")?.getAttribute("data-drawing") ??
-          target.closest("[data-node]")?.getAttribute("data-node"))
-        : undefined;
-    channel?.point(
-      id && (data?.nodes.has(id) || ink.visible.some((a) => a.id === id))
-        ? id
-        : undefined,
-    );
+      target.closest("[data-drawing]")?.getAttribute("data-drawing") ??
+      target.closest("[data-node]")?.getAttribute("data-node");
+    const part = target.closest("[data-mark]")?.getAttribute("data-part");
+    if (id && (data?.nodes.has(id) || ink.visible.some((a) => a.id === id)))
+      channel?.point(id, part == null ? undefined : Number(part));
+    else channel?.point();
   };
   const display = data && channel && (
     <div className="flux-guide" role="group" aria-label="Shared map">

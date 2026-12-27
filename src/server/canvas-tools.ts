@@ -14,6 +14,7 @@ export const guidance = [
   "Use the latest view. Resolve 'here' using pointing, selection, then shown targets. Ask briefly if unclear. For map requests ACT with canvas or draw before claiming success. Use exact IDs from the map, never guess.",
   "Choose a requested scenario first. Use trace to show a path while explaining it in order. Steps advance automatically. Only use next or previous on explicit request. Links are possible transitions, not evidence of actual execution or timings. Explain only supported facts.",
   "Use draw for обведи, подпиши, нарисуй, добавь стрелку or sketches. Обведи / circle / outline ALWAYS means a persistent draft ring. For обведи и подпиши use ONE draw put with BOTH ring and note in parts. Do not substitute point or highlight. Avoid repeating the title as body text. Очисти clears drafts with draw clear. For timing explanations, attach a note with a matching quote from the active case. Separate source facts from hypotheses. Only report completed actions. Never save automatically.",
+  "Use the requested style and colors even for temporary marks. Use draw instead of canvas highlight for a specific color or shape. Preserve colors during edits. Use vector for artistic requests and detailed freehand sketches. A drawing is an illustration, never evidence.",
   "If interrupted stop the previous task. If the view changed, do not repeat stale actions.",
 ].join(" ");
 
@@ -47,20 +48,60 @@ export function canvasTool(access: Choice["access"]) {
   };
 }
 
-const parameters = z.toJSONSchema(drawingCommand, { target: "draft-7" });
-delete parameters.$schema;
-
-export const drawTool = {
-  type: "function",
-  name: "draw",
-  description: [
-    "Draw on this level and scenario. put: groups=[one new short ASCII id], parts=[related marks]. To edit or extend, inspect the drawing via canvas inspect [id], then put the COMPLETE replacement under its existing draft id. Keep unchanged block IDs.",
-    "ring targets a node. arrow targets an EXISTING directed link ID, optional label (use empty string). proposal connects two nodes as a hypothetical change only. note targets a node or link, use side auto unless asked. For facts include source=node ID and quote=exact visible excerpt containing any numbers. For your own explanation use empty source and quote.",
-    "diagram: title, target node (empty for standalone), side, mode hypothesis for changes, explanation for existing behavior. Use short labeled blocks with local IDs in flow order, paths between those IDs with labels or empty string.",
-    "Other actions: parts=[]. remove with specific draft IDs, undo or clear with groups=[] for drafts only. preview_save with requested draft IDs ([] for all) ONLY on request. User must confirm Save to map. Never remove saved groups.",
-  ].join(" "),
-  parameters,
+// Live requires every property to be present. Null represents an omitted
+// optional field on the wire only. The persisted drawing has one schema.
+function drawingParameters(live: boolean) {
+  const parameters = z.toJSONSchema(drawingCommand, {
+    reused: "ref",
+    override: ({ jsonSchema: s }) => {
+      if (s.oneOf) {
+        // Each shape/animation variant has a distinct type discriminator.
+        s.anyOf = s.oneOf;
+        delete s.oneOf;
+      }
+      if (s.prefixItems) {
+        // The only tuples are homogeneous pairs of coordinates or scales.
+        s.items = s.prefixItems[0];
+        delete s.prefixItems;
+      }
+      if (Array.isArray(s.type)) {
+        s.anyOf = s.type.map((type) => ({ type }));
+        delete s.type;
+      }
+      if (live && s.properties) {
+        for (const field of Object.keys(s.properties)) {
+          const schema = s.properties[field];
+          if (typeof schema === "object" && !s.required?.includes(field))
+            s.properties[field] = { anyOf: [schema, { type: "null" }] };
+        }
+        s.required = Object.keys(s.properties);
+      }
+    },
+  });
+  delete parameters.$schema;
+  return parameters;
+}
+const drawParameters = {
+  live: drawingParameters(true),
+  realtime: drawingParameters(false),
 };
+
+export function drawTool(live: boolean) {
+  return {
+    type: "function",
+    name: "draw",
+    description: [
+      "Draw local drafts on this level and scenario. put: groups=[one new short ASCII id distinct from map IDs], parts=[related marks]. Existing draft ID replaces the whole group. Keep unchanged block IDs.",
+      "Respect requested colors and styles. color is #RRGGBB, e.g. red #FF0000. ring on a node supports hand outlines, boxes, highlights, underline and crossing out. arrow on an EXISTING directed link ID follows it. proposal is a hypothetical connection between nodes, bend is signed curve offset, both adds a second arrowhead. Empty label if not needed on an arrow.",
+      "note targets a node or link. For facts include source=node ID and quote=exact visible excerpt containing any numbers. For your own explanation use empty source and quote.",
+      "diagram: named blocks with shapes, colors and labeled paths using local IDs. For drawings use mode hypothesis for changes, explanation for existing behavior. Use side auto unless asked. Blank target for standalone.",
+      "vector: freely illustrate anything using layered vector art. Use it for icons, arbitrary geometry, hand-drawn paths, typography, gradients, animations. Target node or link, side overlay to paint directly over a target, or blank target for standalone. Origin at CENTER of width x height, y down. Order layers back to front. Layer rotate in degrees. To spin in place, center the shapes at local (0,0) and set layer x,y at the pivot. Paint with hex, accent (inherits color), none or gradient. Animate in seconds, translate with [x,y] pairs. No markup.",
+      "edit: groups=[existing draft ID], parts=[], changes=[{path:'0.color',value:'#FF0000'}]. Paths start with zero-based part index, e.g. 1.blocks.0.label, 0.layers.1.x or 0.layers.0.shapes.2.fill. Use pointedPart for the mark under the pointer. Inspect [draft ID] via canvas to find indices. Only change requested fields.",
+      "Other actions: parts=[]. remove with specific draft IDs, undo or clear with groups=[] for drafts only. preview_save with requested draft IDs ([] for all) ONLY on request. User must confirm Save to map. Never remove saved groups.",
+    ].join(" "),
+    parameters: live ? drawParameters.live : drawParameters.realtime,
+  };
+}
 
 const command = z.strictObject({
   action: z.enum(actions),
@@ -116,7 +157,12 @@ export function canvasBridge(
       return { text: "View changed or interrupted. Cancel this action." };
     let args;
     try {
-      const raw: unknown = JSON.parse(call.arguments);
+      const raw: unknown = JSON.parse(
+        call.arguments,
+        call.name === "draw" && live
+          ? (_key, value) => (value === null ? undefined : value)
+          : undefined,
+      );
       args =
         call.name === "draw"
           ? { action: "draw" as const, edit: drawingCommand.parse(raw) }

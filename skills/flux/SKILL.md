@@ -11,7 +11,7 @@ The microphone on the canvas sends a transcript to this thread through BB's conf
 
 - Run `bb flux patch '<JSON>'` for each edit. Include the current integer `rev`. If it conflicts, read the scene again and account for manual moves and undos. Preserve unrelated objects and their positions.
 - Every command that changes nodes, links or saved drawings adds one step to the thread’s shared undo history (macOS ⌘Z / ⇧⌘Z, Windows and Linux Ctrl+Z / Ctrl+Shift+Z). Send each visible stage of a drawing separately. Editing an element after an undo clears redo. If the user undoes a step, do not restore it automatically.
-- Voice calls can draw local drafts. Only confirmed drawings appear in `annotations` in the shared scene. Each group belongs to a level and scenario. A dashed hypothesis or an internal sketch path is not a graph link. Moving a node preserves drawings. Removing an anchor, changing its scenario definition or invalidating a quote removes affected groups in the same undo step. To remove an explicitly requested saved drawing, pass its group ID in `removeAnnotations`.
+- Voice calls can draw local drafts. Only confirmed drawings appear in `annotations` in the shared scene. Each group belongs to a level and scenario. Each mark may have its own color. Use the hypothesis label and mode to identify proposed changes. Sketch paths and illustrations are separate from graph links. A vector annotation uses the same geometry as a vector node, with a target ID (empty for standalone), side (including `overlay`) and mode (`explanation` or `hypothesis`). Moving a node preserves drawings. Removing an anchor, changing its scenario definition or invalidating a quote removes affected groups in the same undo step. To remove an explicitly requested saved drawing, pass its group ID in `removeAnnotations`.
 - All other fields are optional. Use `title` and `source` for the map’s title and data source. When you finish a request, update `say` with a short English summary of up to 240 characters. Flux reads it aloud only when speech is on.
 - `nodes` and `links` add or fully replace objects by ID. Use `move` to change only coordinates. Use `drop` to remove IDs along with their descendants and links. IDs must be unique across all levels, nodes, and links. Use 1–48 ASCII letters, digits, hyphens, or underscores.
 
@@ -163,7 +163,7 @@ This sensor has a stationary body and a signal that rotates around the center.
 }
 ```
 
-Use integers from 16 to 4096 for `width` and `height`. The origin is at the center. Flux clips everything outside the bounds. Use `title` to name the node and a `text` shape for a visible label. Stack 1–48 layers from bottom to top. Each layer needs a unique ID within the node. Optional layer coordinates `x` and `y` shift its local origin. Use 1–160 shapes per layer, up to 256 per node.
+Use integers from 16 to 4096 for `width` and `height`. The origin is at the center. Flux clips everything outside the bounds. Use `title` to name the node and a `text` shape for a visible label. Stack 1–48 layers from bottom to top. Each layer needs a unique ID within the node. Optional layer coordinates `x` and `y` shift its local origin. Layer `rotate` sets the initial angle in degrees around that origin. To spin in place, center the shapes on local (0,0) and position the layer at the desired pivot. Use 1–160 shapes per layer, up to 256 per node.
 
 ### Shapes and styles
 

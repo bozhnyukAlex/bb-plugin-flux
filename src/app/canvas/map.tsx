@@ -67,7 +67,11 @@ export function MapView({
     counts,
     roomForNotes: ink.visible.some((a) =>
       a.parts.some(
-        (p) => (p.kind === "note" || p.kind === "diagram") && p.target,
+        (p) =>
+          (p.kind === "note" ||
+            p.kind === "diagram" ||
+            (p.kind === "vector" && p.side !== "overlay")) &&
+          p.target,
       ),
     ),
   });
@@ -256,7 +260,13 @@ export function MapView({
             {guideOverlay(guide, byId, s, cam.k, play)}
           </g>
         </g>
-        <AnnotationLayer ink={ink} cam={cam} size={camera.size} nodes={byId} />
+        <AnnotationLayer
+          play={play}
+          ink={ink}
+          cam={cam}
+          size={camera.size}
+          nodes={byId}
+        />
       </svg>
       <AnnotationControls ink={ink} />
       {guide.display}

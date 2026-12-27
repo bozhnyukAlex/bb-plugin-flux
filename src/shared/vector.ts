@@ -107,6 +107,7 @@ const animation = z.discriminatedUnion("type", [
 const layer = z.strictObject({
   id: z.string().regex(/^[a-zA-Z0-9_-]{1,48}$/),
   ...position,
+  rotate: z.number().optional(),
   shapes: z.array(shape).min(1).max(160),
   animations: z.array(animation).max(6).optional(),
 });

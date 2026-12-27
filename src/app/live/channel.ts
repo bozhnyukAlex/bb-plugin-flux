@@ -15,6 +15,8 @@ type View = {
   cancelCamera: () => void;
 };
 
+type Pointer = { pointing: string; pointedPart?: number };
+
 // One instance per socket. Navigation replaces the mounted map, not the call.
 export class CanvasChannel {
   private view?: View;
@@ -27,8 +29,8 @@ export class CanvasChannel {
   private quiet = 0;
   private speaking = false;
   private seen = new Set<string>();
-  private pointing?: string;
-  private referenced?: string;
+  private pointing?: Pointer;
+  private referenced?: Pointer;
 
   constructor(
     private send: (frame: FromCanvas) => void,
@@ -55,8 +57,8 @@ export class CanvasChannel {
 
   private current() {
     return JSON.stringify({
+      ...(this.referenced ?? { pointing: null }),
       ...this.view?.context,
-      pointing: this.referenced ?? null,
     });
   }
   private publish(full: boolean) {
@@ -70,16 +72,16 @@ export class CanvasChannel {
       version: this.version,
       text: full
         ? JSON.stringify({
+            ...(this.referenced ?? { pointing: null }),
             ...this.view.context,
-            pointing: this.referenced ?? null,
             ...this.view.details(),
           })
         : context,
     });
   }
 
-  point(id?: string) {
-    this.pointing = id;
+  point(id?: string, part?: number) {
+    this.pointing = id ? { pointing: id, pointedPart: part } : undefined;
   }
 
   // Capture the reference at speech onset. Moving the mouse mid-sentence
@@ -149,8 +151,8 @@ export class CanvasChannel {
         (command.action === "inspect" && !command.targets.length);
       text = JSON.stringify({
         ok: true,
+        ...(this.referenced ?? { pointing: null }),
         ...this.view.context,
-        pointing: this.referenced ?? null,
         ...(updated ? this.view.details() : result.info),
       });
     } catch (error) {

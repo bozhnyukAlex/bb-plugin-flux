@@ -117,6 +117,14 @@
 .flux-ink-warning {
   color: #ffbf77;
 }
+.flux-ink-swatch {
+  display: inline-block;
+  width: 0.8em;
+  height: 0.8em;
+  border-radius: 50%;
+  margin-right: 6px;
+  box-shadow: 0 0 0 1px #ffffff40;
+}
 .flux-ink-contents {
   display: grid;
   gap: 4px;

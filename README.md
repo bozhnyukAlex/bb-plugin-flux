@@ -45,11 +45,13 @@ Try “Show the path from the client to the cache”, “Zoom in on the gateway�
 
 ### Draw during a call
 
-With map sharing on, try “Circle the gateway and add a note”, “Draw an arrow along the cache lookup” or “Sketch a cache hit and miss beside it as a hypothesis”. Point to a mark and ask for a change, removal or undo. Interrupting stops pending steps. Completed drawings remain in this tab after the call.
+With map sharing on, try “Draw a thick red outline around the gateway and put Redis in a blue box”. Point to a mark and ask “Make just this one dotted”. Interrupting stops pending steps. Completed drawings remain in this tab after the call.
 
-- Mint marks explain the map. A numbered claim in a note needs a matching quotation from a visible card. Click the note to read the excerpt. A quotation confirms the words on the card, not the underlying measurement.
-- Dashed amber marks show hypotheses. Sketches have their own blocks and paths and never change which routes can be traced.
-- Drag a draft card to reposition it. Select the draft count for the list. Draft undo and clear apply to the current level and scenario. Closing the tab discards drafts. Ordinary BB snapshots omit them.
+- Choose a color, thickness, opacity, glow or line pattern. Ask for a hand-drawn outline, ellipse, box, brackets, underline, highlight, cross or cloud.
+- Sketch a decision with a diamond, a database with a cylinder and different colors for each branch. Hypothetical connections carry a visible label. Sketch paths never change which routes can be traced.
+- For a custom illustration, try “Draw a spinning sun and a blue cloud next to the client”, then “Make just the cloud pink”. The assistant can layer paths, shapes, gradients and text over the map or in a separate card. The map's animation controls also pause and resume these drawings.
+- A numbered claim in a note needs a matching quotation from a visible card. Click the note to read the excerpt. A quotation confirms the words on the card. Illustrations are explanatory and do not verify measurements.
+- Drag a draft card or illustration to reposition it. Select the draft count for the list. Draft undo and clear apply to the current level and scenario. Closing the tab discards drafts. Ordinary BB snapshots omit them.
 - Ask to save specific drawings or choose **Save**, review the selection and confirm **Save to map**. Only this click writes the selected groups to the shared map. Use the map's undo and redo controls across tabs. Remove saved groups from the list with confirmation.
 
 ### Sharing and privacy

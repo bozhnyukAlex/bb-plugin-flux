@@ -80,11 +80,21 @@ function port(n: Item, other: Item, column?: string) {
   return { x: n.x, y: n.y + Math.sign(dy) * h, side: false };
 }
 
-export function route(a: Item, b: Item, link?: Link) {
+export function route(a: Item, b: Item, link?: Link, bend = 0) {
   const s = port(a, b, link?.fromColumn),
     t = port(b, a, link?.toColumn);
   const x = (s.x + t.x) / 2,
     y = (s.y + t.y) / 2;
+  if (bend) {
+    const length = Math.hypot(t.x - s.x, t.y - s.y) || 1;
+    const dx = (bend * (s.y - t.y)) / length,
+      dy = (bend * (t.x - s.x)) / length;
+    return {
+      path: `M${s.x} ${s.y} Q${x + 2 * dx} ${y + 2 * dy} ${t.x} ${t.y}`,
+      x: x + dx,
+      y: y + dy,
+    };
+  }
   const c = s.side ? [x, s.y] : [s.x, y],
     d = t.side ? [x, t.y] : [t.x, y];
   return {
