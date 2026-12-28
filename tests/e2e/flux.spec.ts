@@ -48,13 +48,12 @@ const test = baseTest.extend<{
           .split("/")
           .pop()!;
         try {
-          const result = board.parse(
-            await harness.behavior.callRpc(
-              method,
-              route.request().postDataJSON(),
-            ),
+          const result = await harness.behavior.callRpc(
+            method,
+            route.request().postDataJSON(),
           );
-          flux.current = result;
+          if (["read", "patch", "history"].includes(method))
+            flux.current = board.parse(result);
           await route.fulfill({ json: { ok: true, result } });
         } catch (error) {
           await route.fulfill({
@@ -71,6 +70,53 @@ const test = baseTest.extend<{
 });
 
 test.use({ channel: "chrome", viewport: { width: 1480, height: 940 } });
+test("the visible map watches CLI requests on BB's socket and returns a PNG", async ({
+  page,
+  flux,
+}) => {
+  const { BB_SERVER_URL: base, BB_THREAD_ID: threadId } = process.env;
+  if (!threadId || !base)
+    throw Error("Run in a BB thread with Flux installed.");
+  await flux.patch({ ...demo, rev: 0 });
+  const ticket = crypto.randomUUID();
+  const changes: string[] = [];
+  page.on("websocket", (socket) => {
+    socket.on("framesent", ({ payload }) => {
+      if (typeof payload !== "string" || !payload.includes("captureQueue"))
+        return;
+      const event = JSON.parse(payload);
+      for (const target of event.targets ?? [event.target]) {
+        if (
+          target?.kind === "plugin-read" &&
+          target.pluginId === "flux" &&
+          target.method === "captureQueue" &&
+          target.read.input === threadId
+        )
+          changes.push(event.type);
+      }
+    });
+  });
+  await page.route("**/plugins/flux/rpc/captureQueue", (route) =>
+    route.fulfill({ json: { ok: true, result: [ticket] } }),
+  );
+  await page.goto(new URL("/threads/" + threadId, base).href, {
+    waitUntil: "domcontentloaded",
+  });
+  const toggle = page
+    .getByRole("button", { name: "Flux", exact: true })
+    .first();
+  const frame = page.waitForRequest("**/plugins/flux/rpc/frame");
+  await toggle.click();
+  expect((await frame).postDataJSON()).toMatchObject({
+    threadId,
+    ticket,
+    png: expect.stringMatching(/^iVBORw0KGgo/),
+  });
+  await expect.poll(() => changes.at(-1)).toBe("subscribe");
+  await toggle.click();
+  await expect.poll(() => changes.at(-1)).toBe("unsubscribe");
+});
+
 test("the BB panel supports gestures, selection, conflict handling and animation controls", async ({
   page,
   flux,

@@ -110,7 +110,7 @@ Input stays local to the panel. Moving and navigating preserve it. Reset (↻), 
 
 ## Check the layout
 
-`bb flux read` returns all levels. A snapshot shows only the visible area of the current level. The user can open Flux from the thread header or the **+** menu in the side panel. With the tab visible, capture a PNG on macOS and inspect it for overlaps and clipping using an image viewer.
+`bb flux read` returns all levels. A snapshot shows only the visible area of the current level. The user can open Flux from the thread header or the **+** menu in the side panel. Keep the tab visible until capture finishes. The command fails immediately if no visible panel is connected. Closing the last panel or cancelling the command stops the wait. Capture a PNG on macOS and inspect it for overlaps and clipping using an image viewer.
 
 ```sh
 set -o pipefail

@@ -1,4 +1,5 @@
 import {
+  experimental_useRpcQuery,
   useRealtime,
   useRealtimeConnectionState,
   useRpc,
@@ -9,10 +10,12 @@ import {
   useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 
 import type { rpcContract } from "../server";
 import type { BoardState, HistoryStep } from "../server/history";
+import { captureContract } from "../shared/capture";
 import { type Patch, type Scene } from "../shared/scene";
 import { renderFrame } from "./canvas/snapshot";
 
@@ -23,6 +26,15 @@ type SceneOptions = {
   onSay?: (text: string) => void;
   report: (error: unknown) => void;
 };
+
+function subscribeVisibility(notify: () => void) {
+  document.addEventListener("visibilitychange", notify);
+  return () => document.removeEventListener("visibilitychange", notify);
+}
+
+function pageVisible() {
+  return !document.hidden;
+}
 
 export function useScene({
   threadId,
@@ -63,18 +75,39 @@ export function useScene({
         onSay(next.say);
     }, report);
   });
-  useRealtime("capture:" + threadId, (ticket) => {
-    if (
-      !visible ||
-      document.hidden ||
-      !svg.current ||
-      typeof ticket !== "string"
-    )
-      return;
-    void renderFrame(svg.current)
-      .then((png) => rpc.call("frame", { threadId, ticket, png }))
-      .catch(report);
+  const shown = useSyncExternalStore(subscribeVisibility, pageVisible);
+  const canCapture = visible && shown && !!scene;
+  const { data: tickets } = experimental_useRpcQuery({
+    contract: captureContract,
+    method: "captureQueue",
+    input: threadId,
+    enabled: canCapture,
   });
+  // Query refreshes can repeat tickets while a previous PNG is in flight.
+  const capturing = useRef(new Set<string>());
+  useEffect(() => {
+    if (!canCapture || !tickets) {
+      capturing.current.clear();
+      return;
+    }
+    const previous = capturing.current;
+    capturing.current = new Set(tickets);
+    for (const ticket of tickets) {
+      if (previous.has(ticket)) continue;
+      const capture = async () => {
+        let png: string | null = null;
+        try {
+          if (!svg.current) throw Error("Map unavailable.");
+          png = await renderFrame(svg.current);
+        } catch (error) {
+          report(error);
+        }
+        if (!document.hidden && capturing.current.has(ticket))
+          await rpc.call("frame", { threadId, ticket, png });
+      };
+      void capture().catch(report);
+    }
+  }, [canCapture, tickets, threadId, svg, rpc, report]);
   // Chain rapid shortcuts to the result of our previous edit. Keep the
   // original revision of a drag so it cannot overwrite a concurrent change.
   function send(edit: Patch | HistoryStep["direction"], expected?: Scene) {

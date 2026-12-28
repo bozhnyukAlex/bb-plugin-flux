@@ -40,7 +40,7 @@ async function openFlux(
       ...defaultPreferences,
       ...preferences,
     });
-  for (const method of ["voiceSettings", "saveVoiceSettings"]) {
+  for (const method of ["voiceSettings", "saveVoiceSettings", "captureQueue"]) {
     await page.route("**/plugins/flux/rpc/" + method, async (route) => {
       const result = await harness.behavior.callRpc(
         method,

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { type BbPluginApi, defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
+import { captureContract, captureTags } from "../shared/capture";
 import { vectors } from "../shared/examples/vectors";
 import { type Patch, patch } from "../shared/scene";
 import { voicePreferences } from "../shared/voice-settings";
@@ -13,6 +14,7 @@ import { board, type HistoryStep, historyStep, sceneStore } from "./history";
 import { createWork, workContract } from "./work";
 export const rpcContract = defineRpcContract({
   ...workContract,
+  ...captureContract,
   voiceSettings: {
     input: z.null(),
     output: z.strictObject({
@@ -34,10 +36,7 @@ export const rpcContract = defineRpcContract({
     input: z.strictObject({
       threadId: thread,
       ticket: z.uuid(),
-      png: z
-        .string()
-        .max(2500000)
-        .regex(/^iVBORw0KGgo[A-Za-z0-9+/=]+$/),
+      png: z.string().nullable(),
     }),
     output: z.null(),
   },
@@ -70,42 +69,66 @@ export default function plugin(bb: BbPluginApi) {
     return next;
   }
 
-  // The visible panel renders its own SVG. No screen capture, no stored images.
-  const pending = new Map<
-    string,
-    { threadId: string; finish: (png?: string) => void }
-  >();
-  function snapshot(threadId: string) {
+  // One watch per thread, shared by all visible panels. The first reply
+  // settles the ticket. Late replies cannot complete a different request.
+  type Finish = (result: string | Error) => void;
+  const panels = new Map<string, Map<string, Finish>>();
+  function snapshot(threadId: string, signal?: AbortSignal) {
+    const queue = panels.get(threadId);
+    if (!queue)
+      throw Error("Open the Flux tab in this thread to take a snapshot.");
+    if (signal?.aborted) throw Error("Snapshot cancelled.");
     return new Promise<string>((resolve, reject) => {
       const ticket = randomUUID();
-      const timer = setTimeout(() => finish(), 5000);
-      function finish(png?: string) {
-        clearTimeout(timer);
-        pending.delete(ticket);
-        if (png) resolve(png);
-        else
-          reject(
-            Error("No snapshot received. Open the Flux tab in this thread."),
-          );
-      }
-      pending.set(ticket, { threadId, finish });
-      bb.realtime.publish("capture:" + threadId, ticket);
+      const cancel = () => finish(Error("Snapshot cancelled."));
+      const finish: Finish = (result) => {
+        if (!queue.delete(ticket)) return;
+        signal?.removeEventListener("abort", cancel);
+        if (result instanceof Error) reject(result);
+        else resolve(result);
+        if (panels.has(threadId))
+          bb.rpc.experimental_invalidate(captureTags(threadId));
+      };
+      signal?.addEventListener("abort", cancel, { once: true });
+      queue.set(ticket, finish);
+      bb.rpc.experimental_invalidate(captureTags(threadId));
     });
   }
-  bb.onDispose(() => {
-    for (const task of pending.values()) task.finish();
-  });
   bb.rpc.register(rpcContract, {
     ...work.rpc,
     ...voice,
     read: async (threadId) => state(threadId),
     history: async ({ threadId, edit }) => write(threadId, edit),
     patch: async ({ threadId, edit }) => write(threadId, edit),
+    captureQueue: async (threadId) => [...(panels.get(threadId)?.keys() ?? [])],
     frame: async ({ threadId, ticket, png }) => {
-      const task = pending.get(ticket);
-      if (task?.threadId === threadId) task.finish(png);
+      const finish = panels.get(threadId)?.get(ticket);
+      if (!finish) return null;
+      // Reject the CLI request too if the panel could not produce a valid PNG.
+      if (png && png.length > 2500000)
+        finish(Error("The snapshot exceeds the PNG size limit."));
+      else if (!png || !/^iVBORw0KGgo[A-Za-z0-9+/=]+$/.test(png))
+        finish(Error("Flux could not render the snapshot."));
+      else finish(png);
       return null;
     },
+  });
+  bb.rpc.experimental_whileWatched("captureQueue", (read, signal) => {
+    if (!("input" in read) || signal.aborted) return;
+    const threadId = thread.parse(read.input);
+    const queue = new Map<string, Finish>();
+    panels.set(threadId, queue);
+    signal.addEventListener(
+      "abort",
+      () => {
+        panels.delete(threadId);
+        for (const finish of queue.values())
+          finish(
+            Error("The Flux panel disconnected before the snapshot was ready."),
+          );
+      },
+      { once: true },
+    );
   });
   bb.cli.register({
     name: "flux",
@@ -194,7 +217,7 @@ export default function plugin(bb: BbPluginApi) {
         };
       }
       if (cmd === "snapshot" && argv.length === 1)
-        return { exitCode: 0, stdout: await snapshot(threadId) };
+        return { exitCode: 0, stdout: await snapshot(threadId, ctx.signal) };
       return {
         exitCode: 1,
         stderr: "bb flux read | patch '<JSON>' | snapshot | vector [id]",

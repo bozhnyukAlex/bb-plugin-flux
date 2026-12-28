@@ -503,6 +503,8 @@ async function openEmptyMap(page: Page, snapshots = false) {
           },
         },
       });
+    if (method === "captureQueue")
+      return route.fulfill({ json: { ok: true, result: [] } });
     if (method !== "read") return route.abort();
     return route.fulfill({
       json: { ok: true, result: { ...empty, canUndo: false, canRedo: false } },
