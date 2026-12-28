@@ -15,6 +15,8 @@ import { NodeGallery, placeSample } from "./gallery";
 import { ConversationDock } from "./live/dock";
 import { useConversation } from "./live/use-conversation";
 import { useMapDraft } from "./live/use-map-draft";
+import { Sessions } from "./trace/sessions";
+import { useTrace } from "./trace/use-trace";
 import { useScene } from "./use-scene";
 import { useSpeech } from "./use-speech";
 import { useVoice, VoiceControls } from "./voice/voice";
@@ -38,13 +40,15 @@ function Board({ threadId }: { threadId: string }) {
     (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
     [],
   );
-  const call = useConversation(visible, threadId);
+  const trace = useTrace(threadId, report);
+  const call = useConversation(visible, threadId, trace);
   const speech = useSpeech(report);
   const voice = useVoice(threadId, visible, report);
   const { scene, connected, send } = useScene({
     threadId,
     visible,
     svg,
+    emit: trace.emit,
     onSay(text) {
       voice.notify({ title: "Agent", detail: text });
       if (!voice.listening && !call.active) speech.announce?.(text);
@@ -198,6 +202,7 @@ function Board({ threadId }: { threadId: string }) {
                 : "Connecting to BB…"}
           </small>
         </div>
+        <Sessions trace={trace} calling={call.active} />
         {!sample && (
           <>
             {work.trigger}

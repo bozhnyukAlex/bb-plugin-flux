@@ -17,6 +17,7 @@ import type { rpcContract } from "../server";
 import type { BoardState, HistoryStep } from "../server/history";
 import { captureContract } from "../shared/capture";
 import { type Patch, type Scene } from "../shared/scene";
+import type { Emit } from "../shared/trace";
 import { renderFrame } from "./canvas/snapshot";
 
 type SceneOptions = {
@@ -24,6 +25,7 @@ type SceneOptions = {
   visible: boolean;
   svg: RefObject<SVGSVGElement | null>;
   onSay?: (text: string) => void;
+  emit?: Emit;
   report: (error: unknown) => void;
 };
 
@@ -41,6 +43,7 @@ export function useScene({
   visible,
   svg,
   onSay,
+  emit,
   report,
 }: SceneOptions) {
   const rpc = useRpc<typeof rpcContract>();
@@ -111,6 +114,12 @@ export function useScene({
   // Chain rapid shortcuts to the result of our previous edit. Keep the
   // original revision of a drag so it cannot overwrite a concurrent change.
   function send(edit: Patch | HistoryStep["direction"], expected?: Scene) {
+    const operation = crypto.randomUUID();
+    emit?.("edit", {
+      operation,
+      action: typeof edit === "string" ? edit : "patch",
+      base: typeof edit === "string" ? scene?.rev : edit.rev,
+    });
     const previous = pending.current;
     const request = (async () => {
       const current = previous ? await previous : scene;
@@ -122,14 +131,18 @@ export function useScene({
         typeof edit === "string"
           ? await rpc.call("history", {
               threadId,
+              operation,
               edit: { rev: current.rev, direction: edit },
             })
-          : await rpc.call("patch", { threadId, edit });
+          : await rpc.call("patch", { threadId, edit, operation });
+      emit?.("acknowledged", { operation, rev: next.rev });
       accept(next);
       return next;
     })()
       .catch(async (e) => {
+        emit?.("unconfirmed", { operation }, "warning");
         const current = await read().catch(report);
+        emit?.("reread", { operation, rev: current?.rev });
         // A lost acknowledgement must not cause another draft commit.
         if (
           expected &&

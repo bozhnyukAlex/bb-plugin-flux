@@ -11,9 +11,11 @@ import { material, memoryCommand, thread } from "../shared/work";
 import { registerBrowser } from "./browser";
 import { registerConversation } from "./conversation";
 import { board, type HistoryStep, historyStep, sceneStore } from "./history";
+import { createTrace, snapshot as mapSnapshot, traceContract } from "./trace";
 import { createWork, workContract } from "./work";
 export const rpcContract = defineRpcContract({
   ...workContract,
+  ...traceContract,
   ...captureContract,
   voiceSettings: {
     input: z.null(),
@@ -25,11 +27,19 @@ export const rpcContract = defineRpcContract({
   saveVoiceSettings: { input: voicePreferences, output: z.null() },
   read: { input: thread, output: board },
   patch: {
-    input: z.strictObject({ threadId: thread, edit: patch }),
+    input: z.strictObject({
+      threadId: thread,
+      operation: z.uuid().optional(),
+      edit: patch,
+    }),
     output: board,
   },
   history: {
-    input: z.strictObject({ threadId: thread, edit: historyStep }),
+    input: z.strictObject({
+      threadId: thread,
+      operation: z.uuid().optional(),
+      edit: historyStep,
+    }),
     output: board,
   },
   frame: {
@@ -45,11 +55,46 @@ export const rpcContract = defineRpcContract({
 export default function plugin(bb: BbPluginApi) {
   const { read, state, commit, remove } = sceneStore(bb.storage);
   bb.events.on("thread.deleted", ({ thread }) => remove(thread.id));
-  const work = createWork(bb);
+  const trace = createTrace(bb, read);
+  const work = createWork(bb, trace.log);
   registerBrowser(bb, read);
-  const voice = registerConversation(bb);
+  const voice = registerConversation(bb, trace.writer);
 
-  function write(threadId: string, edit: Patch | HistoryStep) {
+  function write(
+    threadId: string,
+    edit: Patch | HistoryStep,
+    source = "panel",
+    operation?: string,
+  ) {
+    const emit = trace.writer(threadId);
+    const meta = {
+      source,
+      operation,
+      base: edit.rev,
+      direction: "direction" in edit ? edit.direction : undefined,
+    };
+    try {
+      const next = applyEdit(threadId, edit);
+      if (emit)
+        emit(next.rev === edit.rev ? "map.unchanged" : "map.saved", {
+          ...meta,
+          rev: next.rev,
+          scene: mapSnapshot(next),
+        });
+      return next;
+    } catch (error) {
+      emit?.(
+        "map.rejected",
+        {
+          ...meta,
+          error: error instanceof Error ? error.message : "Invalid edit",
+        },
+        "error",
+      );
+      throw error;
+    }
+  }
+  function applyEdit(threadId: string, edit: Patch | HistoryStep) {
     if ("addAnnotations" in edit)
       for (const group of edit.addAnnotations ?? [])
         for (const p of group.parts) {
@@ -95,11 +140,14 @@ export default function plugin(bb: BbPluginApi) {
     });
   }
   bb.rpc.register(rpcContract, {
+    ...trace.rpc,
     ...work.rpc,
     ...voice,
     read: async (threadId) => state(threadId),
-    history: async ({ threadId, edit }) => write(threadId, edit),
-    patch: async ({ threadId, edit }) => write(threadId, edit),
+    history: async ({ threadId, edit, operation }) =>
+      write(threadId, edit, "panel", operation),
+    patch: async ({ threadId, edit, operation }) =>
+      write(threadId, edit, "panel", operation),
     captureQueue: async (threadId) => [...(panels.get(threadId)?.keys() ?? [])],
     frame: async ({ threadId, ticket, png }) => {
       const finish = panels.get(threadId)?.get(ticket);
@@ -135,6 +183,17 @@ export default function plugin(bb: BbPluginApi) {
     summary: "Manage the shared canvas for this thread. See the Flux skill.",
     commands: [
       {
+        name: "sessions",
+        summary: "List recent diagnostic recordings for this map",
+        usage: "bb flux sessions",
+      },
+      {
+        name: "trace",
+        summary: "Inspect recorded Flux events and frames",
+        usage:
+          "bb flux trace ID [--json] [--errors] [--after SEQ] | --event SEQ | --image SEQ",
+      },
+      {
         name: "remember",
         summary: "Store a sourced material outside map history",
         usage: "bb flux remember '<JSON>'",
@@ -169,6 +228,8 @@ export default function plugin(bb: BbPluginApi) {
     async run(argv, ctx) {
       const threadId = thread.parse(ctx.threadId);
       const [cmd, arg] = argv;
+      if (cmd === "sessions" || cmd === "trace")
+        return { exitCode: 0, stdout: trace.cli(threadId, argv) };
       if (cmd === "remember" && argv.length === 2) {
         const id = work.publish(
           threadId,
@@ -206,7 +267,12 @@ export default function plugin(bb: BbPluginApi) {
       if (cmd === "read" && argv.length === 1)
         return { exitCode: 0, stdout: JSON.stringify(read(threadId)) };
       if (cmd === "patch" && argv.length === 2) {
-        const s = write(threadId, patch.parse(JSON.parse(arg)));
+        const s = write(
+          threadId,
+          patch.parse(JSON.parse(arg)),
+          "cli",
+          randomUUID(),
+        );
         return {
           exitCode: 0,
           stdout: JSON.stringify({

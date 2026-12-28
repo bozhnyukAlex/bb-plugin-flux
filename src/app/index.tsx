@@ -1,3 +1,4 @@
+import "./trace/sessions.css";
 import "./work.css";
 import "./app.css";
 import "./annotations/annotations.css";

@@ -1,4 +1,5 @@
 const paths = {
+  History: "M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v5l3 2",
   Eraser:
     "M4 16 15 5a2 2 0 0 1 3 0l3 3a2 2 0 0 1 0 3L12 20H7l-3-3zM9 11l6 6M12 20h10",
   Wave: "M2 10v4m4-8v12m4-16v20m4-16v12m4-10v8m4-6v4",

@@ -7,6 +7,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
 import { type Choice, type FromProvider } from "../shared/conversation";
+import { callTrace, type Emit } from "../shared/trace";
 import {
   defaultPreferences,
   voiceChoice,
@@ -22,6 +23,7 @@ import {
   drawTool,
   guidance,
 } from "./canvas-tools";
+import type { createTrace } from "./trace";
 
 const common = [
   "You are Flux, a conversational AI assistant. Speak Russian by default and switch languages when the user asks.",
@@ -32,7 +34,7 @@ const common = [
 const audioOnly =
   "You only have this voice conversation. You cannot see the map, read the chat, run tools, or edit anything. Never claim to have done so or delegate work. For a canvas edit, suggest using the microphone button for dictation after the call.";
 
-function openAI({ model, voice, access, work }: Choice) {
+function openAI({ model, voice, access, work }: Choice, recording: boolean) {
   const live = model === "gpt-live-1.2";
   const rules =
     guidance +
@@ -110,6 +112,9 @@ function openAI({ model, voice, access, work }: Choice) {
         output_modalities: ["audio"],
         audio: {
           input: {
+            ...(recording
+              ? { transcription: { model: "gpt-transcribe" } }
+              : {}),
             turn_detection: {
               type: "semantic_vad",
               create_response: true,
@@ -126,8 +131,14 @@ async function negotiate(
   sdp: string,
   authorization: string,
   signal: AbortSignal,
+  emit?: Emit,
 ) {
-  const session = openAI(choice);
+  const session = openAI(choice, !!emit);
+  emit?.("call.configured", {
+    ...choice,
+    instructions: session.instructions,
+    delegation: session.delegation?.responses?.instructions,
+  });
   const live = choice.model === "gpt-live-1.2";
   const headers = new Headers({ Authorization: authorization });
   let body: string | FormData;
@@ -148,6 +159,11 @@ async function negotiate(
   });
   if (!response.ok) {
     const { error } = await response.json();
+    emit?.(
+      "call.rejected",
+      { status: response.status, code: error?.code },
+      "error",
+    );
     return { error: errorMessage(error?.code) };
   }
   if (live) {
@@ -188,7 +204,10 @@ function errorMessage(code: unknown) {
   }
 }
 
-export function registerConversation(bb: BbPluginApi) {
+export function registerConversation(
+  bb: BbPluginApi,
+  writer: ReturnType<typeof createTrace>["writer"],
+) {
   const settings = bb.settings.define({
     openaiApiKey: {
       type: "string",
@@ -208,6 +227,7 @@ export function registerConversation(bb: BbPluginApi) {
   bb.http.experimental_websocket("/conversation", ({ url }) => {
     const controller = new AbortController();
     const { signal } = controller;
+    let emit: Emit | undefined;
     let bridge: ReturnType<typeof canvasBridge> | undefined;
     let socket: WebSocket | undefined;
     let live = false;
@@ -221,6 +241,7 @@ export function registerConversation(bb: BbPluginApi) {
 
     function finish(message?: string) {
       if (signal.aborted) return;
+      emit?.("call.ended", { message, state }, message ? "error" : "info");
       controller.abort();
       bridge?.close();
       clearTimeout(deadline);
@@ -258,6 +279,7 @@ export function registerConversation(bb: BbPluginApi) {
       upstream.onopen = () => {
         if (signal.aborted) return upstream.close();
         state = "ready";
+        emit?.("call.ready");
         clearTimeout(deadline);
         activity();
         send({ type: "ready" });
@@ -268,6 +290,49 @@ export function registerConversation(bb: BbPluginApi) {
       upstream.onmessage = ({ data }) => {
         try {
           const event = JSON.parse(data);
+          if (emit && !signal.aborted) {
+            const { type, event_id, item_id, response_id, start_ms, end_ms } =
+              event;
+            const meta = { event_id, item_id, response_id, start_ms, end_ms };
+            switch (type) {
+              case "session.input_transcript.delta":
+              case "session.output_transcript.delta":
+                emit(
+                  type.includes("input") ? "speech.user" : "speech.assistant",
+                  { ...meta, text: event.delta },
+                );
+                break;
+              case "conversation.item.input_audio_transcription.completed":
+              case "response.output_audio_transcript.done":
+                emit(
+                  type.startsWith("conversation")
+                    ? "speech.user"
+                    : "speech.assistant",
+                  { ...meta, text: event.transcript },
+                );
+                break;
+              case "input_audio_buffer.speech_started":
+              case "input_audio_buffer.speech_stopped":
+              case "output_audio_buffer.started":
+              case "output_audio_buffer.stopped":
+              case "output_audio_buffer.cleared":
+                emit("audio." + type.split(".").pop(), {
+                  ...meta,
+                  source: type,
+                  audio_start_ms: event.audio_start_ms,
+                  audio_end_ms: event.audio_end_ms,
+                });
+                break;
+              case "error":
+              case "conversation.item.input_audio_transcription.failed":
+                emit(
+                  "call.error",
+                  { ...meta, source: type, code: event.error?.code },
+                  "error",
+                );
+                break;
+            }
+          }
           if (event.type === "session.closed") {
             upstream.close();
             return finish("The conversation ended.");
@@ -312,11 +377,18 @@ export function registerConversation(bb: BbPluginApi) {
         );
       live = choice.model === "gpt-live-1.2";
       const authorization = "Bearer " + secret;
-      const result = await negotiate(choice, sdp, authorization, signal);
+      const result = await negotiate(choice, sdp, authorization, signal, emit);
       if (signal.aborted) return;
       if (!result.url) return finish(result.error);
       if (choice.access)
-        bridge = canvasBridge(live, choice.access, send, write, choice.work);
+        bridge = canvasBridge(
+          live,
+          choice.access,
+          send,
+          write,
+          choice.work,
+          emit,
+        );
       const endpoint = result.url;
       attach = () => connect(endpoint, authorization);
       state = "answer";
@@ -345,8 +417,22 @@ export function registerConversation(bb: BbPluginApi) {
             m.type === "offer" &&
             typeof m.sdp === "string" &&
             m.sdp
-          )
+          ) {
+            if (m.trace) {
+              const trace = callTrace.parse(m.trace);
+              const record = writer(trace.board, trace);
+              if (record)
+                emit = (name, data, level, png) =>
+                  record(
+                    name,
+                    { ...data, call: trace.call, panel: trace.panel },
+                    level,
+                    png,
+                  );
+            }
+            emit?.("call.negotiating");
             return void offer(m.sdp).catch(() => finish(errorMessage(null)));
+          }
           if (state === "answer" && m.type === "connected") {
             state = "attaching";
             return attach();

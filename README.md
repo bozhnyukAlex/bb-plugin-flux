@@ -88,9 +88,15 @@ Call audio travels directly between the Flux panel and OpenAI over WebRTC. Your 
 
 Sharing sends a summary of the current level, selection, pointer, active scenarios and presentation. Map tools can read geometry, labels, links, diagram text, visible drafts and saved drawings, including child levels. Snapshots are off by default. **Allow canvas snapshots** sends an image of the visible map, including drafts, when the assistant requests one or Flux detects a drawing issue. **Audio only** never sends snapshots and preserves your preference for the next canvas call. Web pages, form entries and BB chat are excluded. Only share diagrams you can send to OpenAI. End the call to stop sharing.
 
-Flux does not save call audio or full transcripts. When you allow delegation, task instructions and follow-up messages become part of BB threads. Material saved during a call stays on this map.
+Flux does not save raw call audio. By default it does not save transcripts. When you allow delegation, task instructions and follow-up messages become part of BB threads. Material saved during a call stays on this map.
 
 **Mute** disables microphone input and sends silence while the session stays open. Use the red button to end the call. Leaving the Flux tab or hiding the page also ends it. Flux ends calls after five minutes of silence. The provider may also end a session.
+
+### Diagnostic sessions
+
+Open **Sessions** in the toolbar and choose **Start recording** before calling. The starting panel records voice transcripts, model context, tool inputs and results, warnings and frames. Shared map edits and task events on this thread are included even from other windows. Input transcription on recorded Realtime calls uses `gpt-transcribe` and may incur additional API charges until hangup. Stopping recording stops local collection. Local recordings are independent of permission to send snapshots to OpenAI.
+
+Agents in this thread can read saved data. Treat transcripts, map content, prompts and tool results as sensitive. Browser pages, form entries, raw audio, connection credentials and SDP are excluded. Material reads are referenced by ID and range. Removing a source cannot erase text already quoted in a recording. Stop and delete recordings in **Sessions**. Each is limited to one hour or 128 MiB of payload. Saved sessions stay until deleted or the thread is deleted.
 
 The audio engine adapts parts of [Voice Mode](https://github.com/steveafrost/bb-plugin-voice-mode/tree/v0.4.1) under the [MIT license](THIRD_PARTY_NOTICES.md).
 

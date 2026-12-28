@@ -15,7 +15,9 @@ import {
   type FromCanvas,
   type FromProvider,
 } from "../../shared/conversation";
+import type { Emit } from "../../shared/trace";
 import type { Activity } from "../../shared/work";
+import type { Trace } from "../trace/use-trace";
 import { openAudio } from "./audio";
 import { CanvasChannel } from "./channel";
 
@@ -50,13 +52,14 @@ function endpoint(id: string, choice: Choice) {
 }
 
 type Call = {
+  emit?: Emit;
   controller: AbortController;
   audio?: Awaited<ReturnType<typeof openAudio>>;
   muted: boolean;
   canvas?: CanvasChannel;
 };
 
-export function useConversation(visible: boolean, board: string) {
+export function useConversation(visible: boolean, board: string, trace: Trace) {
   const rpc = useRpc<typeof rpcContract>();
   const pluginId = experimental_usePluginId();
   const current = useRef<Call | null>(null);
@@ -76,6 +79,7 @@ export function useConversation(visible: boolean, board: string) {
   const stop = useCallback((message = "") => {
     const call = current.current;
     current.current = null;
+    call?.emit?.("ended", { message }, message ? "error" : "info");
     call?.canvas?.close();
     setCanvas(undefined);
     call?.controller.abort();
@@ -106,6 +110,15 @@ export function useConversation(visible: boolean, board: string) {
   async function start(choice: Choice) {
     if (current.current || !visible || document.hidden) return;
     const call: Call = { controller: new AbortController(), muted: false };
+    const binding = trace.recording && {
+      ...trace.recording,
+      call: crypto.randomUUID(),
+    };
+    const record = trace.emit;
+    if (binding && record)
+      call.emit = (name, data, level, png) =>
+        record(name, { ...data, call: binding.call }, level, png);
+    call.emit?.("microphone", choice);
     current.current = call;
     setError("");
     setPhase("microphone");
@@ -129,6 +142,12 @@ export function useConversation(visible: boolean, board: string) {
 
       function send(data: FromCanvas) {
         if (ws.readyState !== WebSocket.OPEN) return;
+        if (data.type === "result")
+          call.emit?.("result", {
+            id: data.id,
+            advanced: data.advanced,
+            image: !!data.image,
+          });
         ws.send(JSON.stringify(data));
       }
       signal.addEventListener(
@@ -156,7 +175,7 @@ export function useConversation(visible: boolean, board: string) {
       ws.onopen = () => {
         void audio
           .offer()
-          .then((sdp) => send({ type: "offer", sdp }))
+          .then((sdp) => send({ type: "offer", sdp, trace: binding }))
           .catch(() => fail("Could not prepare WebRTC audio."));
       };
       events.onopen = () => send({ type: "connected" });
@@ -227,6 +246,11 @@ export function useConversation(visible: boolean, board: string) {
               break;
             }
             case "command":
+              call.emit?.("command", {
+                id: event.id,
+                version: event.version,
+                action: event.command.action,
+              });
               void call.canvas?.dispatch(event);
               break;
             case "interrupt":

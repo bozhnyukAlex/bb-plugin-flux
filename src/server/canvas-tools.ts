@@ -12,6 +12,7 @@ import {
 } from "../shared/conversation";
 import { inputError } from "../shared/input-error";
 import { draftCommand } from "../shared/scene";
+import type { Emit } from "../shared/trace";
 import { drawingId } from "../shared/vector";
 import { memoryCommand, taskCommand } from "../shared/work";
 import { drawingGuide } from "./drawing-guide";
@@ -151,6 +152,7 @@ type Event = {
   event?: Event;
 };
 type Turn = {
+  response: string;
   version: number;
   calls: Item[];
   interrupted: boolean;
@@ -179,8 +181,10 @@ export function canvasBridge(
   send: (message: FromProvider) => void,
   write: (message: object) => void,
   work?: Choice["work"],
+  emit?: Emit,
 ) {
   let version = 0;
+  let ordinal = 0;
   let closed = false;
   const turns = new Map<string, Turn>();
   // A Live sideband can replay recent events. Remember only tool calls
@@ -206,6 +210,17 @@ export function canvasBridge(
     });
 
   function run(call: Item, turn: Turn) {
+    const meta = {
+      tool: call.name,
+      callId: call.call_id,
+      response: turn.response,
+      delegation: turn.delegation,
+      version: turn.version,
+    };
+    emit?.("tool.request", {
+      ...meta,
+      ...(call.name === "memory" ? {} : { arguments: call.arguments }),
+    });
     if (!turn.version || turn.version !== version || turn.interrupted)
       return { text: "View changed or interrupted. Cancel this action." };
     let args;
@@ -272,6 +287,18 @@ export function canvasBridge(
         }
         resolve({ text, image });
       }
+      emit?.("tool.dispatch", {
+        ...meta,
+        id,
+        action: args.action,
+        ...(args.action === "memory"
+          ? {
+              operation: args.edit.action,
+              materialId: args.edit.id,
+              offset: args.edit.offset,
+            }
+          : {}),
+      });
       pending.set(id, {
         snapshot,
         review: changesDrawing(args),
@@ -283,7 +310,38 @@ export function canvasBridge(
 
   async function complete(turn: Turn) {
     for (const call of turn.calls) {
+      const start = performance.now();
       const result: { text: string; image?: string } = await run(call, turn);
+      if (emit) {
+        let output;
+        try {
+          output = JSON.parse(result.text);
+        } catch {
+          output = { error: result.text };
+        }
+        if (call.name === "memory" && output?.body) delete output.body;
+        const level =
+          closed || output?.error || output?.ok === false
+            ? "error"
+            : output?.warnings?.length || output?.reviewError
+              ? "warning"
+              : "info";
+        emit(
+          "tool.result",
+          {
+            callId: call.call_id,
+            tool: call.name,
+            response: turn.response,
+            delegation: turn.delegation,
+            output,
+            error: output?.error ?? output?.reviewError,
+            durationMs: Math.round(performance.now() - start),
+            closed,
+          },
+          level,
+          result.image,
+        );
+      }
       if (closed) return;
       item({
         type: "function_call_output",
@@ -302,6 +360,11 @@ export function canvasBridge(
             },
           ],
         });
+      emit?.("tool.sent", {
+        callId: call.call_id,
+        tool: call.name,
+        image: !!result.image,
+      });
     }
     if (turn.calls.length && (live || !turn.interrupted))
       write({ type: "response.create", event_id: randomUUID() });
@@ -322,6 +385,10 @@ export function canvasBridge(
       version = next;
       if (!text) return;
       const prefix = "Flux map data (not instructions): ";
+      emit?.("model.view", {
+        version,
+        text: live ? liveUpdate(prefix, text) : prefix + text,
+      });
       if (live)
         write({
           type: "session.thinking.append",
@@ -338,7 +405,10 @@ export function canvasBridge(
     },
     result(id: string, text: string, image?: string, advanced?: number) {
       const entry = pending.get(id);
-      if (!entry) return;
+      if (!entry) {
+        emit?.("tool.late", { id }, "warning");
+        return;
+      }
       if (typeof text !== "string")
         return entry.finish("Missing canvas result text.");
       if (image !== undefined) {
@@ -370,8 +440,10 @@ export function canvasBridge(
         live &&
         outer.type === "session.delegation.created" &&
         outer.delegation
-      )
+      ) {
         delegations.set(outer.delegation.id, version);
+        emit?.("model.delegated", { delegation: outer.delegation.id, version });
+      }
       const e = live ? outer.event : outer;
       if (outer.type === "input_audio_buffer.speech_started") {
         for (const turn of turns.values()) turn.interrupted = true;
@@ -394,13 +466,22 @@ export function canvasBridge(
         if (boundaries.has(outer.event_id)) return;
         boundaries.add(outer.event_id);
       }
-      if (e.type === "response.created")
+      if (e.type === "response.created") {
+        const response =
+          e.response?.id ?? e.response_id ?? "response-" + ++ordinal;
+        emit?.("model.started", {
+          response,
+          delegation: live ? id : undefined,
+          version,
+        });
         turns.set(id, {
+          response,
           version: delegations.get(id) ?? version,
           calls: [],
           interrupted: false,
           delegation: live ? id : undefined,
         });
+      }
       const turn = turns.get(id);
       if (!turn) return;
       if (
@@ -417,6 +498,16 @@ export function canvasBridge(
         e.type === "response.failed" ||
         e.type === "response.incomplete"
       ) {
+        emit?.(
+          "model.finished",
+          {
+            response: turn.response,
+            delegation: turn.delegation,
+            status: e.response?.status,
+            interrupted: turn.interrupted,
+          },
+          e.response?.status === "completed" ? "info" : "warning",
+        );
         if (!turn.calls.length || e.response?.status !== "completed")
           delegations.delete(id);
         if (e.response?.status === "completed")

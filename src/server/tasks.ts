@@ -9,6 +9,7 @@ import {
   material,
   taskRequest,
 } from "../shared/work";
+import type { Log } from "./trace";
 
 export const taskMigrations = [
   `CREATE TABLE runs (
@@ -45,6 +46,7 @@ const prompt = (run: Run, goal: string) =>
 
 export function createTasks(
   bb: BbPluginApi,
+  log: Log,
   notify: (board: string) => void,
   save: (
     board: string,
@@ -87,6 +89,12 @@ export function createTasks(
       detail,
       run.id,
     );
+    log(
+      run.board,
+      "bb.status",
+      { run: run.id, worker: run.worker, state },
+      state.includes("unconfirmed") ? "warning" : "info",
+    );
     notify(run.board);
   }
   function bind(run: Run, worker: string) {
@@ -95,6 +103,7 @@ export function createTasks(
       "UPDATE runs SET worker=?,state='running',detail='' WHERE id=?",
     ).run(worker, run.id);
     watching.run(run.board, worker, run.targets);
+    log(run.board, "bb.bound", { run: run.id, worker, state: "running" });
     notify(run.board);
   }
 
@@ -130,6 +139,15 @@ export function createTasks(
           mode: "steer-if-active",
           input: [{ type: "text", mentions: [], text: prompt(run, goal) }],
         });
+        if (!disposed)
+          log(run.board, "bb.delivery", {
+            worker: run.worker,
+            run: run.id,
+            state: response.delivery,
+            ...(response.delivery === "sent"
+              ? { messageSequence: response.messageSequence }
+              : { queued: response.queuedMessage.id }),
+          });
         if (!disposed && get.get(run.id)?.state === "starting")
           update(run, response.delivery === "queued" ? "queued" : "running");
       } else {
@@ -211,6 +229,15 @@ export function createTasks(
       targets,
       Date.now(),
     );
+    log(board, "bb.request", {
+      worker,
+      run: id,
+      request,
+      action: c.action,
+      title: c.title,
+      targets: JSON.parse(targets),
+      previous: c.run,
+    });
     if (worker) watching.run(board, worker, targets);
     notify(board);
     void deliver(get.get(id)!, c.prompt, owner.environmentId);

@@ -1,0 +1,31 @@
+.flux-root {
+  position: relative;
+}
+.flux-sessions {
+  position: absolute;
+  inset: 52px 8px auto auto;
+  z-index: 40;
+  width: min(380px, calc(100% - 16px));
+  max-height: calc(100% - 66px);
+  overflow: auto;
+  background: #111b26;
+  border: 1px solid var(--input);
+  border-radius: 12px;
+  padding: 14px;
+  box-shadow: 0 12px 32px #0006;
+}
+.flux-sessions header,
+.flux-sessions > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.flux-sessions p {
+  color: #a7bac9;
+  line-height: 1.55;
+  margin: 10px 0;
+}
+.flux-sessions > div {
+  border-top: 1px solid var(--input);
+  padding: 8px 0;
+}

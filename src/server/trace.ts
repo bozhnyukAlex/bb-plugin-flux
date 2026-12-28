@@ -1,0 +1,303 @@
+import { randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { z } from "zod";
+
+import type { Scene } from "../shared/scene";
+import {
+  type Emit,
+  eventQuery,
+  panelEvent,
+  type Recording,
+  recording,
+  traceDetail,
+  traceKey,
+  traceQuery,
+  traceRow,
+  type TraceSession,
+  traceSession,
+} from "../shared/trace";
+import { thread } from "../shared/work";
+
+export const traceMigrations = [
+  "CREATE TABLE recordings (id TEXT PRIMARY KEY, board TEXT NOT NULL, started INTEGER NOT NULL, ended INTEGER, reason TEXT, bytes INTEGER NOT NULL DEFAULT 0, events INTEGER NOT NULL DEFAULT 0)",
+  "CREATE INDEX recordings_board ON recordings(board,started)",
+  "CREATE TABLE trace_events (session TEXT NOT NULL, seq INTEGER NOT NULL, at INTEGER NOT NULL, name TEXT NOT NULL, level TEXT NOT NULL, summary TEXT NOT NULL, worker TEXT, image INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(session,seq))",
+];
+const start = z.strictObject({ board: thread, panel: z.uuid() });
+export const traceContract = {
+  sessions: { input: thread, output: z.array(traceSession) },
+  startTrace: { input: start, output: recording },
+  stopTrace: { input: traceKey, output: z.null() },
+  deleteTrace: { input: traceKey, output: z.null() },
+  record: { input: panelEvent, output: z.null() },
+  trace: { input: traceQuery, output: z.array(traceRow) },
+  traceEvent: { input: eventQuery, output: traceDetail },
+  traceImage: { input: eventQuery, output: z.string() },
+};
+
+export type Log = (board: string, ...args: Parameters<Emit>) => void;
+type Key = z.infer<typeof traceKey>;
+type EventQuery = z.infer<typeof eventQuery>;
+const limit = 128 * 1024 * 1024;
+const pageSize = 100;
+
+function summary(data: object) {
+  return Object.entries(data)
+    .flatMap(([k, v]) =>
+      [
+        "action",
+        "tool",
+        "text",
+        "error",
+        "message",
+        "state",
+        "rev",
+        "direction",
+        "title",
+        "reason",
+        "target",
+        "code",
+        "status",
+      ].includes(k) &&
+      (typeof v === "string" || typeof v === "number")
+        ? [k === "rev" ? "rev " + v : String(v)]
+        : [],
+    )
+    .join(" · ")
+    .slice(0, 200);
+}
+
+// Persist map definitions, never browser URLs or the live contents of forms.
+export function snapshot(scene: Scene) {
+  return {
+    ...scene,
+    nodes: scene.nodes.map((n) =>
+      n.kind === "browser" || n.kind === "widget"
+        ? { id: n.id, kind: n.kind, x: n.x, y: n.y, parent: n.parent }
+        : n,
+    ),
+  };
+}
+
+export function createTrace(bb: BbPluginApi, read: (board: string) => Scene) {
+  const db = bb.storage.database();
+  const root = join(bb.storage.experimental_directory(), "traces");
+  const dir = (id: string) => join(root, z.uuid().parse(id));
+  const active = new Map<
+    string,
+    Recording & { timer: ReturnType<typeof setTimeout> }
+  >();
+  db.prepare(
+    "UPDATE recordings SET ended=coalesce((SELECT max(at) FROM trace_events WHERE session=recordings.id),started),reason='Plugin restarted' WHERE ended IS NULL",
+  ).run();
+  const sessions = db.prepare<[string], TraceSession>(
+    "SELECT id,started,ended,reason,bytes,events FROM recordings WHERE board=? ORDER BY started DESC,rowid DESC",
+  );
+  const get = db.prepare<[string, string], TraceSession>(
+    "SELECT * FROM recordings WHERE board=? AND id=?",
+  );
+  const insert = db.prepare(
+    "INSERT INTO trace_events(session,seq,at,name,level,summary,worker,image,body) VALUES(?,?,?,?,?,?,?,?,?)",
+  );
+  const count = db.prepare(
+    "UPDATE recordings SET bytes=bytes+?,events=events+1 WHERE id=?",
+  );
+  const changed = (board: string) =>
+    bb.realtime.publish("sessions:" + board, null);
+  function check({ board, session }: Key) {
+    const row = get.get(board, session);
+    if (!row) throw Error("Recording unavailable on this map.");
+    return row;
+  }
+  function stop(key: Key, reason: string) {
+    const item = active.get(key.board);
+    if (item?.session !== key.session) return;
+    clearTimeout(item.timer);
+    active.delete(key.board);
+    db.prepare("UPDATE recordings SET ended=?,reason=? WHERE id=?").run(
+      Date.now(),
+      reason,
+      key.session,
+    );
+    changed(key.board);
+  }
+  const append = db.transaction(
+    (
+      id: string,
+      seq: number,
+      name: string,
+      level: string,
+      data: object,
+      body: string,
+      size: number,
+      image: boolean,
+    ) => {
+      insert.run(
+        id,
+        seq,
+        Date.now(),
+        name,
+        level,
+        summary(data),
+        "worker" in data && typeof data.worker === "string"
+          ? data.worker
+          : null,
+        Number(image),
+        body,
+      );
+      count.run(size, id);
+    },
+  );
+  function writer(board: string, binding?: Recording): Emit | undefined {
+    const owner = active.get(board);
+    if (
+      !owner ||
+      (binding &&
+        (owner.session !== binding.session || owner.panel !== binding.panel))
+    )
+      return;
+    return (name, data = {}, level = "info", png) => {
+      if (active.get(board) !== owner) return;
+      try {
+        const row = check(owner),
+          seq = row.events + 1,
+          body = JSON.stringify(data);
+        const bytes =
+          Buffer.byteLength(body) +
+          (png ? Buffer.byteLength(png, "base64") : 0);
+        if (bytes + row.bytes > limit || bytes > 8 * 1024 * 1024)
+          return stop(owner, "Size limit reached");
+        if (png) {
+          const path = dir(owner.session);
+          mkdirSync(path, { recursive: true, mode: 0o700 });
+          writeFileSync(join(path, seq + ".png"), Buffer.from(png, "base64"), {
+            mode: 0o600,
+          });
+        }
+        append(owner.session, seq, name, level, data, body, bytes, !!png);
+      } catch {
+        stop(owner, "Recording failed");
+      }
+    };
+  }
+  const log: Log = (board, ...args) => writer(board)?.(...args);
+  const erase = db.transaction((id: string) => {
+    db.prepare("DELETE FROM trace_events WHERE session=?").run(id);
+    db.prepare("DELETE FROM recordings WHERE id=?").run(id);
+  });
+  function remove(key: Key) {
+    check(key);
+    if (active.get(key.board)?.session === key.session)
+      throw Error("Stop recording before deleting.");
+    rmSync(dir(key.session), { recursive: true, force: true });
+    erase(key.session);
+  }
+  bb.events.on("thread.deleted", ({ thread }) => {
+    for (const row of sessions.all(thread.id)) {
+      const key = { board: thread.id, session: row.id };
+      stop(key, "Deleted");
+      remove(key);
+    }
+  });
+  bb.onDispose(() => {
+    for (const r of active.values()) clearTimeout(r.timer);
+    active.clear();
+  });
+  const columns = "seq,at,name,level,summary,worker,image";
+  const list = db.prepare<[string, number, number, number], object>(
+    `SELECT ${columns} FROM trace_events WHERE session=? AND seq>? AND (?=0 OR level!='info') ORDER BY seq LIMIT ?`,
+  );
+  function events(q: z.infer<typeof traceQuery>) {
+    check(q);
+    return list
+      .all(q.session, q.after, Number(q.errors), pageSize)
+      .map((r) => traceRow.parse({ ...r, image: !!("image" in r && r.image) }));
+  }
+  const find = db.prepare<[string, number], { body: string; image: number }>(
+    `SELECT ${columns},body FROM trace_events WHERE session=? AND seq=?`,
+  );
+  function detail(q: EventQuery) {
+    check(q);
+    const row = find.get(q.session, q.seq);
+    if (!row) throw Error("Unknown trace event.");
+    return traceDetail.parse({
+      ...row,
+      image: !!row.image,
+      data: JSON.parse(row.body),
+    });
+  }
+  function image(q: EventQuery) {
+    if (!detail(q).image) throw Error("No image for this event.");
+    return readFileSync(join(dir(q.session), q.seq + ".png"), "base64");
+  }
+  function cli(board: string, args: string[]) {
+    if (args[0] === "sessions" && args.length === 1)
+      return JSON.stringify(sessions.all(board).slice(0, 100));
+    const key = traceKey.parse({ board, session: args[1] });
+    const options = args.slice(2);
+    if (options.length === 2 && ["--event", "--image"].includes(options[0])) {
+      const q = eventQuery.parse({ ...key, seq: Number(options[1]) });
+      return options[0] === "--image" ? image(q) : JSON.stringify(detail(q));
+    }
+    let after = 0,
+      errors = false;
+    for (let i = 0; i < options.length; i++) {
+      if (options[i] === "--after") after = Number(options[++i]);
+      else if (options[i] === "--errors") errors = true;
+      else if (options[i] !== "--json") throw Error("Unknown trace option.");
+    }
+    const rows = events(traceQuery.parse({ ...key, after, errors }));
+    return JSON.stringify({
+      session: check(key),
+      events: rows,
+      next: rows.length === pageSize ? rows.at(-1)?.seq : null,
+    });
+  }
+  return {
+    writer,
+    log,
+    cli,
+    rpc: {
+      sessions: async (board: string) => sessions.all(board),
+      startTrace: async ({ board, panel }: z.infer<typeof start>) => {
+        if (active.has(board)) throw Error("Already recording this map.");
+        const scene = read(board);
+        const key = { board, panel, session: randomUUID() };
+        db.prepare(
+          "INSERT INTO recordings(id,board,started) VALUES(?,?,?)",
+        ).run(key.session, board, Date.now());
+        active.set(board, {
+          ...key,
+          timer: setTimeout(() => stop(key, "One hour limit"), 3600000),
+        });
+        log(board, "map.initial", { rev: scene.rev, scene: snapshot(scene) });
+        changed(board);
+        return key;
+      },
+      stopTrace: async (key: Key) => {
+        stop(key, "Stopped");
+        return null;
+      },
+      deleteTrace: async (key: Key) => {
+        remove(key);
+        changed(key.board);
+        return null;
+      },
+      record: async (row: z.infer<typeof panelEvent>) => {
+        writer(row.board, row)?.(
+          "panel." + row.name,
+          { ...row.data, panel: row.panel, clientAt: row.at, order: row.order },
+          row.level,
+          row.png,
+        );
+        return null;
+      },
+      trace: async (q: z.infer<typeof traceQuery>) => events(q),
+      traceEvent: async (q: EventQuery) => detail(q),
+      traceImage: async (q: EventQuery) => image(q),
+    },
+  };
+}
