@@ -95,6 +95,7 @@ export function useAnnotations(
   function run(
     { action, groups, parts, changes, title }: DrawingCommand,
     viewport?: Viewport,
+    material?: { id: string; body: string },
   ) {
     if (busy || draft.busy) throw Error("Saving drawings.");
     if (action === "preview_save" && draft.patch)
@@ -161,6 +162,27 @@ export function useAnnotations(
         parts,
         ...(offsets?.length ? { offsets } : {}),
       };
+      for (const p of parts) {
+        if (
+          p.kind === "note" &&
+          p.source.startsWith("memory:") &&
+          !channel?.canQuote(p.source, p.quote) &&
+          !(
+            material &&
+            p.source === "memory:" + material.id &&
+            material.body.includes(p.quote)
+          ) &&
+          !previous?.parts.some(
+            (old) =>
+              old.kind === "note" &&
+              old.source === p.source &&
+              old.quote === p.quote,
+          )
+        )
+          throw Error(
+            "Read the memory entry first and quote its body exactly.",
+          );
+      }
       const error = problem(group);
       if (error) throw Error(error);
       checkMotion(parts);

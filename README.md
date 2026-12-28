@@ -62,6 +62,14 @@ With map sharing on, try “Draw a thick red outline around the gateway and put 
 - Click a drawing to highlight its group. **Discard** removes the selected group. Click the canvas to deselect. **Discard all** clears all drafts on this level in the current scenario. Draft undo and clear apply to the current level and scenario. Closing the tab discards drafts. Ordinary BB snapshots omit them.
 - Ask to save specific drawings or choose **Save**, review the selection and confirm **Save to map**. Only this click writes the selected groups to the shared map. Use the map's undo and redo controls across tabs. Click a saved drawing and choose **Remove…** to review its removal.
 
+### Tasks and memory
+
+Open **Tasks and memory** in the top bar. Watch an existing BB thread from this project, optionally linked to the selected node. The tray shows BB status, pending input and the current plan step when available. Open the thread for details. Unwatching leaves the thread running.
+
+**Memory** stores searchable, versioned materials per map in Flux storage. You can add or correct a source, link a node and draft a short excerpt on it. Tasks and memory stay outside map history. Deleting a material removes its versions. Previously saved drawings keep their quoted text. Agents can use `bb flux remember` and `bb flux memory`.
+
+In a call, **Read and save map memory** separately allows the provider to see recent and focused headings and search, read and save materials. Map access alone does not share the memory store.
+
 ### Sharing and privacy
 
 BB relays call audio to OpenAI. Sharing adds map geometry, labels, links, diagram text, visible drafts and saved drawings, selected and pointed objects, visible scenarios and requested details, including child levels. Snapshots are off by default. **Allow map snapshots** lets the assistant request an image of the visible map, including drafts. **Send snapshots** defaults to **Only on request**. You can also send a snapshot after each voice drawing or edit, or only when Flux detects a drawing warning. Web pages, form entries and BB chat are excluded. Only share diagrams you can send to OpenAI. End the call to stop sharing.

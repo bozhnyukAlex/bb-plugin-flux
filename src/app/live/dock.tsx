@@ -174,6 +174,26 @@ function Setup({
             Allow map snapshots
           </label>
         )}
+        {choice.access && (
+          <label>
+            <input
+              type="checkbox"
+              checked={!!choice.work}
+              onChange={(e) =>
+                onChange(
+                  e.currentTarget.checked
+                    ? { ...choice, work: "memory" }
+                    : {
+                        model: choice.model,
+                        voices: choice.voices,
+                        access: choice.access,
+                      },
+                )
+              }
+            />
+            Read and save map memory
+          </label>
+        )}
         {allowsImages(choice.access) && (
           <label className="flux-call-policy">
             Send snapshots

@@ -1,5 +1,6 @@
 import type { DrawingCommand } from "./annotations";
 import type { DraftCommand } from "./scene";
+import type { MemoryCommand, Rights } from "./work";
 
 export const models = ["gpt-realtime-2.1", "gpt-live-1.2"] as const;
 // Built-in audio.output.voice IDs from the Realtime and Live session schemas.
@@ -66,6 +67,7 @@ export const mapAccess = ["map", "image", "after-draw", "on-warning"] as const;
 export type Choice = {
   model: (typeof models)[number];
   voice: (typeof liveVoices)[number];
+  work?: Rights;
   access?: (typeof mapAccess)[number];
 };
 
@@ -102,6 +104,7 @@ export type CanvasRequest = {
   version: number;
   command:
     | Command
+    | { action: "memory"; edit: MemoryCommand }
     | { action: "draw"; edit: DrawingCommand }
     | { action: "draft_map"; edit: DraftCommand };
 };

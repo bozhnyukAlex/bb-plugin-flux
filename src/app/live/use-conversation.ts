@@ -1,8 +1,9 @@
 // Adapted from Steve Frost's bb-plugin-voice-mode v0.4.1 (MIT).
 // See THIRD_PARTY_NOTICES.md for copyright and permission.
-import { experimental_usePluginId } from "@get-bb/plugin-sdk/app";
+import { experimental_usePluginId, useRpc } from "@get-bb/plugin-sdk/app";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import type { rpcContract } from "../../server";
 import {
   audioBacklog,
   type Choice,
@@ -31,7 +32,8 @@ type Call = {
   canvas?: CanvasChannel;
 };
 
-export function useConversation(visible: boolean) {
+export function useConversation(visible: boolean, board: string) {
+  const rpc = useRpc<typeof rpcContract>();
   const pluginId = experimental_usePluginId();
   const current = useRef<Call | null>(null);
   const level = useRef(0);
@@ -145,7 +147,17 @@ export function useConversation(visible: boolean) {
               clearTimeout(timeout);
               ready = true;
               if (choice.access) {
-                call.canvas = new CanvasChannel(send, choice.access);
+                call.canvas = new CanvasChannel(
+                  send,
+                  choice.access,
+                  choice.work
+                    ? {
+                        rights: choice.work,
+                        execute: (command) =>
+                          rpc.call("memory", { board, command: command.edit }),
+                      }
+                    : undefined,
+                );
                 setCanvas(call.canvas);
               }
               setStarted(Date.now());

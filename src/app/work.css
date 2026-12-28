@@ -1,0 +1,94 @@
+.flux-activity,
+.flux-work header,
+.flux-work button,
+.flux-work .work-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.flux-activity,
+.flux-work button {
+  border: 0;
+  border-radius: 6px;
+  min-height: 30px;
+  background: transparent;
+  padding: 4px 7px;
+  font: inherit;
+}
+.flux-root .flux-activity[data-active="true"],
+.flux-root .flux-activity[aria-expanded="true"] {
+  color: #65f4d0;
+  background: #163333;
+}
+.flux-root .flux-activity[data-input="true"],
+.flux-work strong[data-status="needs input"] {
+  color: #ffd184;
+}
+.flux-work {
+  background: #0d141e;
+  padding: 4px 12px 8px;
+  max-height: 38cqh;
+  overflow: auto;
+  border-top: 1px solid #29404e;
+  font-size: 12px;
+}
+.flux-work header {
+  position: sticky;
+  top: -4px;
+  background: #0d141e;
+  padding: 3px 0;
+}
+.flux-work .work-end {
+  margin-left: auto;
+}
+.flux-work .work-row {
+  flex-wrap: wrap;
+  padding: 4px 0;
+  border-top: 1px solid #23303e;
+}
+.flux-work .work-label {
+  flex: 1 1 155px;
+  display: block;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.flux-work small {
+  display: block;
+  color: #9eb4c5;
+  font-size: 11px;
+}
+.flux-work strong,
+.flux-root .flux-work button[type="submit"] {
+  color: #71dfc6;
+}
+.flux-work [role="alert"],
+.flux-work strong[data-status="error"] {
+  color: #ffada2;
+  overflow-wrap: anywhere;
+}
+.flux-work textarea,
+.flux-work input:not([type="checkbox"]),
+.flux-work select {
+  background: #101f2a;
+  border: 1px solid #385464;
+  min-width: 0;
+  max-width: 100%;
+  border-radius: 5px;
+  color: inherit;
+  padding: 6px;
+  font: inherit;
+  flex: 1 1 135px;
+}
+.flux-work textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+}
+@container (max-width:620px) {
+  .flux-activity span {
+    display: none;
+  }
+  .flux-work {
+    padding-inline: 6px;
+  }
+}

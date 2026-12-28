@@ -369,7 +369,9 @@ export function AnnotationLayer({ ink, nodes, cam, size, play }: LayerProps) {
                 p.text +
                 (p.source
                   ? "\n" +
-                    ink.view.nodes.get(p.source)?.title +
+                    (p.source.startsWith("memory:")
+                      ? "Map memory"
+                      : ink.view.nodes.get(p.source)?.title) +
                     " · “" +
                     p.quote +
                     "”"

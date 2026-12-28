@@ -13,6 +13,7 @@ import {
   type Scene,
   scene,
 } from "../shared/scene";
+import { workMigrations } from "./work";
 
 export const historyStep = z.strictObject({
   rev: scene.shape.rev,
@@ -86,6 +87,7 @@ export function sceneStore(storage: BbPluginApi["storage"]) {
        thread TEXT NOT NULL, stack TEXT NOT NULL, rev INTEGER NOT NULL, body TEXT NOT NULL,
        PRIMARY KEY(thread, stack, rev)
      )`,
+    ...workMigrations,
   ]);
   const get = db.prepare<[string], { body: string }>(
     "SELECT body FROM scenes WHERE thread=?",

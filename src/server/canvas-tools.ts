@@ -13,6 +13,7 @@ import {
 import { inputError } from "../shared/input-error";
 import { draftCommand } from "../shared/scene";
 import { drawingId } from "../shared/vector";
+import { memoryCommand } from "../shared/work";
 import { drawingGuide } from "./drawing-guide";
 
 export const guidance = [
@@ -61,7 +62,7 @@ export function canvasTool(access: Choice["access"]) {
 
 // Live requires every property to be present. Null represents an omitted
 // optional field on the wire only. The persisted drawing has one schema.
-function toolParameters(command: z.ZodType, live: boolean) {
+export function toolParameters(command: z.ZodType, live: boolean) {
   const parameters = z.toJSONSchema(command, {
     reused: "ref",
     override: ({ jsonSchema: s }) => {
@@ -160,6 +161,7 @@ export function canvasBridge(
   access: Choice["access"],
   send: (message: FromProvider) => void,
   write: (message: object) => void,
+  work?: Choice["work"],
 ) {
   let version = 0;
   let closed = false;
@@ -194,14 +196,18 @@ export function canvasBridge(
           : undefined,
       );
       args =
-        call.name === "draw"
-          ? { action: "draw" as const, edit: drawingCommand.parse(raw) }
-          : call.name === "draft_map"
-            ? { action: "draft_map" as const, edit: draftCommand.parse(raw) }
-            : command.parse(raw);
+        call.name === "memory"
+          ? { action: "memory" as const, edit: memoryCommand.parse(raw) }
+          : call.name === "draw"
+            ? { action: "draw" as const, edit: drawingCommand.parse(raw) }
+            : call.name === "draft_map"
+              ? { action: "draft_map" as const, edit: draftCommand.parse(raw) }
+              : command.parse(raw);
     } catch (error) {
       const tool =
-        call.name === "draw" || call.name === "draft_map"
+        call.name === "memory" ||
+        call.name === "draw" ||
+        call.name === "draft_map"
           ? call.name
           : "canvas";
       if (error instanceof z.ZodError) return { text: inputError(tool, error) };
@@ -212,7 +218,8 @@ export function canvasBridge(
     const snapshot = args.action === "snapshot";
     if (
       !access ||
-      (call.name !== "canvas" &&
+      (!(work && call.name === "memory") &&
+        call.name !== "canvas" &&
         call.name !== "draw" &&
         call.name !== "draft_map") ||
       (snapshot && !allowsImages(access))

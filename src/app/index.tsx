@@ -1,3 +1,4 @@
+import "./work.css";
 import "./app.css";
 import "./annotations/annotations.css";
 import "./canvas/canvas.css";

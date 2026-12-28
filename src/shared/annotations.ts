@@ -312,7 +312,10 @@ export function annotationError(
         return "Note requires a visible target.";
       const source = node(p.source);
       const quote = normalize(p.quote);
-      if (p.source || p.quote) {
+      if (p.source.startsWith("memory:")) {
+        if (!quote || !z.uuid().safeParse(p.source.slice(7)).success)
+          return "Supply memory:<id> and an exact quote from its body.";
+      } else if (p.source || p.quote) {
         if (
           !source ||
           source.kind === "widget" ||

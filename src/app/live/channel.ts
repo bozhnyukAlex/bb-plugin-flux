@@ -4,12 +4,14 @@ import {
   type Choice,
   type FromCanvas,
 } from "../../shared/conversation";
+import { memorySource, type Rights, type Workspace } from "../../shared/work";
 
+type WorkCommand = Extract<CanvasRequest["command"], { action: "memory" }>;
 type View = {
   key: string;
   context: object;
   details: () => object;
-  run: (command: CanvasRequest["command"]) => {
+  run: (command: Exclude<CanvasRequest["command"], WorkCommand>) => {
     info?: object;
     image?: () => Promise<string>;
     review?: () => string[];
@@ -41,8 +43,35 @@ export class CanvasChannel {
   constructor(
     private send: (frame: FromCanvas) => void,
     private access: Choice["access"],
+    private work?: {
+      rights: Rights;
+      execute: (command: WorkCommand) => Promise<{ body?: string }>;
+    },
   ) {}
 
+  private brief?: object;
+  private excerpts = new Map<string, Set<string>>();
+  setWorkspace(data: Workspace, focus?: string) {
+    if (!this.work || this.closed) return;
+    const relevant = data.materials.filter(
+      (h) => focus && h.targets.includes(focus),
+    );
+    const headers = [...new Set([...data.materials.slice(0, 1), ...relevant])];
+    this.brief = {
+      memory: {
+        count: data.materials.length,
+        recent: headers
+          .slice(0, 5)
+          .map(({ id, title, targets }) => ({ id, title, targets })),
+      },
+    };
+    this.publish(false);
+  }
+  canQuote(source: string, quote: string) {
+    return [...(this.excerpts.get(source) ?? [])].some((body) =>
+      body.includes(quote),
+    );
+  }
   get images() {
     return allowsImages(this.access);
   }
@@ -68,6 +97,7 @@ export class CanvasChannel {
   private current() {
     return JSON.stringify({
       ...(this.referenced ?? { pointing: null }),
+      ...this.brief,
       ...this.view?.context,
     });
   }
@@ -83,6 +113,7 @@ export class CanvasChannel {
       text: full
         ? JSON.stringify({
             ...(this.referenced ?? { pointing: null }),
+            ...this.brief,
             ...this.view.context,
             ...this.view.details(),
           })
@@ -130,6 +161,23 @@ export class CanvasChannel {
     try {
       if (!this.view || version !== this.version)
         throw Error("Stale action. Inspect the new view.");
+      if (command.action === "memory") {
+        if (!this.work) throw Error("Memory disabled.");
+        const data = await this.work.execute(command);
+        if (this.closed) return;
+        if (command.edit.action === "read" && command.edit.id && data.body) {
+          const key = memorySource(command.edit.id);
+          const parts = this.excerpts.get(key) ?? new Set<string>();
+          parts.add(data.body);
+          this.excerpts.set(key, parts);
+        }
+        this.send({
+          type: "result",
+          id,
+          text: JSON.stringify({ ok: true, ...data }),
+        });
+        return;
+      }
       if (command.action === "snapshot" && !this.images)
         throw Error("Snapshots disabled.");
       if (this.committed) throw Error("Canvas is updating.");

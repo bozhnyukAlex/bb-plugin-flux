@@ -1,4 +1,7 @@
-import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+import {
+  createFakePluginHost,
+  makeThreadResponse,
+} from "@get-bb/plugin-sdk/testing";
 import { expect, type Page, test, type WebSocketRoute } from "@playwright/test";
 
 import { renderFrame } from "../../src/app/canvas/snapshot";
@@ -66,7 +69,7 @@ const art: Part = {
   ],
 };
 
-async function call(page: Page, feedback?: string) {
+async function call(page: Page, feedback?: string, work = false) {
   const root = page.locator(".flux-root");
   await page.evaluate(() => {
     const ctx = new AudioContext(),
@@ -80,6 +83,9 @@ async function call(page: Page, feedback?: string) {
     string,
     {
       ok: boolean;
+      id?: string;
+      items?: { id: string }[];
+      body?: string;
       error?: string;
       drawing?: unknown;
       warnings?: string[];
@@ -98,6 +104,7 @@ async function call(page: Page, feedback?: string) {
   });
   await root.getByRole("button", { name: "Voice mode", exact: true }).click();
   await root.getByLabel("Share map").check();
+  if (work) await root.getByLabel("Read and save map memory").check();
   if (feedback) {
     await root.getByLabel("Allow map snapshots").check();
     await expect(root.getByLabel("Send snapshots")).toHaveValue("image");
@@ -131,7 +138,22 @@ async function openPair(page: Page) {
   const { BB_SERVER_URL: base, BB_THREAD_ID: threadId } = process.env;
   if (!base || !threadId)
     throw Error("Run in a BB thread with Flux installed.");
-  const { bb, harness } = createFakePluginHost({ pluginId: "flux" });
+  const worker = makeThreadResponse({
+    id: "worker",
+    title: "Recovery · Price",
+  });
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "flux",
+    sdk: {
+      threads: {
+        get: async ({ threadId }) =>
+          threadId === worker.id
+            ? worker
+            : makeThreadResponse({ id: threadId }),
+        list: async () => [{ ...worker, hasPendingInteraction: true }],
+      },
+    },
+  });
   plugin(bb);
   try {
     // Keep scene writes and broadcasts inside an isolated SQLite host. Relay
@@ -781,6 +803,66 @@ test("map draft reroutes an existing path locally, persists once, and rejects st
     await expect(draft.getByText("Accept")).toHaveCount(0);
     await draft.getByText("Discard").click();
     expect((await read()).rev).toBe(4);
+  } finally {
+    await dispose();
+  }
+});
+
+test("watch a Recovery thread and reuse sourced memory from another tab in a new call", async ({
+  page,
+}, info) => {
+  const { root, peer, read, dispose } = await openPair(page);
+  try {
+    const before = await read();
+    await root.getByLabel("Tasks and memory").click();
+    await root.getByText("+ Watch thread").click();
+    await root.getByLabel("Choose thread").selectOption("worker");
+    await expect(root.getByText("needs input", { exact: true })).toBeVisible();
+    await root.getByLabel("Close workspace").click();
+    await expect(root.getByLabel("Tasks and memory")).toContainText("1");
+    await peer.getByLabel("Tasks and memory").click();
+    await peer.getByText("Memory 0", { exact: true }).click();
+    await peer.getByText("+ Add material").click();
+    await peer.getByLabel("Material title").fill("Recovery · Цена");
+    await peer.getByLabel("Source", { exact: true }).fill("Synthetic run A");
+    await peer
+      .getByLabel("Material text")
+      .fill("В 2 из 4 случаев после поиска запрос вернулся к модели.");
+    await peer.getByText("Save material").click();
+    await expect(peer.getByText("Memory 1", { exact: true })).toBeVisible();
+    await root.getByLabel("Tasks and memory").click();
+    await root.getByText("Memory 1", { exact: true }).click();
+    await expect(root.getByText("Recovery · Цена")).toBeVisible();
+    await root.screenshot({ path: info.outputPath("memory.png") });
+    await root.getByLabel("Close workspace").click();
+    const { command, draw } = await call(page, undefined, true);
+    const found = await command({
+      action: "memory",
+      edit: { action: "search", query: "после поиска" },
+    });
+    const id = found.items![0].id;
+    const note = {
+      kind: "note",
+      title: "Цена",
+      text: "2 из 4",
+      source: "memory:" + id,
+      quote: "2 из 4",
+      target: "model",
+      side: "auto",
+    } as const;
+    expect((await draw("put", ["price"], [note])).ok).toBe(false);
+    expect(
+      (await command({ action: "memory", edit: { action: "read", id } })).body,
+    ).toContain("2 из 4");
+    expect(await read()).toEqual(before);
+    await expect(root.locator("[data-drawing]")).toHaveCount(0);
+    expect((await draw("put", ["price"], [note])).ok).toBe(true);
+    expect((await draw("preview_save", ["price"])).ok).toBe(true);
+    await root
+      .getByRole("button", { name: "Save to map", exact: true })
+      .click();
+    await expect.poll(async () => (await read()).rev).toBe(before.rev + 1);
+    await expect(peer.locator('[data-card="note"]')).toContainText("2 из 4");
   } finally {
     await dispose();
   }

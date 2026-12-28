@@ -19,6 +19,7 @@ import { useScene } from "./use-scene";
 import { useSpeech } from "./use-speech";
 import { useVoice, VoiceControls } from "./voice/voice";
 import { useWidgets } from "./widgets/use-widgets";
+import { useWork } from "./work";
 
 function Board({ threadId }: { threadId: string }) {
   const isMac = navigator.platform.startsWith("Mac");
@@ -37,7 +38,7 @@ function Board({ threadId }: { threadId: string }) {
     (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
     [],
   );
-  const call = useConversation(visible);
+  const call = useConversation(visible, threadId);
   const speech = useSpeech(report);
   const voice = useVoice(threadId, visible, report);
   const { scene, connected, send } = useScene({
@@ -81,6 +82,15 @@ function Board({ threadId }: { threadId: string }) {
   const active = draft.scene.nodes.find(
     (n) => n.id === selected && n.parent === level.id,
   );
+  const work = useWork({
+    board: threadId,
+    visible,
+    channel: call.canvas,
+    focus: active?.id,
+    nodes: children.map((n) => n.id),
+    select,
+    ink,
+  });
   async function addVector() {
     if (!scene || !sample) return;
     const node = placeSample(sample, level.id, children);
@@ -190,6 +200,7 @@ function Board({ threadId }: { threadId: string }) {
         </div>
         {!sample && (
           <>
+            {work.trigger}
             <Tool
               icon="Undo"
               title={isMac ? "Undo · ⌘Z" : "Undo · Ctrl+Z"}
@@ -296,6 +307,7 @@ function Board({ threadId }: { threadId: string }) {
           </div>
         )}
       </div>
+      {!sample && work.tray}
       <div className="flux-bottom" data-live={call.active}>
         {!call.active && (
           <>

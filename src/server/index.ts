@@ -5,12 +5,13 @@ import { z } from "zod";
 
 import { vectors } from "../shared/examples/vectors";
 import { type Patch, patch } from "../shared/scene";
+import { material, memoryCommand, thread } from "../shared/work";
 import { registerBrowser } from "./browser";
 import { registerConversation } from "./conversation";
 import { board, type HistoryStep, historyStep, sceneStore } from "./history";
-
-const thread = z.string().regex(/^[A-Za-z0-9_-]{1,120}$/);
+import { createWork, workContract } from "./work";
 export const rpcContract = defineRpcContract({
+  ...workContract,
   voiceConfigured: { input: z.null(), output: z.boolean() },
   read: { input: thread, output: board },
   patch: {
@@ -37,10 +38,21 @@ export const rpcContract = defineRpcContract({
 export default function plugin(bb: BbPluginApi) {
   const { read, state, commit, remove } = sceneStore(bb.storage);
   bb.events.on("thread.deleted", ({ thread }) => remove(thread.id));
+  const work = createWork(bb);
   registerBrowser(bb, read);
   const voiceConfigured = registerConversation(bb);
 
   function write(threadId: string, edit: Patch | HistoryStep) {
+    if ("addAnnotations" in edit)
+      for (const group of edit.addAnnotations ?? [])
+        for (const p of group.parts) {
+          if (
+            p.kind === "note" &&
+            p.source.startsWith("memory:") &&
+            !work.read(threadId, p.source.slice(7)).body.includes(p.quote)
+          )
+            throw Error("Quote does not match the saved material.");
+        }
     const next = commit(threadId, edit);
     if (next.rev === edit.rev) return next;
     bb.realtime.publish("change:" + threadId, {
@@ -76,6 +88,7 @@ export default function plugin(bb: BbPluginApi) {
     for (const task of pending.values()) task.finish();
   });
   bb.rpc.register(rpcContract, {
+    ...work.rpc,
     voiceConfigured,
     read: async (threadId) => state(threadId),
     history: async ({ threadId, edit }) => write(threadId, edit),
@@ -90,6 +103,16 @@ export default function plugin(bb: BbPluginApi) {
     name: "flux",
     summary: "Manage the shared canvas for this thread. See the Flux skill.",
     commands: [
+      {
+        name: "remember",
+        summary: "Store a sourced material outside map history",
+        usage: "bb flux remember '<JSON>'",
+      },
+      {
+        name: "memory",
+        summary: "Find or read this map’s materials",
+        usage: "bb flux memory [query] | memory --id ID [offset]",
+      },
       {
         name: "vector",
         summary:
@@ -115,6 +138,26 @@ export default function plugin(bb: BbPluginApi) {
     async run(argv, ctx) {
       const threadId = thread.parse(ctx.threadId);
       const [cmd, arg] = argv;
+      if (cmd === "remember" && argv.length === 2) {
+        const id = work.publish(
+          threadId,
+          threadId,
+          "agent",
+          material.parse(JSON.parse(arg)),
+        );
+        return { exitCode: 0, stdout: JSON.stringify({ id }) };
+      }
+      if (cmd === "memory") {
+        const result = work.memory(
+          threadId,
+          memoryCommand.parse(
+            arg === "--id"
+              ? { action: "read", id: argv[2], offset: Number(argv[3] ?? 0) }
+              : { action: "search", query: arg, offset: Number(argv[2] ?? 0) },
+          ),
+        );
+        return { exitCode: 0, stdout: JSON.stringify(result) };
+      }
       if (cmd === "vector" && argv.length <= 2) {
         const result = arg
           ? vectors.find((v) => v.id === arg)
