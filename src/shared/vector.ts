@@ -3,10 +3,7 @@ import { z } from "zod";
 // Scene data describes geometry only. SVG tags, references and styles belong to the renderer.
 export const drawingId = z
   .string()
-  .regex(
-    /^[A-Za-z0-9_-]{1,48}$/,
-    "Use 1–48 ASCII letters, digits, _ or - for the ID.",
-  );
+  .regex(/^[A-Za-z0-9_-]+$/, "Use ASCII letters, digits, _ or - for the ID.");
 const coordinate = z.number().min(-10000).max(10000);
 const size = z.number().positive().max(10000);
 const alpha = z.number().min(0).max(1);
@@ -98,7 +95,7 @@ const shape = z.discriminatedUnion("type", [
   style.extend({
     type: z.literal("text"),
     ...position,
-    text: z.string().min(1).max(160),
+    text: z.string().min(1),
     size: z.number().min(4).max(256).optional(),
     anchor: z.enum(["start", "middle", "end"]).optional(),
     bold: z.boolean().optional(),
@@ -144,8 +141,8 @@ const layer = z.strictObject({
   id: drawingId,
   ...position,
   rotate: z.number().optional(),
-  shapes: z.array(shape).min(1).max(160),
-  animations: z.array(animation).max(6).optional(),
+  shapes: z.array(shape).min(1),
+  animations: z.array(animation).optional(),
 });
 
 export const vectorFields = {
@@ -155,17 +152,11 @@ export const vectorFields = {
   layers: z
     .array(layer)
     .min(1)
-    .max(48)
     .superRefine((layers, ctx) => {
       if (new Set(layers.map((l) => l.id)).size !== layers.length)
         ctx.addIssue({
           code: "custom",
           message: "Layer IDs must be unique within a node",
-        });
-      if (layers.reduce((sum, l) => sum + l.shapes.length, 0) > 256)
-        ctx.addIssue({
-          code: "custom",
-          message: "A vector node can contain up to 256 shapes",
         });
     }),
 };

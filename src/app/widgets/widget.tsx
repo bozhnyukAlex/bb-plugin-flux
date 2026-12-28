@@ -93,7 +93,6 @@ function Field({
           inputMode={c.type === "number" ? "decimal" : "text"}
           autoComplete="off"
           spellCheck={false}
-          maxLength={80}
           value={value}
           onChange={(e) => change(e.currentTarget.value)}
         />

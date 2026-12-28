@@ -70,8 +70,8 @@ export function useWork({
     if (visible) void refresh();
   });
   useEffect(() => {
-    channel?.setWorkspace(data, focus);
-  }, [channel, data, focus]);
+    channel?.setWorkspace(data);
+  }, [channel, data]);
   const pending = data.tasks.filter((t) => t.status === "needs input").length;
   const active = data.tasks.filter((t) =>
     [
@@ -437,18 +437,22 @@ function Memory({
       clearTimeout(timer);
     };
   }, [query, board, rpc, data.materials]);
-  async function read(h: Heading) {
+  async function readBody(id: string) {
     let body = "",
       offset: number | undefined = 0;
     while (offset !== undefined) {
       const page: { items?: Heading[]; body?: string; next?: number } =
         await rpc.call("memory", {
           board,
-          command: { action: "read", id: h.id, offset },
+          command: { action: "read", id, offset },
         });
       body += page.body;
       offset = page.next;
     }
+    return body;
+  }
+  async function read(h: Heading) {
+    const body = await readBody(h.id);
     confirm(false);
     change({
       title: h.title,
@@ -539,16 +543,13 @@ function Memory({
             <button
               type="button"
               disabled={busy || !valid}
-              title="Use the first lines of the saved text"
+              title="Use the saved material as a note"
               onClick={() =>
                 void act(async () => {
-                  const { body } = await rpc.call("memory", {
-                    board,
-                    command: { action: "read", id },
-                  });
-                  if (!body || !edit.body.startsWith(body))
+                  const body = await readBody(id);
+                  if (edit.body !== body)
                     throw Error("Save edits before drawing.");
-                  const text = body.slice(0, 120).trim();
+                  const text = body.trim();
                   ink.manual();
                   ink.run(
                     {

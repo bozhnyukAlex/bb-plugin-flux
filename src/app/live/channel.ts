@@ -12,7 +12,8 @@ type WorkCommand = Extract<
 >;
 type View = {
   key: string;
-  context: object;
+  context: { selected?: string | null; [key: string]: unknown };
+  title?: (id: string) => string | undefined;
   details: () => object;
   run: (command: Exclude<CanvasRequest["command"], WorkCommand>) => {
     info?: object;
@@ -52,41 +53,50 @@ export class CanvasChannel {
     },
   ) {}
 
-  private brief?: object;
-  private excerpts = new Map<string, Set<string>>();
-  setWorkspace(data: Workspace, focus?: string) {
+  private workspace?: Workspace;
+  private excerpts = new Map<string, Map<number, string>>();
+  setWorkspace(data: Workspace) {
     if (!this.work || this.closed) return;
-    const relevant = data.materials.filter(
-      (h) => focus && h.targets.includes(focus),
-    );
-    const headers = [...new Set([...data.materials.slice(0, 1), ...relevant])];
-    this.brief = {
-      tasks: data.tasks.map(({ run, title, status, outcome, materialId }) => ({
-        run,
-        title,
-        status,
-        outcome,
-        materialId,
-      })),
-      memory: {
-        count: data.materials.length,
-        recent: headers
-          .slice(0, 5)
-          .map(({ id, title, targets, run, final }) => ({
-            id,
-            title,
-            targets,
-            run,
-            final,
-          })),
-      },
-    };
+    this.workspace = data;
     this.publish(false);
   }
+
+  private workSummary() {
+    if (!this.workspace) return;
+    const { tasks, materials } = this.workspace;
+    const selected = this.view?.context.selected,
+      pointing = this.referenced?.pointing;
+    const related = ({ targets }: { targets: string[] }) =>
+      targets.some((id) => id === selected || id === pointing);
+    return {
+      tasks: {
+        total: tasks.length,
+        related: tasks.filter(related).length,
+        needsInput: tasks.filter((t) => t.status === "needs input").length,
+        complete: tasks.filter((t) => t.outcome === "complete").length,
+      },
+      memory: {
+        count: materials.length,
+        related: materials.filter(related).length,
+        latest: materials[0]?.id,
+      },
+    };
+  }
   canQuote(source: string, quote: string) {
-    return [...(this.excerpts.get(source) ?? [])].some((body) =>
-      body.includes(quote),
-    );
+    const pages = this.excerpts.get(source);
+    if (!pages) return false;
+    // A quote can cross adjacent pages, but never a gap in the text read.
+    let text = "",
+      end = 0;
+    for (const [offset, body] of [...pages].sort(([a], [b]) => a - b)) {
+      if (offset > end) {
+        if (text.includes(quote)) return true;
+        text = "";
+      }
+      text += body.slice(Math.max(0, end - offset));
+      end = Math.max(end, offset + body.length);
+    }
+    return text.includes(quote);
   }
   get images() {
     return allowsImages(this.access);
@@ -94,11 +104,13 @@ export class CanvasChannel {
 
   bind(view: View) {
     if (this.closed) return;
-    const changed = this.view?.key !== view.key;
+    const moved = this.view?.key !== view.key;
+    const changed =
+      moved || this.view?.context.selected !== view.context.selected;
     if (changed) {
       this.view?.cancelCamera();
       this.version++;
-      this.pointing = undefined;
+      if (moved) this.pointing = undefined;
       this.referenced = undefined;
     }
     this.view = view;
@@ -113,27 +125,22 @@ export class CanvasChannel {
   private current() {
     return JSON.stringify({
       ...(this.referenced ?? { pointing: null }),
-      ...this.brief,
       ...this.view?.context,
+      pointingTitle:
+        this.referenced && this.view?.title?.(this.referenced.pointing),
+      ...this.workSummary(),
     });
   }
-  private publish(full: boolean) {
+  private publish(force: boolean) {
     clearTimeout(this.timer);
     if (!this.view || this.closed) return;
     const context = this.current();
-    if (!full && this.context === context) return;
+    if (!force && this.context === context) return;
     this.context = context;
     this.send({
       type: "view",
       version: this.version,
-      text: full
-        ? JSON.stringify({
-            ...(this.referenced ?? { pointing: null }),
-            ...this.brief,
-            ...this.view.context,
-            ...this.view.details(),
-          })
-        : context,
+      text: context,
     });
   }
 
@@ -178,7 +185,11 @@ export class CanvasChannel {
       if (!this.view || version !== this.version)
         throw Error("Stale action. Inspect the new view.");
       if (command.action === "tasks" || command.action === "memory") {
-        if (command.action === "tasks" && this.work?.rights !== "agents")
+        if (
+          command.action === "tasks" &&
+          command.edit.action !== "list" &&
+          this.work?.rights !== "agents"
+        )
           throw Error("BB tasks disabled.");
         if (!this.work) throw Error("Memory disabled.");
         const data = await this.work.execute(command);
@@ -190,8 +201,8 @@ export class CanvasChannel {
           typeof data.body === "string"
         ) {
           const key = memorySource(command.edit.id);
-          const parts = this.excerpts.get(key) ?? new Set<string>();
-          parts.add(data.body);
+          const parts = this.excerpts.get(key) ?? new Map<number, string>();
+          parts.set(command.edit.offset ?? 0, data.body);
           this.excerpts.set(key, parts);
         }
         this.send({
@@ -253,6 +264,7 @@ export class CanvasChannel {
         ...feedback,
         ...(this.referenced ?? { pointing: null }),
         ...this.view.context,
+        ...(updated && this.workSummary()),
         ...(updated ? this.view.details() : result.info),
       });
     } catch (error) {

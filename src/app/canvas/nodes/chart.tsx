@@ -4,15 +4,26 @@ import type { Item } from "../../../shared/scene";
 import { mono, shorten } from "../labels";
 import { ink } from "../palette";
 
+export function chartPoints(values: number[]) {
+  let low = Infinity,
+    high = -Infinity;
+  for (const value of values) {
+    low = Math.min(low, value);
+    high = Math.max(high, value);
+  }
+  // Opposite finite extremes can have an infinite difference.
+  const scale = Number.isFinite(high - low) ? 1 : 0.5;
+  const span = high * scale - low * scale;
+  return values.map((value, i) => ({
+    x: -126 + (252 * i) / (values.length - 1),
+    y: 49 - (span === 0 ? 22 : 47 * ((value * scale - low * scale) / span)),
+  }));
+}
+
 export function Chart({ n }: { n: Extract<Item, { kind: "chart" }> }) {
   const id = useId(),
     [hover, setHover] = useState<number | null>(null);
-  const low = Math.min(...n.values),
-    high = Math.max(...n.values);
-  const pts = n.values.map((v, i) => ({
-    x: -126 + (252 * i) / (n.values.length - 1),
-    y: 49 - (high === low ? 22 : (47 * (v - low)) / (high - low)),
-  }));
+  const pts = chartPoints(n.values);
   const line = "M" + pts.map((p) => p.x + "," + p.y).join(" L");
   const index = Math.min(hover ?? pts.length - 1, pts.length - 1);
   const point = pts[index];

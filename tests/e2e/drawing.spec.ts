@@ -896,7 +896,18 @@ test("watch a Recovery thread and reuse sourced memory from another tab in a new
     const { command, draw, context } = await call(page);
     await expect
       .poll(() => context().tasks)
-      .toMatchObject([{ title: "Recovery · Price", status: "needs input" }]);
+      .toMatchObject({ total: 1, needsInput: 1 });
+    expect(JSON.stringify(context())).not.toContain("Recovery · Price");
+    const listed = await command({
+      action: "tasks",
+      request: "read-only",
+      edit: { action: "list" },
+    });
+    expect(listed).toMatchObject({
+      ok: true,
+      tasks: [{ title: "Recovery · Price", status: "needs input" }],
+    });
+    expect(JSON.stringify(listed)).not.toContain('"step":');
     const found = await command({
       action: "memory",
       edit: { action: "search", query: "после поиска" },

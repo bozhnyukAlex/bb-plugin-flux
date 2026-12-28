@@ -320,7 +320,11 @@ test("embedded Chrome supports input, scrolling, resizing without reloading and 
     res.setHeader("X-Frame-Options", "DENY");
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     if (req.url === "/next") {
-      res.end('<body style="background:#0000ff">Next</body>');
+      res.end(`<body style="background:#0000ff"><input autofocus><script>
+        document.querySelector('input').oninput = e => {
+          if(e.target.value === 'x'.repeat(100001)+'конец') document.body.style.background='#00ff00'
+        }
+      </script></body>`);
       return;
     }
     if (req.url === "/") visits++;
@@ -426,6 +430,18 @@ test("embedded Chrome supports input, scrolling, resizing without reloading and 
     await expect.poll(color).toBe(1);
     await root.getByLabel("Go forward").click();
     await expect.poll(color).toBe(2);
+    await canvas.evaluate((el) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", "x".repeat(100001) + "конец");
+      el.dispatchEvent(
+        new ClipboardEvent("paste", {
+          clipboardData,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    await expect.poll(color).toBe(1);
     await root.getByLabel("Close window").click();
     await expect(canvas).toHaveCount(0);
     expect(flux.current.nodes).toHaveLength(0);

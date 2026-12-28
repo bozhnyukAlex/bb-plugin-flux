@@ -254,6 +254,30 @@ test("provider failures are sanitized and never cause a second connection", asyn
   }
 });
 
+test.each(models)("an active %s call survives 30 minutes", async (model) => {
+  const h = setup();
+  try {
+    vi.useFakeTimers();
+    const settings = { ...defaultPreferences, model };
+    await h.behavior.callRpc("saveVoiceSettings", settings);
+    const client = await h.behavior.experimental_openWebSocket(
+      "/conversation?" + new URLSearchParams(voiceChoice(settings)),
+    );
+    sockets[0].emit(
+      model === "gpt-live-1.2" ? "session.started" : "session.updated",
+    );
+    for (let i = 0; i < 31; i++) {
+      await client.receive(JSON.stringify({ type: "audio", pcm }));
+      vi.advanceTimersByTime(60000);
+    }
+    expect(client.closeCalls).toHaveLength(0);
+    expect(sockets[0].readyState).toBe(1);
+    await client.close();
+  } finally {
+    await h.lifecycle.dispose();
+  }
+});
+
 test("timeout and silence release the upstream socket", async () => {
   const h = setup();
   try {
@@ -473,7 +497,7 @@ test("settings keep the API key private and reject invalid combinations", async 
 });
 
 test.each(models)(
-  "saved canvas mode exposes memory but no agent tools to %s",
+  "saved canvas mode exposes memory and read-only task listing to %s",
   async (model) => {
     const h = setup();
     try {
@@ -494,7 +518,9 @@ test.each(models)(
       api.onopen!();
       const session = JSON.stringify(api.sent[0]);
       expect(session).toContain('"name":"memory"');
-      expect(session).not.toContain('"name":"tasks"');
+      expect(session).toContain('"name":"tasks"');
+      expect(session).toContain('"const":"list"');
+      expect(session).not.toContain('"send_message"');
       expect(session).not.toContain('"snapshot"');
       await client.close();
     } finally {

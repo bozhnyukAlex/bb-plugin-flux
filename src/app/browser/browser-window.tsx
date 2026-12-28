@@ -224,7 +224,7 @@ export function BrowserWindow({
               e.stopPropagation();
               send(socket.current, {
                 type: "text",
-                text: e.clipboardData.getData("text/plain").slice(0, 16384),
+                text: e.clipboardData.getData("text/plain"),
               });
             }}
           />

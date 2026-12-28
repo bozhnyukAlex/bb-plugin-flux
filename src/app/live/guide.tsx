@@ -149,9 +149,27 @@ export function useGuide({
     const { nodes, links, children, path, cases } = data;
     const selection = selected && nodes.has(selected) ? selected : undefined;
     channel.bind({
-      key: JSON.stringify([ink.draft.source.key, selected]),
+      key: ink.draft.source.key,
+      title: (id) =>
+        nodes.get(id)?.title ?? ink.visible.find((a) => a.id === id)?.title,
       context: {
         selected: selection ?? null,
+        selectedDrawing: ink.panel?.focus ?? null,
+        level: level.id ?? null,
+        shown: guide
+          ? { action: guide.action, current: current?.id, paused: guide.paused }
+          : null,
+        scenarios: cases.map(({ id, active, ambiguous }) => ({
+          id,
+          active,
+          ambiguous,
+        })),
+        draft: ink.draft.stale ? "stale" : !!ink.draft.patch,
+        levelTitle: path.at(-1),
+        selectedTitle: selection ? nodes.get(selection)?.title : undefined,
+      },
+      details: () => ({
+        ...data.describe(selection),
         mapDraft: ink.draft.stale
           ? "stale"
           : ink.draft.patch
@@ -183,8 +201,6 @@ export function useGuide({
               : p,
           ),
         })),
-        path,
-        cases,
         shown: guide
           ? {
               action: guide.action,
@@ -194,8 +210,7 @@ export function useGuide({
             }
           : null,
         inFrame: data.inFrame(camera.cam, camera.size),
-      },
-      details: () => data.describe(selection),
+      }),
       cancelCamera,
       pause: () => {
         if (trace) control("pause");
@@ -335,9 +350,15 @@ export function useGuide({
     if (!(target instanceof Element)) return channel?.point();
     const id =
       target.closest("[data-drawing]")?.getAttribute("data-drawing") ??
-      target.closest("[data-node]")?.getAttribute("data-node");
+      target.closest("[data-node]")?.getAttribute("data-node") ??
+      target.closest("[data-link]")?.getAttribute("data-link");
     const part = target.closest("[data-mark]")?.getAttribute("data-part");
-    if (id && (data?.nodes.has(id) || ink.visible.some((a) => a.id === id)))
+    if (
+      id &&
+      (data?.nodes.has(id) ||
+        data?.links.has(id) ||
+        ink.visible.some((a) => a.id === id))
+    )
       channel?.point(id, part == null ? undefined : Number(part));
     else channel?.point();
   };

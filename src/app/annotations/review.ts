@@ -173,7 +173,8 @@ export function reviewDrawing(map: SVGSVGElement, drawing: Annotation) {
     const vector = mark.querySelector("svg");
     const model = drawing.parts[Number(mark.dataset.part)];
     if (vector && model.kind === "vector")
-      warnings.push(...inspectVector(vector, mark.dataset.part!, model));
+      for (const warning of inspectVector(vector, mark.dataset.part!, model))
+        warnings.push(warning);
     // A group's bounds can include both clipped artwork and selection handles.
     // Only the SVG viewport can extend past the map in the rendered image.
     const matrix = vector?.getScreenCTM();

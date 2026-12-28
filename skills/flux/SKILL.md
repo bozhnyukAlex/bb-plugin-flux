@@ -21,8 +21,8 @@ When working in a dedicated Flux task, publish to its originating map via the na
 - Every command that changes nodes, links or saved drawings adds one step to the thread’s shared undo history (macOS ⌘Z / ⇧⌘Z, Windows and Linux Ctrl+Z / Ctrl+Shift+Z). Send each visible stage of a drawing separately. Editing an element after an undo clears redo. If the user undoes a step, do not restore it automatically.
 - Voice can preview structural changes on one level. While a map draft is open, a call sees the proposed nodes and connections. BB commands and ordinary captures see the committed map. The user can discard it or click **Accept** to commit the whole change as a single undo step.
 - Voice calls can draw local drafts. Only confirmed drawings appear in `annotations` in the shared scene. Each group belongs to a level and scenario. Each mark may have its own color. Use the group title for a short human-readable name. Proposed links are dashed. Clicking a mark selects its group on the map. Sketch paths and illustrations are separate from graph links. A vector annotation uses the same geometry as a vector node, with a target ID (empty for standalone), side (including `overlay`) and mode (`explanation` or `hypothesis`). Illustrations and sketches sit directly on the map. Their center (`x`, `y`) is in map units, relative to the anchor when attached. Use `scale` for uniform resizing without changing local geometry. Moving a node preserves drawings. Removing an anchor, changing its scenario definition or invalidating a quote removes affected groups in the same undo step. To remove an explicitly requested saved drawing, pass its group ID in `removeAnnotations`.
-- All other fields are optional. Use `title` and `source` for the map’s title and data source. When you finish a request, update `say` with a short English summary of up to 240 characters. Flux reads it aloud only when speech is on.
-- `nodes` and `links` add or fully replace objects by ID. Use `move` to change only coordinates. Use `drop` to remove IDs along with their descendants and links. IDs must be unique across all levels, nodes, and links. Use 1–48 ASCII letters, digits, hyphens, or underscores.
+- All other fields are optional. Use `title` and `source` for the map’s title and data source. When you finish a request, update `say` with a short English summary. Flux reads it aloud only when speech is on.
+- `nodes` and `links` add or fully replace objects by ID. Use `move` to change only coordinates. Use `drop` to remove IDs along with their descendants and links. IDs must be unique across all levels, nodes, and links. Use ASCII letters, digits, hyphens, or underscores.
 
 On an empty map, add an API and a database, then move the database and remove the link.
 
@@ -31,7 +31,7 @@ bb flux patch '{"rev":0,"title":"Calls","source":"Example","nodes":[{"id":"api",
 bb flux patch '{"rev":1,"move":[{"id":"db","x":340,"y":90}],"drop":["query"]}'
 ```
 
-Choose a node kind from `client|service|database|compute|function|class|chart|table|browser|vector|widget` and a color from `mint|ice|gold|violet|rose`. Coordinates specify the center, with positive x to the right and positive y down. Allow 210×205 for a standard node, 300×185 for a chart, and another 70–120 units between nodes. Keep titles short. Links can have a `label` of up to 24 characters and a `motion` of `flow`, `fast`, or `still`.
+Choose a node kind from `client|service|database|compute|function|class|chart|table|browser|vector|widget` and a color from `mint|ice|gold|violet|rose`. Coordinates specify the center, with positive x to the right and positive y down. Allow 210×205 for a standard node, 300×185 for a chart, and another 70–120 units between nodes. Keep titles short. Links can have a `label` and a `motion` of `flow`, `fast`, or `still`.
 
 ## Interactive widgets
 
@@ -61,7 +61,7 @@ Compose a `widget` in `nodes` for local demos. A button can set several variable
 }
 ```
 
-- Declare 1–32 variables in `initial`. Names start with an ASCII letter and contain up to 40 letters, digits or underscores. Values are strings (up to 80 characters, including numeric input) or formulas `[op, left, right]`. Use `+`, `-`, `*` or `/` with two scalar variable names or numeric constants. Formulas cannot reference other formulas. No code, markup, network requests or agent calls.
+- Declare 1–32 variables in `initial`. Names start with an ASCII letter and contain letters, digits or underscores. Values are strings (including numeric input) or formulas `[op, left, right]`. Use `+`, `-`, `*` or `/` with two scalar variable names or numeric constants. Formulas cannot reference other formulas. No code, markup, network requests or agent calls.
 - Use 1–12 rows of 1–6 equal-width controls. Set `width` to an integer from 220 to 1600, at least 24 + 60 per column. Prefer 140 per input. Omit height. Allow 56 units plus 76 per row, or 52 for a row of just buttons, toggles and labels.
 - Give each control a short `label`. Use `type:"label"` for static text, `button` with `set` for assignments, and `output` with `bind` to display a variable. Each scalar can have one input bound to it. Choose `text`, `number`, `slider` (integer `min` and `max` within ±1000000), `select` (2–32 distinct string `options`) or `toggle` (distinct `on` and `off` strings). Keep initial and button values valid for that input.
 
@@ -105,8 +105,8 @@ Input stays local to the panel. Moving and navigating preserve it. Reset (↻), 
 ## Nested diagrams and charts
 
 - Give each child a `parent` ID. Coordinates are local to the level. Nest as deeply as needed. Only link siblings. Use the parent’s `inside` field to describe the diagram or cite its source. Preserve the parent’s other fields when replacing it in `nodes`. Zoom in over a node or click its badge to open it. Zoom out to return.
-- For an ER diagram, use `kind: "table"` and 1–100 entries in `columns`. Each column has a `name`, a `type`, an optional `key` (`PK`, `UQ`, or `FK`), and an optional `nullable` flag (default `false`). Allow 398 units of width and 68 + 25 × row count for height. Set `fromColumn` or `toColumn` or both to connect specific columns. Use a labeled dashed link with `motion: "still"` for a logical relationship. Mark a foreign key only if the constraint exists. Verify columns against models and migrations.
-- For a chart, include fields such as `"unit":"ms","values":[12,15,14],"start":"10:00","end":"10:02"`. Supply 2–480 evenly spaced samples. Use the requested source through an available tool such as Grafana MCP. Label the source, time range, environment, and snapshot status. Identify sample data and distinguish code dependencies from observed traffic. Keep secrets out of the scene.
+- For an ER diagram, use `kind: "table"` and one or more entries in `columns`. Each column has a `name`, a `type`, an optional `key` (`PK`, `UQ`, or `FK`), and an optional `nullable` flag (default `false`). Allow 398 units of width and 68 + 25 × row count for height. Set `fromColumn` or `toColumn` or both to connect specific columns. Use a labeled dashed link with `motion: "still"` for a logical relationship. Mark a foreign key only if the constraint exists. Verify columns against models and migrations.
+- For a chart, include fields such as `"unit":"ms","values":[12,15,14],"start":"10:00","end":"10:02"`. Supply at least two evenly spaced samples. Use the requested source through an available tool such as Grafana MCP. Label the source, time range, environment, and snapshot status. Identify sample data and distinguish code dependencies from observed traffic. Keep secrets out of the scene.
 
 ## Check the layout
 
@@ -172,7 +172,7 @@ This sensor has a stationary body and a signal that rotates around the center.
 }
 ```
 
-Use integers from 16 to 4096 for `width` and `height`. The origin is at the center. Flux clips everything outside the bounds. Use `title` to name the node and a `text` shape for a visible label. Stack 1–48 layers from bottom to top. Each layer needs a unique ID within the node. Optional layer coordinates `x` and `y` shift its local origin. Layer `rotate` sets the initial angle in degrees around that origin. To spin in place, center the shapes on local (0,0) and position the layer at the desired pivot. Use 1–160 shapes per layer, up to 256 per node.
+Use integers from 16 to 4096 for `width` and `height`. The origin is at the center. Flux clips everything outside the bounds. Use `title` to name the node and a `text` shape for a visible label. Stack one or more layers from bottom to top. Each layer needs a unique ID within the node. Optional layer coordinates `x` and `y` shift its local origin. Layer `rotate` sets the initial angle in degrees around that origin. To spin in place, center the shapes on local (0,0) and position the layer at the desired pivot. Include at least one shape per layer.
 
 ### Shapes and styles
 
@@ -227,7 +227,7 @@ This 280 × 160 illustration uses one layer. Run `bb flux vector traffic`, `exch
 
 ### Animation
 
-Add up to six looping `animations` per layer. Flux applies them in list order, from outermost to innermost. Each needs a `type` and a `duration` in seconds (0.2–600). Optionally set `offset` to the starting time in seconds and `smooth:true` for easing.
+Add looping `animations` per layer. Flux applies them in list order, from outermost to innermost. Each needs a `type` and a `duration` in seconds (0.2–600). Optionally set `offset` to the starting time in seconds and `smooth:true` for easing.
 
 Animations move the entire layer. Keep labels and tracks separate from travellers. For a circular orbit, place the layer at the pivot, offset the circle by its orbital radius and rotate through 360°. For a custom path, centre the traveller at local (0,0) and put the starting point in `follow.path` only. A single move has zero travel distance. See `bb flux vector sonar` for scale with fading, `pendulum` for a swinging pivot, `eclipse` for a transit and `charge` for staggered motion.
 

@@ -5,6 +5,7 @@ import {
 import { expect, test } from "vitest";
 
 import { fit, route, zoom } from "../../src/app/canvas/geometry";
+import { chartPoints } from "../../src/app/canvas/nodes/chart";
 import plugin from "../../src/server";
 import { board } from "../../src/server/history";
 import { demo } from "../../src/shared/examples/demo";
@@ -260,15 +261,65 @@ test("vector layers reject markup, external resources and invalid effects", () =
       { type: "translate", duration: 2, values: [1, 2] },
       { type: "opacity", duration: 2, values: [0, 10] },
     ].map((effect) => [{ ...layer, animations: [effect] }]),
-    [
-      { ...layer, shapes: Array(160).fill(circle) },
-      { ...layer, id: "b", shapes: Array(100).fill(circle) },
-    ],
+    [{ ...layer, shapes: [] }],
   ]) {
     expect(
       patch.safeParse({ rev: 0, nodes: [{ ...base, layers }] }).success,
     ).toBe(false);
   }
+});
+
+test("large layers, tables and long labels round trip without cutting the content", () => {
+  const title = "Подробный заголовок ".repeat(80).trim();
+  const id = "relation_".repeat(12);
+  const layers = Array.from({ length: 49 }, (_, i) => ({
+    id: "layer_" + i,
+    shapes: Array(i ? 2 : 161).fill({ type: "text", text: title }),
+    animations: Array(7).fill({ type: "rotate", duration: 1, values: [0, 1] }),
+  }));
+  const columns = Array.from({ length: 101 }, (_, i) => ({
+    name: title + i,
+    type: title,
+  }));
+  const edit = patch.parse({
+    rev: 0,
+    title,
+    source: title,
+    say: title,
+    nodes: [
+      { ...vectors[0], id, title, layers },
+      { id: "table", kind: "table", x: 0, y: 0, color: "ice", title, columns },
+    ],
+    links: [
+      {
+        id: "edge",
+        from: id,
+        to: "table",
+        toColumn: title + 100,
+        label: title,
+      },
+    ],
+  });
+  const result = apply(empty, edit);
+  expect(result).toMatchObject({ title, source: title, say: title });
+  expect(result.links[0].label).toBe(title);
+  expect(result.nodes[0]).toMatchObject({ id, layers });
+  expect(result.nodes[1]).toMatchObject({ columns });
+});
+
+test("chart and camera bounds do not depend on the engine argument limit", () => {
+  const values = Array<number>(150000).fill(0);
+  values[0] = -Number.MAX_VALUE;
+  values[values.length - 1] = Number.MAX_VALUE;
+  const chart = patch.parse({ rev: 0, nodes: [{ ...first.nodes[4], values }] })
+    .nodes![0];
+  if (chart.kind !== "chart") throw Error("Expected chart");
+  const points = chartPoints(chart.values);
+  expect(points[0]).toEqual({ x: -126, y: 49 });
+  expect(points.at(-1)).toEqual({ x: 126, y: 2 });
+  expect(points[1].y).toBe(25.5);
+  const size = { width: 700, height: 500 };
+  expect(fit(Array(150000).fill(chart), size)).toEqual(fit([chart], size));
 });
 
 test("ten agent patches can be undone and redone individually across a reload", async () => {

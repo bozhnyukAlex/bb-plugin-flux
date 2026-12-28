@@ -46,7 +46,7 @@ export function presentation(
       } else {
         changes.set(target, {
           ...changes.get(target),
-          [property]: property === "label" ? value.slice(0, 24) : value,
+          [property]: value,
         });
       }
     }

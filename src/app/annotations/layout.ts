@@ -37,7 +37,8 @@ export function diagramLayout(p: Diagram) {
     const row = depth.get(b.id) ?? rows.length;
     (rows[row] ??= []).push(b.id);
   }
-  const width = 44 + Math.max(...rows.map((row) => row.length)) * 138;
+  const width =
+    44 + rows.reduce((max, row) => Math.max(max, row.length), 0) * 138;
   const points = new Map<string, Point>();
   rows.forEach((row, i) =>
     row.forEach((id, j) =>
@@ -141,8 +142,9 @@ export function leader(from: Point, to: Point, boxes: Box[]) {
     return (
       start + " Q" + (from.x + dx * 0.32) + " " + to.y + " " + to.x + " " + to.y
     );
-  const above = Math.min(...crossed.map((b) => b.y)) - 12;
-  const below = Math.max(...crossed.map((b) => b.y + b.height)) + 12;
+  const above = crossed.reduce((min, b) => Math.min(min, b.y), Infinity) - 12;
+  const below =
+    crossed.reduce((max, b) => Math.max(max, b.y + b.height), -Infinity) + 12;
   const y =
     Math.abs(from.y - above) + Math.abs(to.y - above) <
     Math.abs(from.y - below) + Math.abs(to.y - below)

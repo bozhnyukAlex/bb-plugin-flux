@@ -23,17 +23,22 @@ export function halfHeight(n: Item) {
 
 export function fit(nodes: Item[], size: Size): Camera {
   if (!nodes.length) return { x: size.width / 2, y: size.height / 2, k: 1 };
-  const x1 = Math.min(...nodes.map((n) => n.x - halfWidth(n)));
-  const x2 = Math.max(...nodes.map((n) => n.x + halfWidth(n)));
-  const y1 = Math.min(...nodes.map((n) => n.y - halfHeight(n)));
-  const y2 = Math.max(...nodes.map((n) => n.y + halfHeight(n)));
-  const k = Math.max(
-    0.001,
-    Math.min(
-      1.7,
-      (size.width - 28) / (x2 - x1),
-      (size.height - 28) / (y2 - y1),
-    ),
+  let x1 = Infinity,
+    x2 = -Infinity,
+    y1 = Infinity,
+    y2 = -Infinity;
+  for (const n of nodes) {
+    const w = halfWidth(n),
+      h = halfHeight(n);
+    x1 = Math.min(x1, n.x - w);
+    x2 = Math.max(x2, n.x + w);
+    y1 = Math.min(y1, n.y - h);
+    y2 = Math.max(y2, n.y + h);
+  }
+  const k = Math.min(
+    1.7,
+    Math.max(1, size.width - 28) / (x2 - x1),
+    Math.max(1, size.height - 28) / (y2 - y1),
   );
   return {
     x: (size.width - (x1 + x2) * k) / 2,

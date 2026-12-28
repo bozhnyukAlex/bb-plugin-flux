@@ -4,8 +4,8 @@ import { inputError } from "./input-error";
 import type { Item, Link, WidgetNode } from "./scene";
 import { drawingId as id, vectorFields } from "./vector";
 
-const line = z.string().trim().min(1).max(120);
-const label = z.string().trim().max(64);
+const line = z.string().trim().min(1);
+const label = z.string().trim();
 const side = z.enum(["auto", "left", "right", "above", "below"]);
 
 const color = z
@@ -88,7 +88,7 @@ export const part = z.discriminatedUnion("kind", [
     title: line,
     text: line,
     source: z.string(),
-    quote: z.string().max(480),
+    quote: z.string(),
     side,
     ...pen,
   }),

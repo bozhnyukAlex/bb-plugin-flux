@@ -1,11 +1,10 @@
 import { z } from "zod";
 
 import { annotation, annotationError, scenarioDefinition } from "./annotations";
-import { vectorFields } from "./vector";
+import { drawingId as id, vectorFields } from "./vector";
 import { widgetError, widgetFields } from "./widget";
 
-const id = z.string().regex(/^[a-zA-Z0-9_-]{1,48}$/);
-const title = z.string().trim().min(1).max(64);
+const title = z.string().trim().min(1);
 const coord = z.number().min(-50000).max(50000);
 const color = z.enum(["ice", "mint", "gold", "violet", "rose"]);
 const motion = z.enum(["flow", "fast", "still"]);
@@ -36,12 +35,12 @@ const pageUrl = z
 const base = z.strictObject({
   id,
   parent: id.optional(),
-  inside: z.string().trim().min(1).max(120).optional(),
+  inside: z.string().trim().min(1).optional(),
   x: coord,
   y: coord,
   title,
   color,
-  detail: z.string().max(80).optional(),
+  detail: z.string().optional(),
 });
 const symbolNode = base.extend({
   kind: z.enum([
@@ -69,31 +68,30 @@ const node = z.discriminatedUnion("kind", [
     columns: z
       .array(
         z.strictObject({
-          name: z.string().trim().min(1).max(64),
-          type: z.string().trim().min(1).max(40),
+          name: z.string().trim().min(1),
+          type: z.string().trim().min(1),
           key: z.enum(["PK", "UQ", "FK"]).optional(),
           nullable: z.boolean().optional(),
         }),
       )
-      .min(1)
-      .max(100),
+      .min(1),
   }),
   symbolNode,
   base.extend({
     kind: z.literal("chart"),
-    unit: z.string().max(12),
-    values: z.array(z.number().min(-1e15).max(1e15)).min(2).max(480),
-    start: z.string().max(20),
-    end: z.string().max(20),
+    unit: z.string(),
+    values: z.array(z.number()).min(2),
+    start: z.string(),
+    end: z.string(),
   }),
 ]);
 const link = z.strictObject({
   id,
   from: id,
   to: id,
-  fromColumn: z.string().min(1).max(64).optional(),
-  toColumn: z.string().min(1).max(64).optional(),
-  label: z.string().max(24).optional(),
+  fromColumn: z.string().min(1).optional(),
+  toColumn: z.string().min(1).optional(),
+  label: z.string().optional(),
   motion: motion.optional(),
 });
 const revision = z.number().int().nonnegative();
@@ -121,11 +119,11 @@ export const scene = z
   .strictObject({
     rev: revision,
     title,
-    source: z.string().trim().min(1).max(96),
+    source: z.string().trim().min(1),
     nodes: z.array(node),
     links: z.array(link),
     annotations: z.array(annotation).optional(),
-    say: z.string().max(240),
+    say: z.string(),
   })
   .superRefine(({ nodes, links, annotations = [] }, ctx) => {
     const index = new Map(nodes.map((n) => [n.id, n]));

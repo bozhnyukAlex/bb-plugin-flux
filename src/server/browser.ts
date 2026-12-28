@@ -27,7 +27,7 @@ const input = z.discriminatedUnion("type", [
     dx: z.number().min(-10000).max(10000),
     dy: z.number().min(-10000).max(10000),
   }),
-  z.strictObject({ type: z.literal("text"), text: z.string().max(16384) }),
+  z.strictObject({ type: z.literal("text"), text: z.string() }),
   z.strictObject({
     type: z.literal("key"),
     key: z
@@ -183,7 +183,7 @@ export function browserWindows(directory: () => string) {
       onMessage(socket, data) {
         if (closed || !page || !stream) return;
         try {
-          if (typeof data !== "string" || data.length > 100000) throw Error();
+          if (typeof data !== "string") throw Error();
           const event = input.parse(JSON.parse(data));
           const tab = page;
           const cdp = stream;

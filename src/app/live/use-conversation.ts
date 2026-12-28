@@ -10,10 +10,23 @@ import {
   type FromCanvas,
   type FromProvider,
 } from "../../shared/conversation";
+import type { Activity } from "../../shared/work";
 import { base64FromInt16, openAudio } from "./audio";
 import { CanvasChannel } from "./channel";
 
 type Phase = "off" | "microphone" | "connecting" | "listening" | "speaking";
+
+// Only share task metadata in Canvas mode, without the BB thread's internal step text.
+function taskStatus({
+  run,
+  title,
+  status,
+  outcome,
+  materialId,
+  targets,
+}: Activity) {
+  return { run, title, status, outcome, materialId, targets };
+}
 
 function endpoint(id: string, choice: Choice) {
   const url = new URL(
@@ -153,17 +166,21 @@ export function useConversation(visible: boolean, board: string) {
                   choice.work
                     ? {
                         rights: choice.work,
-                        execute: (command) =>
-                          command.action === "tasks"
-                            ? rpc.call("tasks", {
-                                board,
-                                request: command.request,
-                                command: command.edit,
-                              })
-                            : rpc.call("memory", {
-                                board,
-                                command: command.edit,
-                              }),
+                        execute: async (command) => {
+                          if (command.action === "memory")
+                            return rpc.call("memory", {
+                              board,
+                              command: command.edit,
+                            });
+                          const result = await rpc.call("tasks", {
+                            board,
+                            request: command.request,
+                            command: command.edit,
+                          });
+                          if (choice.work === "memory" && result.tasks)
+                            return { tasks: result.tasks.map(taskStatus) };
+                          return result;
+                        },
                       }
                     : undefined,
                 );

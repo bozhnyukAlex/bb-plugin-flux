@@ -9,7 +9,10 @@ export function placeSample(
   parent: string | undefined,
   children: Item[],
 ): VectorNode {
-  const right = Math.max(...children.map((n) => n.x + halfWidth(n)));
+  const right = children.reduce(
+    (edge, n) => Math.max(edge, n.x + halfWidth(n)),
+    -Infinity,
+  );
   return {
     ...sample,
     id: sample.id + "_" + crypto.randomUUID().slice(0, 8),

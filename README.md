@@ -74,9 +74,9 @@ With map sharing on, try “Draw a thick red outline around the gateway and put 
 
 Open **Tasks and memory** in the top bar. Watch an existing BB thread from this project, optionally linked to the selected node. The tray shows BB status, pending input and the current plan step when available. Open the thread for details. Unwatching leaves the thread running.
 
-**Memory** stores searchable, versioned materials per map in Flux storage. You can add or correct a source, link a node and draft a short excerpt on it. Tasks and memory stay outside map history. Deleting a material removes its versions. Previously saved drawings keep their quoted text. Agents can use `bb flux remember` and `bb flux memory`.
+**Memory** stores searchable, versioned materials per map in Flux storage. You can add or correct a source, link a node and draft a note quoting the saved text. Tasks and memory stay outside map history. Deleting a material removes its versions. Previously saved drawings keep their quoted text. Agents can use `bb flux remember` and `bb flux memory`.
 
-In both canvas modes, the voice provider sees recent and focused material headings, linked task titles, status and result references. The assistant can search, read and save materials on the current map.
+In both canvas modes, voice updates include task and material counts and a reference to the latest material. The assistant can request the complete list of linked tasks, statuses and result references and can search, read and save materials on the current map.
 
 **New task** starts a dedicated BB thread in the map thread’s environment. **Follow up** sends new instructions to that agent. **Stop** interrupts the selected run. The BB thread keeps working if you close the tray, hang up or switch tabs. Returning to the map restores progress. **Interim** and **Result** open materials from that run. An idle thread without a final publication is marked separately.
 
@@ -84,11 +84,11 @@ Choose **Canvas + BB** to let the voice assistant start, continue and stop BB ta
 
 ### Sharing and privacy
 
-BB relays call audio to OpenAI. Sharing adds map geometry, labels, links, diagram text, visible drafts and saved drawings, selected and pointed objects, visible scenarios and requested details, including child levels. Snapshots are off by default. **Allow canvas snapshots** sends an image of the visible map, including drafts, when the assistant requests one or Flux detects a drawing issue. **Audio only** never sends snapshots and preserves your preference for the next canvas call. Web pages, form entries and BB chat are excluded. Only share diagrams you can send to OpenAI. End the call to stop sharing.
+BB relays call audio to OpenAI. Sharing sends a summary of the current level, selection, pointer, active scenarios and presentation. Map tools can read geometry, labels, links, diagram text, visible drafts and saved drawings, including child levels. Snapshots are off by default. **Allow canvas snapshots** sends an image of the visible map, including drafts, when the assistant requests one or Flux detects a drawing issue. **Audio only** never sends snapshots and preserves your preference for the next canvas call. Web pages, form entries and BB chat are excluded. Only share diagrams you can send to OpenAI. End the call to stop sharing.
 
 Flux does not save call audio or full transcripts. When you allow delegation, task instructions and follow-up messages become part of BB threads. Material saved during a call stays on this map.
 
-**Mute** disables microphone input and sends silence while the session stays open. Use the red button to end the call. Leaving the Flux tab or hiding the page also ends it. Sessions close after five minutes of silence or 30 minutes total.
+**Mute** disables microphone input and sends silence while the session stays open. Use the red button to end the call. Leaving the Flux tab or hiding the page also ends it. Flux ends calls after five minutes of silence. The provider may also end a session.
 
 The audio engine adapts parts of [Voice Mode](https://github.com/steveafrost/bb-plugin-voice-mode/tree/v0.4.1) under the [MIT license](THIRD_PARTY_NOTICES.md).
 

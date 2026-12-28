@@ -1,19 +1,19 @@
 import type { z } from "zod";
 
-// Return a small correction list to the caller. Never echo the argument
+// Return distinct corrections to the caller. Never echo the argument
 // object, SVG fragments, or the errors for every branch of a union.
 export function inputError(
   tool: "tasks" | "memory" | "draw" | "edit" | "canvas" | "draft_map",
   error: z.ZodError,
 ) {
-  const hints = error.issues.slice(0, 4).map((issue) => {
+  const hints = error.issues.map((issue) => {
     const field = issue.path.at(-1);
     const path = issue.path.join(".") || "arguments";
     let hint = issue.message;
     if (issue.code === "unrecognized_keys") {
-      const keys = issue.keys
-        .slice(0, 3)
-        .map((key) => (/^[\w-]{1,48}$/.test(key) ? key : "(invalid key)"));
+      const keys = issue.keys.map((key) =>
+        /^[\w-]{1,48}$/.test(key) ? key : "(invalid key)",
+      );
       hint = "Remove unsupported fields " + keys.join(", ");
     } else if (issue.code === "invalid_union") {
       if (field === "fill" || field === "stroke")
@@ -27,5 +27,5 @@ export function inputError(
     }
     return path + ": " + hint;
   });
-  return "Invalid " + tool + ". " + hints.join(" / ").slice(0, 700);
+  return "Invalid " + tool + ". " + [...new Set(hints)].join(" / ");
 }

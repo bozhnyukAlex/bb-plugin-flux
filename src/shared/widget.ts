@@ -1,8 +1,10 @@
 import { z } from "zod";
 
-const name = z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,39}$/);
-const label = z.string().trim().min(1).max(64);
-const text = z.string().max(80);
+import { drawingId } from "./vector";
+
+const name = z.string().regex(/^[A-Za-z][A-Za-z0-9_]*$/);
+const label = z.string().trim().min(1);
+const text = z.string();
 const operand = z.union([name, z.number()]);
 const formula = z.tuple([z.enum(["+", "-", "*", "/"]), operand, operand]);
 const values = z.record(z.string(), z.union([text, formula])).refine((v) => {
@@ -35,7 +37,7 @@ export const widgetFields = {
   bindings: z
     .array(
       z.strictObject({
-        target: z.string().regex(/^[a-zA-Z0-9_-]{1,48}$/),
+        target: drawingId,
         property: z.enum(["detail", "color", "label", "motion", "visible"]),
         bind: name,
       }),

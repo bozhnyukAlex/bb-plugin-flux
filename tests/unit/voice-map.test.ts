@@ -11,6 +11,7 @@ import {
 import { motionExamples } from "../../src/server/drawing-guide";
 import { drawingCommand, editParts } from "../../src/shared/annotations";
 import type { FromCanvas } from "../../src/shared/conversation";
+import { demo } from "../../src/shared/examples/demo";
 import { traffic } from "../../src/shared/examples/traffic";
 import { apply, empty, type WidgetNode } from "../../src/shared/scene";
 import { scenario } from "../widgets";
@@ -77,6 +78,220 @@ test("the model sees the displayed level, excluding private fields, bound text a
   expect(JSON.stringify([map.describe(), map.inspect("api")])).not.toContain(
     "private",
   );
+});
+
+test("inspect keeps geometry, chart facts and the tail of a long vector on large maps", () => {
+  const values = (n: WidgetNode) => n.initial;
+  const text = "длинная подпись ".repeat(500) + "конец";
+  const large = apply(empty, {
+    rev: 0,
+    ...demo,
+    nodes: [
+      ...demo.nodes!,
+      ...Array.from({ length: 600 }, (_, i) => ({
+        ...demo.nodes![0],
+        id: "copy_" + i,
+      })),
+      {
+        kind: "vector",
+        id: "art",
+        title: "Art",
+        color: "mint",
+        x: 0,
+        y: 0,
+        width: 400,
+        height: 400,
+        layers: [{ id: "l", shapes: [{ type: "text", text }] }],
+      },
+    ],
+  });
+  const map = mapView(large, undefined, {
+    ...presentation(large.nodes, values),
+    values,
+    update: vi.fn(),
+  });
+  const view = map.describe("p95");
+  expect(JSON.stringify(view).length).toBeGreaterThan(56000);
+  expect(view.nodes[0]).toMatchObject({ kind: "client", x: 112 });
+  expect(view.notes).toContainEqual(
+    expect.objectContaining({ id: "p95", values: expect.any(Array) }),
+  );
+  expect(map.inspect("art")).toMatchObject({ text });
+});
+
+test.each([true, false])(
+  "selection and pointing survive many tasks and long titles (Live = %s)",
+  async (live) => {
+    const write = vi.fn();
+    const bridge = canvasBridge(live, "map", vi.fn(), write, "memory");
+    const results: string[] = [];
+    let version = 0;
+    const channel = new CanvasChannel(
+      (frame) => {
+        if (frame.type === "view") {
+          version = frame.version;
+          bridge.view(version, frame.text);
+        }
+        if (frame.type === "result") results.push(frame.text);
+      },
+      "map",
+      { rights: "memory", execute: vi.fn() },
+    );
+    const title = "😺 Проверка ".repeat(300);
+    const details = vi.fn(() => ({ nodes: [{ id: "gateway", title }] }));
+    const view = {
+      key: "root",
+      context: { selected: null },
+      details,
+      run: () => ({}),
+      cancelCamera: vi.fn(),
+      pause: vi.fn(),
+      progress: vi.fn(),
+    };
+    channel.bind(view);
+    channel.point("cache");
+    channel.setWorkspace({
+      tasks: Array.from({ length: 6 }, (_, i) => ({
+        id: "worker" + i,
+        title: "unrelated task " + i + " " + title,
+        targets: ["model"],
+        updatedAt: i,
+        status: "idle",
+        step: "private",
+      })),
+      materials: Array.from({ length: 12 }, (_, i) => ({
+        id: crypto.randomUUID(),
+        origin: "agent",
+        title: "material " + i,
+        targets: ["gateway"],
+        time: i,
+        author: "agent",
+        source: "source",
+      })),
+    });
+    channel.bind({
+      ...view,
+      context: { selected: "gateway", selectedTitle: title },
+    });
+    channel.interrupt();
+    const update = write.mock.calls.at(-1)![0];
+    const content: string = live ? update.content : update.item.content[0].text;
+    if (live) expect(Buffer.byteLength(content)).toBeLessThanOrEqual(500);
+    expect(content).not.toContain("unrelated task");
+    const summary = JSON.parse(content.substring(content.indexOf("{")));
+    expect(summary).toMatchObject({
+      pointing: "cache",
+      selected: "gateway",
+      tasks: { total: 6, related: 0 },
+      memory: { count: 12, related: 12 },
+    });
+    if (live) expect(summary).toHaveProperty("inspect", true);
+    else expect(summary.selectedTitle).toBe(title);
+    expect(details).not.toHaveBeenCalled();
+    await channel.dispatch({
+      type: "command",
+      id: "inspect",
+      version,
+      command: { action: "inspect", targets: [], option: "" },
+    });
+    expect(JSON.parse(results[0])).toMatchObject({
+      selected: "gateway",
+      nodes: [{ id: "gateway", title }],
+    });
+    channel.close();
+    bridge.close();
+  },
+);
+
+test("Canvas accepts large target lists but cannot start agents in memory mode", async () => {
+  const send = vi.fn(),
+    write = vi.fn();
+  const bridge = canvasBridge(false, "map", send, write, "memory");
+  const targets = Array.from({ length: 33 }, (_, i) => "node" + i);
+  bridge.view(1, "{}");
+  write.mockClear();
+  bridge.event({ type: "response.created", response: { id: "r" } });
+  for (const [name, args] of [
+    ["tasks", { action: "start", prompt: "run" }],
+    ["canvas", { action: "highlight", targets, option: "" }],
+  ] as const) {
+    bridge.event({
+      type: "response.output_item.done",
+      response_id: "r",
+      item: {
+        type: "function_call",
+        name,
+        call_id: name,
+        arguments: JSON.stringify(args),
+      },
+    });
+  }
+  bridge.event({
+    type: "response.done",
+    response: { id: "r", status: "completed" },
+  });
+  await Promise.resolve();
+  expect(write.mock.calls[0][0].item.output).toBe("Permission denied.");
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(send.mock.calls[0][0].command).toEqual({
+    action: "highlight",
+    targets,
+    option: "",
+  });
+  bridge.close();
+});
+
+test("voice can quote across pages it actually read, even out of order", async () => {
+  const id = crypto.randomUUID();
+  const quote = "Текст".repeat(300);
+  const body = "a".repeat(11999) + quote + "b".repeat(12000);
+  const channel = new CanvasChannel(vi.fn(), "map", {
+    rights: "memory",
+    execute: async (c) => {
+      if (c.action !== "memory") throw Error("Unexpected command");
+      const start = c.edit.offset ?? 0;
+      return { body: body.slice(start, start + 12000) };
+    },
+  });
+  channel.bind({
+    key: "map",
+    context: {},
+    details: () => ({}),
+    run: () => ({}),
+    cancelCamera: vi.fn(),
+    pause: vi.fn(),
+    progress: vi.fn(),
+  });
+  const read = (offset: number) =>
+    channel.dispatch({
+      type: "command",
+      id: String(offset),
+      version: 1,
+      command: { action: "memory", edit: { action: "read", id, offset } },
+    });
+  await read(24000);
+  await read(0);
+  expect(channel.canQuote("memory:" + id, "Тb")).toBe(false);
+  await read(12000);
+  expect(channel.canQuote("memory:" + id, quote)).toBe(true);
+  expect(
+    drawingCommand.safeParse({
+      action: "put",
+      groups: ["quote"],
+      parts: [
+        {
+          kind: "note",
+          title: "Long quote",
+          target: "api",
+          text: quote,
+          side: "auto",
+          source: "memory:" + id,
+          quote,
+        },
+      ],
+    }).success,
+  ).toBe(true);
+  channel.close();
 });
 
 test("command acknowledgements wait for committed presets and stale or duplicate actions cannot execute", async () => {

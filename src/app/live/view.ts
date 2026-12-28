@@ -33,7 +33,7 @@ function facts(n: Item) {
     return { unit: n.unit, start: n.start, end: n.end, values: n.values };
   if (n.kind === "vector")
     return {
-      text: vectorText(n).join(" · ").slice(0, 3200),
+      text: vectorText(n).join(" · "),
     };
 }
 
@@ -90,6 +90,8 @@ export function mapView(
       id: l.id,
       from: l.from,
       to: l.to,
+      fromColumn: l.fromColumn,
+      toColumn: l.toColumn,
       x,
       y,
       label: privateText.has(l.id) ? undefined : widgets.render(l).label,
@@ -116,14 +118,7 @@ export function mapView(
           ? [{ id: n.id, ...facts(n) }]
           : [],
       );
-      const data = { ...summary, notes };
-      if (JSON.stringify(data).length < 24000) return data;
-      if (JSON.stringify(summary).length < 56000) return summary;
-      return {
-        ...summary,
-        nodes: descriptions.map(({ id, title }) => ({ id, title })),
-        links: edges.map(({ id, from, to }) => ({ id, from, to })),
-      };
+      return { ...summary, notes };
     },
     inspect(id: string) {
       const n = nodes.get(id);
@@ -131,6 +126,7 @@ export function mapView(
       return {
         node: descriptions.find((d) => d.id === id),
         ...facts(n),
+        ...(n.kind === "vector" ? { layers: n.layers } : {}),
         links: edges.filter((l) => l.from === id || l.to === id),
       };
     },
