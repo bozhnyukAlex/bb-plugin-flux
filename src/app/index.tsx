@@ -5,6 +5,7 @@ import "./canvas/canvas.css";
 import "./browser/browser.css";
 import "./voice/voice.css";
 import "./live/live.css";
+import "./live/settings.css";
 import "./widgets/widget.css";
 
 import { definePluginApp, experimental_lazy } from "@get-bb/plugin-sdk/app";
@@ -15,6 +16,12 @@ const tab = {
   availability: "action",
 } as const;
 export default definePluginApp((app) => {
+  app.slots.settingsSection({
+    id: "voice",
+    title: "Voice calls",
+    description: "Applies to all Flux maps starting with your next call.",
+    component: experimental_lazy(() => import("./live/settings")),
+  });
   app.slots.experimental_tab({
     ...tab,
     title: "Flux",

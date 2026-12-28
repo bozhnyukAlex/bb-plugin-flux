@@ -15,6 +15,10 @@ import type {
 import { demo } from "../../src/shared/examples/demo";
 import { traffic } from "../../src/shared/examples/traffic";
 import { empty } from "../../src/shared/scene";
+import {
+  defaultPreferences,
+  type VoicePreferences,
+} from "../../src/shared/voice-settings";
 
 test.use({
   channel: "chrome",
@@ -69,12 +73,7 @@ const art: Part = {
   ],
 };
 
-async function call(
-  page: Page,
-  feedback?: string,
-  work = false,
-  agents = false,
-) {
+async function call(page: Page) {
   const root = page.locator(".flux-root");
   await page.evaluate(() => {
     const ctx = new AudioContext(),
@@ -82,6 +81,7 @@ async function call(
     navigator.mediaDevices.getUserMedia = async () => dest.stream;
   });
   let send: (frame: object) => void;
+  let latest = "";
   let version = 0,
     seq = 0;
   const results = new Map<
@@ -103,22 +103,16 @@ async function call(
     send = (frame) => ws.send(JSON.stringify(frame));
     ws.onMessage((data) => {
       const m = JSON.parse(String(data));
-      if (m.type === "view") version = m.version;
+      if (m.type === "view") {
+        version = m.version;
+        latest = m.text;
+      }
       if (m.type === "result")
         results.set(m.id, { ...JSON.parse(m.text), image: m.image });
     });
     send({ type: "ready" });
   });
-  await root.getByRole("button", { name: "Voice mode", exact: true }).click();
-  await root.getByLabel("Share map").check();
-  if (work) await root.getByLabel("Read and save map memory").check();
-  if (agents) await root.getByLabel("Share task status").check();
-  if (feedback) {
-    await root.getByLabel("Allow map snapshots").check();
-    await expect(root.getByLabel("Send snapshots")).toHaveValue("image");
-    await root.getByLabel("Send snapshots").selectOption(feedback);
-  }
-  await root.getByText("Start conversation").click();
+  await root.getByRole("button", { name: /^Voice mode/ }).click();
   await expect.poll(() => version).toBeGreaterThan(0);
   async function command(command: object, rev = version) {
     const id = String(++seq);
@@ -129,6 +123,7 @@ async function call(
   return {
     command,
     version: () => version,
+    context: () => JSON.parse(latest),
     interrupt: () => send({ type: "interrupt" }),
     draw: (
       action: DrawingCommand["action"],
@@ -139,7 +134,10 @@ async function call(
   };
 }
 
-async function openPair(page: Page) {
+async function openPair(
+  page: Page,
+  preferences: Partial<VoicePreferences> = {},
+) {
   const context = page.context();
   test.setTimeout(60000);
   page.setDefaultTimeout(7500);
@@ -153,6 +151,7 @@ async function openPair(page: Page) {
   });
   const { bb, harness } = createFakePluginHost({
     pluginId: "flux",
+    settings: { openaiApiKey: "test-only" },
     sdk: {
       threads: {
         get: async ({ threadId }) =>
@@ -177,6 +176,11 @@ async function openPair(page: Page) {
   });
   plugin(bb);
   try {
+    await harness.behavior.callRpc("saveVoiceSettings", {
+      ...defaultPreferences,
+      mode: "canvas",
+      ...preferences,
+    });
     // Keep scene writes and broadcasts inside an isolated SQLite host. Relay
     // its actual plugin signals over the BB sockets of these two pages only.
     const sockets = new Set<WebSocketRoute>();
@@ -202,8 +206,6 @@ async function openPair(page: Page) {
 
     await context.route("**/plugins/flux/rpc/**", async (route) => {
       const method = new URL(route.request().url()).pathname.split("/").pop()!;
-      if (method === "voiceConfigured")
-        return route.fulfill({ json: { ok: true, result: true } });
       const signals = harness.inspection.realtimeSignals.length;
       const result = await harness.behavior.callRpc(
         method,
@@ -485,14 +487,22 @@ test("draw, edit, interrupt, save selectively and synchronize shared history acr
   }
 });
 
-async function openEmptyMap(page: Page) {
+async function openEmptyMap(page: Page, snapshots = false) {
   const { BB_SERVER_URL: base, BB_THREAD_ID: threadId } = process.env;
   if (!base || !threadId)
     throw Error("Run in a BB thread with Flux installed.");
   await page.route("**/plugins/flux/rpc/**", (route) => {
     const method = new URL(route.request().url()).pathname.split("/").pop();
-    if (method === "voiceConfigured")
-      return route.fulfill({ json: { ok: true, result: true } });
+    if (method === "voiceSettings")
+      return route.fulfill({
+        json: {
+          ok: true,
+          result: {
+            configured: true,
+            preferences: { ...defaultPreferences, mode: "canvas", snapshots },
+          },
+        },
+      });
     if (method !== "read") return route.abort();
     return route.fulfill({
       json: { ok: true, result: { ...empty, canUndo: false, canRedo: false } },
@@ -644,8 +654,8 @@ test("an empty map accepts a standalone sketch and ordinary snapshots stay priva
 test("map artwork scales as a whole by voice, pointer and camera, and reports clipped motion", async ({
   page,
 }) => {
-  const root = await openEmptyMap(page);
-  const { draw, command } = await call(page, "on-warning");
+  const root = await openEmptyMap(page, true);
+  const { draw, command } = await call(page);
   const edit = (path: string, value: number) =>
     command({
       action: "draw",
@@ -744,30 +754,32 @@ test("map artwork scales as a whole by voice, pointer and camera, and reports cl
   expect((await draw("clear")).image).toBeUndefined();
 });
 
-test("opt-in review returns the newly committed image, even with no warnings", async ({
+test("clean drawings only send a snapshot when explicitly requested", async ({
   page,
 }) => {
-  const root = await openEmptyMap(page);
-  const { draw, command } = await call(page, "after-draw");
+  const root = await openEmptyMap(page, true);
+  const { draw, command } = await call(page);
   const response = await draw(
     "put",
     ["check"],
     [{ ...art, layers: art.layers.slice(0, 1) }],
   );
   expect(response.warnings).toEqual([]);
-  expect(response.image).toMatch(/^iVBOR/);
+  expect(response.image).toBeUndefined();
   expect(
     (await command({ action: "snapshot", targets: [], option: "" })).image,
-  ).toBe(response.image);
+  ).toMatch(/^iVBOR/);
   await root.getByLabel("End conversation").click();
 });
 
 test("map draft reroutes an existing path locally, persists once, and rejects stale acceptance", async ({
   page,
 }) => {
-  const { root, peer, read, loseReply, dispose } = await openPair(page);
+  const { root, peer, read, loseReply, dispose } = await openPair(page, {
+    snapshots: true,
+  });
   try {
-    const { command } = await call(page, "on-warning");
+    const { command } = await call(page);
     const change = (edit: object) => command({ action: "draft_map", edit });
     const insert = {
       action: "update",
@@ -881,7 +893,10 @@ test("watch a Recovery thread and reuse sourced memory from another tab in a new
     await expect(root.getByText("Recovery · Цена")).toBeVisible();
     await root.screenshot({ path: info.outputPath("memory.png") });
     await root.getByLabel("Close workspace").click();
-    const { command, draw } = await call(page, undefined, true);
+    const { command, draw, context } = await call(page);
+    await expect
+      .poll(() => context().tasks)
+      .toMatchObject([{ title: "Recovery · Price", status: "needs input" }]);
     const found = await command({
       action: "memory",
       edit: { action: "search", query: "после поиска" },
@@ -928,15 +943,13 @@ test("watch a Recovery thread and reuse sourced memory from another tab in a new
 test("parallel voice jobs publish silently across tabs, including after hangup", async ({
   page,
 }) => {
-  const { root, peer, children, read, publish, dispose } = await openPair(page);
+  const { root, peer, children, read, publish, dispose } = await openPair(
+    page,
+    { mode: "agents" },
+  );
   try {
     const before = await read();
-    const { command, interrupt, version } = await call(
-      page,
-      undefined,
-      true,
-      true,
-    );
+    const { command, interrupt, version } = await call(page);
     const start = (request: string) =>
       command({
         action: "tasks",
@@ -984,6 +997,36 @@ test("parallel voice jobs publish silently across tabs, including after hangup",
     await expect(root.getByText("Reviews result")).toHaveCount(0);
     await expect(root.locator("[data-drawing]")).toHaveCount(0);
     expect(await read()).toEqual(before);
+  } finally {
+    await dispose();
+  }
+});
+
+test("settings in another window apply after hangup and leave an active call unchanged", async ({
+  page,
+}) => {
+  const { root, peer, children, dispose } = await openPair(page);
+  try {
+    const { command } = await call(page);
+    await peer.getByLabel("Open Flux settings").click();
+    const settings = peer.page().getByRole("list", { name: "Voice settings" });
+    await settings.getByLabel("OpenAI model").selectOption("gpt-live-1.2");
+    await settings.getByRole("button", { name: "Canvas + BB" }).click();
+    await expect(settings.getByLabel("OpenAI model")).toBeEnabled();
+    await expect(root.locator(".flux-call-state small")).toHaveText(
+      "Marin · Realtime 2.1",
+    );
+    const result = await command({
+      action: "tasks",
+      request: "blocked",
+      edit: { action: "start", prompt: "blocked" },
+    });
+    expect(result.ok).toBe(false);
+    expect(children).toHaveLength(0);
+    await root.getByLabel("End conversation").click();
+    await expect(
+      root.getByRole("button", { name: "Voice mode · Canvas + BB" }),
+    ).toHaveAttribute("title", /GPT-Live 1.2/);
   } finally {
     await dispose();
   }

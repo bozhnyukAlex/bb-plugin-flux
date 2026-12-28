@@ -1,0 +1,94 @@
+.flux-settings {
+  container-type: inline-size;
+  min-width: 0;
+  padding: 2px 16px;
+  margin: 0;
+}
+.flux-setting,
+.flux-setting-mode {
+  padding: 12px 0;
+}
+.flux-setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.flux-settings select {
+  appearance: auto;
+  min-width: 148px;
+  font-size: 13px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background-color: var(--background);
+  color: var(--foreground);
+  border: 1px solid var(--border);
+}
+.flux-modes {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 3px;
+  gap: 3px;
+  background: var(--background);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  margin: 8px 0;
+}
+.flux-modes button {
+  cursor: pointer;
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 1.3;
+  padding: 7px 3px;
+  color: var(--subtle-foreground);
+}
+.flux-modes button:hover {
+  background: var(--state-hover);
+}
+.flux-modes button[aria-pressed="true"] {
+  color: var(--foreground);
+  font-weight: 500;
+  background: var(--state-active);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.flux-settings [role="switch"] {
+  appearance: none;
+  flex: none;
+  width: 34px;
+  padding: 2px;
+  border-radius: 20px;
+  cursor: pointer;
+  background: var(--subtle-foreground);
+}
+.flux-settings [role="switch"]::before {
+  content: "";
+  display: block;
+  width: 16px;
+  height: 16px;
+  border-radius: 100%;
+  background: var(--background);
+}
+.flux-settings [role="switch"]:checked {
+  background: var(--foreground);
+}
+.flux-settings [role="switch"]:checked::before {
+  transform: translateX(14px);
+}
+.flux-settings [role="switch"]:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.flux-settings :is(input, select, button):focus-visible {
+  outline: 2px solid var(--foreground);
+  outline-offset: 2px;
+}
+@container (width < 400px) {
+  .flux-setting:has(select) {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .flux-modes button {
+    font-size: 12px;
+  }
+}

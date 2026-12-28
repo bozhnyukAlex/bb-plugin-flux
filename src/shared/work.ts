@@ -53,8 +53,7 @@ export const watchCommand = z.strictObject({
   targets: z.array(text),
   watch: z.boolean(),
 });
-export const workRights = ["memory", "agents"] as const;
-export type Rights = (typeof workRights)[number];
+export type Rights = "memory" | "agents";
 export const memorySource = (id: string) => "memory:" + id;
 
 export const taskCommand = z.strictObject({

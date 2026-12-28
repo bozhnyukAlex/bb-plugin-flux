@@ -1,27 +1,18 @@
-import { useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useBbNavigate } from "@get-bb/plugin-sdk/app";
+import { useEffect, useRef, useState } from "react";
 
-import type { rpcContract } from "../../server";
-import {
-  allowsImages,
-  type Choice,
-  models,
-  voicesFor,
-} from "../../shared/conversation";
+import { allowsImages, type Choice } from "../../shared/conversation";
+import { voiceChoice } from "../../shared/voice-settings";
 import { Icon } from "../components/ui/icon";
 import { Signal } from "./signal";
 import type { Conversation } from "./use-conversation";
+import {
+  modelNames,
+  modeNames,
+  useVoiceSettings,
+  voiceName,
+} from "./use-voice-settings";
 
-const names = {
-  "gpt-realtime-2.1": "Realtime 2.1",
-  "gpt-live-1.2": "GPT-Live 1.2",
-};
-function voiceName(voice: Choice["voice"]) {
-  return voice[0].toUpperCase() + voice.slice(1);
-}
-type Preferences = Omit<Choice, "voice"> & {
-  voices: Record<Choice["model"], Choice["voice"]>;
-};
 const states = {
   microphone: "Opening mic…",
   connecting: "Connecting…",
@@ -45,248 +36,6 @@ function Clock({ start }: { start: number }) {
   return <time ref={ref} />;
 }
 
-function Setup({
-  choice,
-  onChange,
-  onStart,
-  onClose,
-  error,
-  level,
-}: {
-  choice: Preferences;
-  onChange: (choice: Preferences) => void;
-  onStart: () => void;
-  onClose: () => void;
-  error: string;
-  level: Conversation["level"];
-}) {
-  const voices = voicesFor(choice.model);
-  const navigate = useBbNavigate();
-  const rpc = useRpc<typeof rpcContract>();
-  const [configured, setConfigured] = useState<boolean>();
-  const [failed, setFailed] = useState(false);
-  const close = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    let active = true;
-    close.current?.focus({ preventScroll: true });
-    void rpc.call("voiceConfigured", null).then(
-      (value) => {
-        if (active) setConfigured(value);
-      },
-      () => {
-        if (active) setFailed(true);
-      },
-    );
-    return () => {
-      active = false;
-    };
-  }, [rpc]);
-  function settings() {
-    onClose();
-    navigate.experimental_toSettings();
-  }
-  return (
-    <div className="flux-call-setup" role="dialog" aria-label="Voice mode">
-      <button
-        type="button"
-        className="flux-call-icon flux-call-close"
-        ref={close}
-        aria-label="Close voice setup"
-        onClick={onClose}
-      >
-        <Icon name="X" />
-      </button>
-      <div className="flux-call-intro">
-        <Signal level={level} />
-        <div>
-          <h3>Voice mode</h3>
-          <span>Talk naturally. Interrupt anytime.</span>
-        </div>
-      </div>
-      <div className="flux-call-choices">
-        <label>
-          OpenAI model
-          <select
-            value={choice.model}
-            onChange={(e) =>
-              onChange({
-                ...choice,
-                model: models[e.currentTarget.selectedIndex],
-              })
-            }
-          >
-            {models.map((m) => (
-              <option key={m} value={m}>
-                {names[m]}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Voice
-          <select
-            value={choice.voices[choice.model]}
-            onChange={(e) =>
-              onChange({
-                ...choice,
-                voices: {
-                  ...choice.voices,
-                  [choice.model]: voices[e.currentTarget.selectedIndex],
-                },
-              })
-            }
-          >
-            {voices.map((v) => (
-              <option key={v} value={v}>
-                {voiceName(v)}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-      <div className="flux-call-access">
-        <label>
-          <input
-            type="checkbox"
-            checked={!!choice.access}
-            onChange={(e) =>
-              onChange(
-                e.currentTarget.checked
-                  ? { ...choice, access: "map" }
-                  : { voices: choice.voices, model: choice.model },
-              )
-            }
-          />
-          Share map and enable voice controls
-        </label>
-        {choice.access && (
-          <label>
-            <input
-              type="checkbox"
-              checked={allowsImages(choice.access)}
-              onChange={(e) =>
-                onChange({
-                  ...choice,
-                  access: e.currentTarget.checked ? "image" : "map",
-                })
-              }
-            />
-            Allow map snapshots
-          </label>
-        )}
-        {choice.access && (
-          <label>
-            <input
-              type="checkbox"
-              checked={!!choice.work}
-              onChange={(e) =>
-                onChange(
-                  e.currentTarget.checked
-                    ? { ...choice, work: "memory" }
-                    : {
-                        model: choice.model,
-                        voices: choice.voices,
-                        access: choice.access,
-                      },
-                )
-              }
-            />
-            Read and save map memory
-          </label>
-        )}
-        {choice.work && (
-          <label>
-            <input
-              type="checkbox"
-              checked={choice.work === "agents"}
-              onChange={(e) =>
-                onChange({
-                  ...choice,
-                  work: e.currentTarget.checked ? "agents" : "memory",
-                })
-              }
-            />
-            Share task status and delegate to BB
-          </label>
-        )}
-        {allowsImages(choice.access) && (
-          <label className="flux-call-policy">
-            Send snapshots
-            <select
-              value={choice.access}
-              onChange={(e) =>
-                onChange({
-                  ...choice,
-                  access: e.currentTarget.value as Choice["access"],
-                })
-              }
-            >
-              <option value="image">Only on request</option>
-              <option value="after-draw">Also after every draw or edit</option>
-              <option value="on-warning">Also on drawing warnings</option>
-            </select>
-          </label>
-        )}
-      </div>
-      <p>
-        OpenAI processes call audio and bills your API project.{" "}
-        {choice.access ? (
-          <>
-            {choice.work === "agents" &&
-              "BB agents work in this environment with project access and continue after you hang up. "}
-            Shares map text, links, scenarios, selection and drawings. Drafts
-            stay in this tab until you confirm saving. Excludes BB chat, web
-            pages and form input.{" "}
-            {choice.model === "gpt-live-1.2" &&
-              "Map tools also use billed GPT-6 Luna calls."}
-          </>
-        ) : (
-          "Flux keeps the map and BB chat out of the call."
-        )}
-      </p>
-      {(error || failed) && (
-        <div role="alert">
-          {failed ? "Could not read Flux settings." : error}
-        </div>
-      )}
-      {configured === false ? (
-        <div className="flux-call-key">
-          <Icon name="Key" />
-          <span>
-            Add an{" "}
-            <a
-              href="https://platform.openai.com/api-keys"
-              target="_blank"
-              rel="noreferrer"
-            >
-              OpenAI API key
-            </a>{" "}
-            in Flux settings to start.
-          </span>
-        </div>
-      ) : null}
-      <button
-        type="button"
-        disabled={configured === undefined && !failed}
-        className="flux-call-start"
-        onClick={configured ? onStart : settings}
-      >
-        <Icon name={configured ? "Wave" : "Settings"} />
-        {configured
-          ? "Start conversation"
-          : configured === undefined && !failed
-            ? "Checking setup…"
-            : "Open Flux settings"}
-      </button>
-      {configured && error && (
-        <button type="button" className="flux-call-settings" onClick={settings}>
-          Open Flux settings
-        </button>
-      )}
-    </div>
-  );
-}
-
 export function ConversationDock({
   call,
   visible,
@@ -296,66 +45,36 @@ export function ConversationDock({
   visible: boolean;
   onStart: () => void;
 }) {
-  const [setup, setSetup] = useState(false);
-  const [preferences, choose] = useState<Preferences>({
-    model: models[0],
-    voices: { "gpt-realtime-2.1": "marin", "gpt-live-1.2": "marin" },
-  });
-  const { voices, ...settings } = preferences;
-  const choice: Choice = { ...settings, voice: voices[settings.model] };
-  const host = useRef<HTMLDivElement>(null);
+  const navigate = useBbNavigate();
+  const { settings, error, refresh } = useVoiceSettings(visible);
+  const [choice, choose] = useState<Choice>();
   const trigger = useRef<HTMLButtonElement>(null);
   const end = useRef<HTMLButtonElement>(null);
-  const open = setup || !!call.error;
   const { stop, active } = call;
-  const close = useCallback(() => {
-    setSetup(false);
+  function close() {
     stop();
     requestAnimationFrame(() =>
       trigger.current?.focus({ preventScroll: true }),
     );
-  }, [stop]);
+  }
   useEffect(() => {
-    if (!visible) {
-      setSetup(false);
-      return;
-    }
-    if (active) {
-      end.current?.focus({ preventScroll: true });
-      return;
-    }
-    if (!open) return;
-    function outside(e: PointerEvent) {
-      if (!host.current?.contains(e.target as Node)) {
-        setSetup(false);
-        stop();
-      }
-    }
-    function escape(e: KeyboardEvent) {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
-      e.stopPropagation();
-      e.preventDefault();
-      close();
-    }
-    document.addEventListener("pointerdown", outside, true);
-    document.addEventListener("keydown", escape, true);
-    return () => {
-      document.removeEventListener("pointerdown", outside, true);
-      document.removeEventListener("keydown", escape, true);
-    };
-  }, [open, active, stop, visible, close]);
+    if (active) end.current?.focus({ preventScroll: true });
+  }, [active]);
+  useEffect(() => {
+    if (call.error) void refresh();
+  }, [call.error, refresh]);
 
   const micPaused = call.muted && call.phase === "listening";
   const status = micPaused ? "Mic muted" : states[call.phase];
   if (!visible) return null;
-  if (active)
+  if (call.active && choice)
     return (
       <div className="flux-call-running" data-phase={call.phase}>
         <Signal level={call.level} paused={micPaused} />
         <div className="flux-call-state">
           <strong role="status">{status}</strong>
           <small>
-            {voiceName(choice.voice)} · {names[choice.model]}
+            {voiceName(choice.voice)} · {modelNames[choice.model]}
           </small>
         </div>
         {call.started > 0 && <Clock start={call.started} />}
@@ -382,34 +101,70 @@ export function ConversationDock({
         </button>
       </div>
     );
+  const openSettings = () => navigate.experimental_toSettings();
+  const next = settings?.configured
+    ? voiceChoice(settings.preferences)
+    : undefined;
+  let label = "…";
+  let title = "Loading voice settings…";
+  if (error) {
+    label = "Retry";
+    title = "Could not load voice settings. Click to retry.";
+  } else if (settings && next) {
+    label = modeNames[settings.preferences.mode];
+    title = [
+      "Start voice call",
+      label,
+      modelNames[next.model],
+      voiceName(next.voice),
+    ].join(" · ");
+    if (allowsImages(next.access)) title += " · Snapshots enabled";
+  } else if (settings) {
+    label = "Set up";
+    title = "Set up your OpenAI API key in Flux settings";
+  }
   return (
-    <div className="flux-call" ref={host}>
+    <div className="flux-call">
       <button
         ref={trigger}
         className="flux-call-trigger"
         type="button"
-        aria-label="Voice mode"
-        title="Voice mode"
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        onClick={() => (open ? close() : setSetup(true))}
+        aria-label={"Voice mode · " + label}
+        disabled={!settings && !error}
+        title={title}
+        onClick={() => {
+          if (error) return void refresh();
+          if (!next) return openSettings();
+          choose(next);
+          onStart();
+          void call.start(next);
+        }}
       >
         <Icon name="Wave" />
-        <span>Voice</span>
+        <span className="flux-call-label">Voice</span>
+        <span className="flux-call-mode">{label}</span>
       </button>
-      {open && (
-        <Setup
-          choice={preferences}
-          onChange={choose}
-          onStart={() => {
-            onStart();
-            setSetup(false);
-            void call.start(choice);
-          }}
-          onClose={close}
-          error={call.error}
-          level={call.level}
-        />
+      <button
+        className="flux-call-icon flux-call-gear"
+        type="button"
+        aria-label="Open Flux settings"
+        title="Open Flux settings"
+        onClick={openSettings}
+      >
+        <Icon name="Settings" />
+      </button>
+      {call.error && (
+        <div role="alert" className="flux-call-error">
+          {call.error}
+          <button
+            type="button"
+            className="flux-call-icon"
+            aria-label="Dismiss voice error"
+            onClick={close}
+          >
+            <Icon name="X" />
+          </button>
+        </div>
       )}
     </div>
   );

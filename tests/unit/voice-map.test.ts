@@ -404,8 +404,6 @@ test("uniform resizing keeps the authored coordinates and paths intact", () => {
 
 test.each([
   ["map", 1, false],
-  ["image", 1, false],
-  ["after-draw", 0, true],
   ["on-warning", 0, false],
   ["on-warning", 1, true],
   ["on-warning", 1, "failed capture"],
@@ -457,10 +455,8 @@ test.each([
 
 test.each([
   ["map", ["clipped"], false],
-  ["image", ["clipped"], false],
   ["on-warning", [], false],
   ["on-warning", ["clipped"], true],
-  ["after-draw", [], true],
 ] as const)(
   "bridge enforces %s on incoming draw images with warnings %j",
   async (access, warnings, expected) => {
@@ -502,7 +498,7 @@ test.each([
 
 test("interrupting a snapshot drops the frame and distinguishes a changed view from a failed render", async () => {
   const sent: FromCanvas[] = [];
-  const channel = new CanvasChannel((m) => sent.push(m), "image");
+  const channel = new CanvasChannel((m) => sent.push(m), "on-warning");
   const view = {
     key: "test",
     context: {},

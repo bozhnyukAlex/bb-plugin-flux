@@ -5,6 +5,7 @@ import { z } from "zod";
 
 import { vectors } from "../shared/examples/vectors";
 import { type Patch, patch } from "../shared/scene";
+import { voicePreferences } from "../shared/voice-settings";
 import { material, memoryCommand, thread } from "../shared/work";
 import { registerBrowser } from "./browser";
 import { registerConversation } from "./conversation";
@@ -12,7 +13,14 @@ import { board, type HistoryStep, historyStep, sceneStore } from "./history";
 import { createWork, workContract } from "./work";
 export const rpcContract = defineRpcContract({
   ...workContract,
-  voiceConfigured: { input: z.null(), output: z.boolean() },
+  voiceSettings: {
+    input: z.null(),
+    output: z.strictObject({
+      configured: z.boolean(),
+      preferences: voicePreferences,
+    }),
+  },
+  saveVoiceSettings: { input: voicePreferences, output: z.null() },
   read: { input: thread, output: board },
   patch: {
     input: z.strictObject({ threadId: thread, edit: patch }),
@@ -40,7 +48,7 @@ export default function plugin(bb: BbPluginApi) {
   bb.events.on("thread.deleted", ({ thread }) => remove(thread.id));
   const work = createWork(bb);
   registerBrowser(bb, read);
-  const voiceConfigured = registerConversation(bb);
+  const voice = registerConversation(bb);
 
   function write(threadId: string, edit: Patch | HistoryStep) {
     if ("addAnnotations" in edit)
@@ -89,7 +97,7 @@ export default function plugin(bb: BbPluginApi) {
   });
   bb.rpc.register(rpcContract, {
     ...work.rpc,
-    voiceConfigured,
+    ...voice,
     read: async (threadId) => state(threadId),
     history: async ({ threadId, edit }) => write(threadId, edit),
     patch: async ({ threadId, edit }) => write(threadId, edit),

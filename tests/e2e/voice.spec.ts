@@ -1,7 +1,15 @@
-import { makeQueueEntry } from "@get-bb/plugin-sdk/testing";
-import { expect, test } from "@playwright/test";
+import {
+  createFakePluginHost,
+  makeQueueEntry,
+} from "@get-bb/plugin-sdk/testing";
+import { expect, type Page, test } from "@playwright/test";
 
+import plugin from "../../src/server";
 import { demo } from "../../src/shared/examples/demo";
+import {
+  defaultPreferences,
+  type VoicePreferences,
+} from "../../src/shared/voice-settings";
 
 test.use({
   channel: "chrome",
@@ -15,7 +23,33 @@ test.use({
   serviceWorkers: "block",
 });
 
-test.beforeEach(async ({ page }) => {
+async function openFlux(
+  page: Page,
+  preferences: Partial<VoicePreferences> = {},
+  configured = true,
+) {
+  // Exercise the real settings RPCs without changing personal settings.
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "flux",
+    settings: { openaiApiKey: configured ? "test-only" : "" },
+  });
+  plugin(bb);
+  page.on("close", () => void harness.lifecycle.dispose());
+  if (Object.keys(preferences).length)
+    await harness.behavior.callRpc("saveVoiceSettings", {
+      ...defaultPreferences,
+      ...preferences,
+    });
+  for (const method of ["voiceSettings", "saveVoiceSettings"]) {
+    await page.route("**/plugins/flux/rpc/" + method, async (route) => {
+      const result = await harness.behavior.callRpc(
+        method,
+        route.request().postDataJSON(),
+      );
+      await route.fulfill({ json: { ok: true, result } });
+    });
+  }
+
   const { BB_SERVER_URL: base, BB_THREAD_ID: id } = process.env;
   if (!id || !base)
     throw Error("Run this test in a BB thread with Flux installed");
@@ -88,11 +122,12 @@ test.beforeEach(async ({ page }) => {
     waitUntil: "domcontentloaded",
   });
   await page.getByRole("button", { name: "Flux", exact: true }).click();
-});
+}
 
 test("keeps the original target, focus and fullscreen when BB queues a request", async ({
   page,
 }) => {
+  await openFlux(page);
   const root = page.locator(".flux-root");
   const url = page.url();
   const threadId = process.env.BB_THREAD_ID!;
@@ -149,6 +184,7 @@ test("keeps the original target, focus and fullscreen when BB queues a request",
 test("cancel releases the microphone and an empty transcript never sends", async ({
   page,
 }) => {
+  await openFlux(page);
   const root = page.locator(".flux-root");
   const start = root.getByLabel("Start voice input");
   const tracks = await page.evaluateHandle(() => {
@@ -192,6 +228,7 @@ test("cancel releases the microphone and an empty transcript never sends", async
 test("late microphone permission cannot revive a cancelled recording", async ({
   page,
 }) => {
+  await openFlux(page);
   const root = page.locator(".flux-root");
   const pending = await page.evaluateHandle(async () => {
     const devices = navigator.mediaDevices;
@@ -218,32 +255,38 @@ test("late microphone permission cannot revive a cancelled recording", async ({
 test("voice setup opens the secret setting without activating the microphone", async ({
   page,
 }) => {
+  await openFlux(page, {}, false);
   const root = page.locator(".flux-root");
-  await page.route("**/plugins/flux/rpc/voiceConfigured", (route) =>
-    route.fulfill({ json: { ok: true, result: false } }),
-  );
+  let micRequests = 0;
+  await page.exposeFunction("requestMic", () => {
+    micRequests++;
+  });
   await page.evaluate(() => {
-    navigator.mediaDevices.getUserMedia = () => {
+    navigator.mediaDevices.getUserMedia = async () => {
+      await (
+        window as Window &
+          typeof globalThis & { requestMic: () => Promise<void> }
+      ).requestMic();
       throw Error("unexpected microphone request");
     };
   });
-  const trigger = root.getByRole("button", { name: "Voice mode", exact: true });
+  const trigger = root.getByRole("button", { name: "Voice mode · Set up" });
   await trigger.click();
-  const setup = root.getByRole("dialog", { name: "Voice mode" });
-  await expect(setup.getByText("OpenAI API key")).toBeVisible();
-  await expect(setup.getByText("Start conversation")).toHaveCount(0);
-  await page.keyboard.press("Escape");
-  await expect(trigger).toBeFocused();
-  await trigger.click();
-  await setup.getByRole("button", { name: "Open Flux settings" }).click();
+  await expect(
+    page.getByRole("list", { name: "Voice settings" }),
+  ).toBeVisible();
   await expect(
     page.getByText("OpenAI API key", { exact: true }).first(),
   ).toBeVisible();
+  expect(micRequests).toBe(0);
 });
 
 test("duplex audio, local interruption and mute stay in the current Flux tab", async ({
   page,
 }) => {
+  await openFlux(page, {
+    voices: { ...defaultPreferences.voices, "gpt-realtime-2.1": "cedar" },
+  });
   const root = page.locator(".flux-root");
   const here = page.url();
   const mic = await page.evaluateHandle(async () => {
@@ -260,9 +303,6 @@ test("duplex audio, local interruption and mute stay in the current Flux tab", a
     };
     return { gain, track: stream.stream.getAudioTracks()[0] };
   });
-  await page.route("**/plugins/flux/rpc/voiceConfigured", (route) =>
-    route.fulfill({ json: { ok: true, result: true } }),
-  );
   let speak: () => void;
   let frames = 0,
     voice = 0,
@@ -297,10 +337,8 @@ test("duplex audio, local interruption and mute stay in the current Flux tab", a
     ws.send(JSON.stringify({ type: "ready" }));
   });
   await root.getByLabel("Toggle full screen / Esc").click();
-  const trigger = root.getByRole("button", { name: "Voice mode", exact: true });
+  const trigger = root.getByRole("button", { name: /^Voice mode/ });
   await trigger.click();
-  await root.getByRole("combobox", { name: "Voice" }).selectOption("cedar");
-  await root.getByText("Start conversation").click();
   await expect(root.getByText("Listening", { exact: true })).toBeVisible();
   await expect.poll(() => frames).toBeGreaterThan(2);
   await expect(root.getByLabel("Start voice input")).toHaveCount(0);
@@ -336,10 +374,8 @@ test("duplex audio, local interruption and mute stay in the current Flux tab", a
 test("voice menus show each model's presets and remember independent selections", async ({
   page,
 }) => {
+  await openFlux(page);
   const root = page.locator(".flux-root");
-  await page.route("**/plugins/flux/rpc/voiceConfigured", (route) =>
-    route.fulfill({ json: { ok: true, result: true } }),
-  );
   await page.routeWebSocket(/plugins\/flux\/http\/conversation/, (ws) => {
     const params = new URL(ws.url()).searchParams;
     expect(params.get("model")).toBe("gpt-live-1.2");
@@ -347,9 +383,24 @@ test("voice menus show each model's presets and remember independent selections"
     expect(params.has("access")).toBe(false);
     ws.send(JSON.stringify({ type: "ready" }));
   });
-  await root.getByLabel("Voice mode", { exact: true }).click();
-  const model = root.getByLabel("OpenAI model");
-  const voice = root.getByRole("combobox", { name: "Voice", exact: true });
+  await root.getByLabel("Open Flux settings").click();
+  const settings = page.getByRole("list", { name: "Voice settings" });
+  const model = settings.getByLabel("OpenAI model");
+  const voice = settings.getByRole("combobox", { name: "Voice", exact: true });
+  const snapshots = settings.getByRole("switch", {
+    name: "Allow canvas snapshots",
+  });
+  await expect(snapshots).toBeDisabled();
+  await settings.getByRole("button", { name: "Canvas", exact: true }).click();
+  await snapshots.check();
+  await settings.getByRole("button", { name: "Canvas + BB" }).click();
+  await expect(settings).toContainText("after you hang up");
+  await settings.getByRole("button", { name: "Audio only" }).click();
+  await expect(snapshots).not.toBeChecked();
+  await expect(snapshots).toBeDisabled();
+  await settings.getByRole("button", { name: "Canvas", exact: true }).click();
+  await expect(snapshots).toBeChecked();
+  await settings.getByRole("button", { name: "Audio only" }).click();
   await expect(voice.locator("option")).toHaveCount(10);
   await expect(voice).toHaveValue("marin");
   await voice.selectOption("shimmer");
@@ -362,16 +413,47 @@ test("voice menus show each model's presets and remember independent selections"
   await expect(voice.locator("option[value=luciernaga]")).toHaveCount(0);
   await model.selectOption("gpt-live-1.2");
   await expect(voice).toHaveValue("luciernaga");
-  await root.getByText("Start conversation").click();
+  await expect(voice).toBeEnabled();
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect(voice).toHaveValue("luciernaga");
+  await page.goBack({ waitUntil: "domcontentloaded" });
+  const trigger = root.getByRole("button", { name: "Voice mode · Audio only" });
+  await trigger.click();
   await expect(root.locator(".flux-call-state small")).toHaveText(
     "Luciernaga · GPT-Live 1.2",
   );
   await root.getByLabel("End conversation").click();
 });
 
+test("a failed mode change shows the saved value and lets the user retry", async ({
+  page,
+}) => {
+  await openFlux(page);
+  await page.locator(".flux-root").getByLabel("Open Flux settings").click();
+  const settings = page.getByRole("list", { name: "Voice settings" });
+  const agents = settings.getByRole("button", { name: "Canvas + BB" });
+  await page.route("**/plugins/flux/rpc/saveVoiceSettings", (r) => r.abort(), {
+    times: 1,
+  });
+  await agents.click();
+  await expect(page.locator(".flux-settings").getByRole("alert")).toContainText(
+    "Could not confirm",
+  );
+  await expect(
+    settings.getByRole("button", { name: "Audio only" }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await agents.click();
+  await expect(agents).toBeEnabled();
+  await expect(agents).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".flux-settings").getByRole("alert")).toHaveCount(
+    0,
+  );
+});
+
 test("a failed Live connection releases the mic and leaves dictation available", async ({
   page,
 }) => {
+  await openFlux(page, { model: "gpt-live-1.2" });
   const root = page.locator(".flux-root");
   const mic = await page.evaluateHandle(() => {
     const tracks: MediaStreamTrack[] = [];
@@ -385,27 +467,23 @@ test("a failed Live connection releases the mic and leaves dictation available",
     };
     return tracks;
   });
-  await page.route("**/plugins/flux/rpc/voiceConfigured", (route) =>
-    route.fulfill({ json: { ok: true, result: true } }),
-  );
   await page.routeWebSocket(/plugins\/flux\/http\/conversation/, (ws) => {
     expect(new URL(ws.url()).searchParams.get("model")).toBe("gpt-live-1.2");
     ws.send(JSON.stringify({ type: "error", message: "Model not available." }));
   });
-  await root.getByLabel("Voice mode", { exact: true }).click();
-  await root.getByLabel("OpenAI model").selectOption("gpt-live-1.2");
-  await root.getByText("Start conversation").click();
+  await root.getByRole("button", { name: /^Voice mode/ }).click();
   await expect(root.getByRole("alert")).toContainText("Model not available");
   expect(
     await mic.evaluate((tracks) => tracks.map((t) => t.readyState)),
   ).toEqual(["ended"]);
-  await root.getByLabel("Close voice setup").click();
+  await root.getByLabel("Dismiss voice error").click();
   await expect(root.getByLabel("Start voice input")).toBeEnabled();
 });
 
 test("cancelling while permission is pending releases a late microphone grant", async ({
   page,
 }) => {
+  await openFlux(page);
   const root = page.locator(".flux-root");
   const pending = await page.evaluateHandle(async () => {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -420,14 +498,10 @@ test("cancelling while permission is pending releases a late microphone grant", 
     };
   });
   let connections = 0;
-  await page.route("**/plugins/flux/rpc/voiceConfigured", (route) =>
-    route.fulfill({ json: { ok: true, result: true } }),
-  );
   await page.routeWebSocket(/plugins\/flux\/http\/conversation/, () => {
     connections++;
   });
-  await root.getByLabel("Voice mode", { exact: true }).click();
-  await root.getByText("Start conversation").click();
+  await root.getByRole("button", { name: /^Voice mode/ }).click();
   await expect.poll(() => pending.evaluate((p) => p.requested())).toBe(true);
   await root.getByLabel("End conversation").click();
   await pending.evaluate((p) => p.grant());
@@ -441,10 +515,8 @@ test("cancelling while permission is pending releases a late microphone grant", 
 test("shared map follows voice commands, guards changing scenarios and freezes on barge-in", async ({
   page,
 }) => {
+  await openFlux(page, { mode: "canvas", snapshots: true });
   const root = page.locator(".flux-root");
-  await page.route("**/plugins/flux/rpc/voiceConfigured", (route) =>
-    route.fulfill({ json: { ok: true, result: true } }),
-  );
   await page.evaluate(() => {
     const ctx = new AudioContext(),
       dest = ctx.createMediaStreamDestination();
@@ -456,7 +528,8 @@ test("shared map follows voice commands, guards changing scenarios and freezes o
   let latest = "";
   const results = new Map<string, { text: string; image?: string }>();
   await page.routeWebSocket(/plugins\/flux\/http\/conversation/, (ws) => {
-    expect(new URL(ws.url()).searchParams.get("access")).toBe("image");
+    expect(new URL(ws.url()).searchParams.get("access")).toBe("on-warning");
+    expect(new URL(ws.url()).searchParams.get("work")).toBe("memory");
     send = (data) => ws.send(JSON.stringify(data));
     ws.onMessage((data) => {
       const m = JSON.parse(String(data));
@@ -486,10 +559,7 @@ test("shared map follows voice commands, guards changing scenarios and freezes o
   }
   await root.getByLabel("Toggle full screen / Esc").click();
   await root.locator('[data-node="gateway"]').click();
-  await root.getByRole("button", { name: "Voice mode", exact: true }).click();
-  await root.getByLabel("Share map").check();
-  await root.getByLabel("Allow map snapshots").check();
-  await root.getByText("Start conversation").click();
+  await root.getByRole("button", { name: /^Voice mode/ }).click();
   await expect.poll(() => version).toBeGreaterThan(0);
   expect(JSON.parse(latest).selected).toBe("gateway");
   expect(latest).not.toContain("Router");

@@ -1,6 +1,6 @@
 import { type RefObject, useEffect, useRef } from "react";
 
-// A bundle of fine threads, at rest in setup and driven by the current
+// A bundle of fine threads, driven by the current
 // speaker's RMS in the call. Keep meter updates out of React.
 export function Signal({
   level,

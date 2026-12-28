@@ -34,14 +34,22 @@ Widget layouts and starting values belong to the shared map. Your input stays in
 
 ## Voice mode
 
-Choose **Voice** next to the microphone to have a two-way conversation while the map stays open.
+Open **Settings → Installed plugins → Flux** in BB or use the settings button next to **Voice** on the map. Changes apply to all maps starting with your next call.
 
-1. Choose **Open Flux settings** and enter an [OpenAI API key](https://platform.openai.com/api-keys) in the secret field. BB stores it on the server. Your OpenAI API project needs billing or available credits and access to the selected model.
-2. Return to Flux and choose **Voice**. Pick [Realtime 2.1](https://developers.openai.com/api/docs/guides/realtime-conversations) or [GPT-Live 1.2](https://developers.openai.com/api/docs/guides/live). Choose from 10 built-in Realtime voices or 48 [Live voices](https://developers.openai.com/api/reference/resources/live/methods/create). Each model starts with Marin and remembers your selection while the tab stays open.
-3. Optionally select **Share map and enable voice controls**. GPT-Live uses [Responses delegation](https://developers.openai.com/api/docs/guides/live-delegation) with GPT-6 Luna for map tools. Those calls are billed separately to your API project. Realtime calls the tools directly.
-4. Choose **Start conversation** and allow microphone access. Speak when you see **Listening**. The assistant speaks Russian by default and can switch languages. You can interrupt mid-answer.
+1. Enter an [OpenAI API key](https://platform.openai.com/api-keys) in the secret field. BB stores it on the server. Your OpenAI API project needs billing or available credits and access to the selected model.
+2. Pick [Realtime 2.1](https://developers.openai.com/api/docs/guides/realtime-conversations) or [GPT-Live 1.2](https://developers.openai.com/api/docs/guides/live). Realtime calls canvas tools directly. GPT-Live uses [Responses delegation](https://developers.openai.com/api/docs/guides/live-delegation) with GPT-6 Luna for these tools. Those calls are billed separately to your API project.
+3. Choose from 10 built-in Realtime voices or 48 [Live voices](https://developers.openai.com/api/reference/resources/live/methods/create). Each model starts with Marin and remembers your selection across tabs and sessions.
+4. Choose a **Call mode**. Optionally enable **Allow canvas snapshots** for either canvas mode.
 
-Try “Show the path from the client to the cache”, “Zoom in on the gateway” or “What does this do?” while pointing at a node. Ask for the next step, a replay or a comparison. The first link lights up immediately. Playback starts the step animation, which continues through pauses. Interrupt to freeze the current step, or use the arrows to step through it. Highlights disappear when the call ends. Navigation and preset choices stay local to the tab.
+| Call mode | What the assistant can do |
+| --- | --- |
+| **Audio only** (default) | Talk without access to the canvas, memory or BB tasks. |
+| **Canvas** | Navigate, draw drafts, read and save map memory and see linked task status. |
+| **Canvas + BB** | Use all canvas features and start, message or stop dedicated BB agents. |
+
+On the map, check the mode next to **Voice**, then click it to start talking. Without a key, this button opens Flux settings. Allow microphone access and speak when you see **Listening**. The assistant speaks Russian by default and can switch languages. You can interrupt mid-answer.
+
+With either canvas mode, try “Show the path from the client to the cache”, “Zoom in on the gateway” or “What does this do?” while pointing at a node. Ask for the next step, a replay or a comparison. The first link lights up immediately. Playback starts the step animation, which continues through pauses. Interrupt to freeze the current step, or use the arrows to step through it. Highlights disappear when the call ends. Navigation and preset choices stay local to the tab.
 
 ### Try a change to the map
 
@@ -68,15 +76,15 @@ Open **Tasks and memory** in the top bar. Watch an existing BB thread from this 
 
 **Memory** stores searchable, versioned materials per map in Flux storage. You can add or correct a source, link a node and draft a short excerpt on it. Tasks and memory stay outside map history. Deleting a material removes its versions. Previously saved drawings keep their quoted text. Agents can use `bb flux remember` and `bb flux memory`.
 
-In a call, **Read and save map memory** separately allows the provider to see recent and focused headings and search, read and save materials. Map access alone does not share the memory store.
+In both canvas modes, the voice provider sees recent and focused material headings, linked task titles, status and result references. The assistant can search, read and save materials on the current map.
 
 **New task** starts a dedicated BB thread in the map thread’s environment. **Follow up** sends new instructions to that agent. **Stop** interrupts the selected run. The BB thread keeps working if you close the tray, hang up or switch tabs. Returning to the map restores progress. **Interim** and **Result** open materials from that run. An idle thread without a final publication is marked separately.
 
-To let the voice assistant start, continue and stop BB tasks, enable **Share task status and delegate to BB**. This sends task titles, progress and result references to the voice provider. The assistant can start multiple agents without another confirmation. They share the project checkout and use BB permissions. For questions that only require existing material, leave delegation off.
+Choose **Canvas + BB** to let the voice assistant start, continue and stop BB tasks. The assistant can start multiple agents without another confirmation. They share the project checkout and use BB permissions. Choose **Canvas** to discuss existing results without giving the assistant control of BB agents.
 
 ### Sharing and privacy
 
-BB relays call audio to OpenAI. Sharing adds map geometry, labels, links, diagram text, visible drafts and saved drawings, selected and pointed objects, visible scenarios and requested details, including child levels. Snapshots are off by default. **Allow map snapshots** lets the assistant request an image of the visible map, including drafts. **Send snapshots** defaults to **Only on request**. You can also send a snapshot after each voice drawing or edit, or only when Flux detects a drawing warning. Web pages, form entries and BB chat are excluded. Only share diagrams you can send to OpenAI. End the call to stop sharing.
+BB relays call audio to OpenAI. Sharing adds map geometry, labels, links, diagram text, visible drafts and saved drawings, selected and pointed objects, visible scenarios and requested details, including child levels. Snapshots are off by default. **Allow canvas snapshots** sends an image of the visible map, including drafts, when the assistant requests one or Flux detects a drawing issue. **Audio only** never sends snapshots and preserves your preference for the next canvas call. Web pages, form entries and BB chat are excluded. Only share diagrams you can send to OpenAI. End the call to stop sharing.
 
 Flux does not save call audio or full transcripts. When you allow delegation, task instructions and follow-up messages become part of BB threads. Material saved during a call stays on this map.
 

@@ -4,7 +4,7 @@ import type { MemoryCommand, Rights, TaskCommand } from "./work";
 
 export const models = ["gpt-realtime-2.1", "gpt-live-1.2"] as const;
 // Built-in audio.output.voice IDs from the Realtime and Live session schemas.
-const realtimeVoices = [
+export const realtimeVoices = [
   "alloy",
   "ash",
   "ballad",
@@ -63,12 +63,12 @@ export function voicesFor(model: Choice["model"]): readonly Choice["voice"][] {
 }
 export const sampleRate = 24000;
 export const frameSize = 480; // 20 ms per frame
-export const mapAccess = ["map", "image", "after-draw", "on-warning"] as const;
+
 export type Choice = {
   model: (typeof models)[number];
   voice: (typeof liveVoices)[number];
   work?: Rights;
-  access?: (typeof mapAccess)[number];
+  access?: "map" | "on-warning";
 };
 
 export const actions = [
@@ -130,9 +130,7 @@ export type FromProvider =
   | { type: "error"; message: string };
 
 export function allowsImages(access: Choice["access"]) {
-  return (
-    access === "image" || access === "after-draw" || access === "on-warning"
-  );
+  return access === "on-warning";
 }
 
 export function changesDrawing(command: CanvasRequest["command"]) {

@@ -8,6 +8,10 @@ import {
   models,
   voicesFor,
 } from "../../src/shared/conversation";
+import {
+  defaultPreferences,
+  voiceChoice,
+} from "../../src/shared/voice-settings";
 
 const pcm = Buffer.alloc(frameSize * 2, 15).toString("base64");
 const key = "test-only-secret";
@@ -56,7 +60,10 @@ afterEach(() => {
 test("a missing key and unknown models fail before connecting", async () => {
   const h = setup("");
   try {
-    expect(await h.behavior.callRpc("voiceConfigured", null)).toBe(false);
+    expect(await h.behavior.callRpc("voiceSettings", null)).toEqual({
+      configured: false,
+      preferences: defaultPreferences,
+    });
     const missing = await h.behavior.experimental_openWebSocket(path);
     expect(missing.sent.join("")).toContain("OpenAI API key");
     expect(missing.closeCalls).toHaveLength(1);
@@ -93,6 +100,11 @@ test.each(models)(
       const voices = voicesFor(model);
       expect(new Set(voices).size).toBe(model === "gpt-live-1.2" ? 48 : 10);
       for (const voice of voices) {
+        await h.behavior.callRpc("saveVoiceSettings", {
+          ...defaultPreferences,
+          model,
+          voices: { ...defaultPreferences.voices, [model]: voice },
+        });
         const client = await h.behavior.experimental_openWebSocket(
           "/conversation?model=" + model + "&voice=" + voice,
         );
@@ -118,7 +130,10 @@ test.each(models)(
 test("Realtime waits for session.updated, truncates playback and ignores late audio", async () => {
   const h = setup();
   try {
-    expect(await h.behavior.callRpc("voiceConfigured", null)).toBe(true);
+    expect(await h.behavior.callRpc("voiceSettings", null)).toEqual({
+      configured: true,
+      preferences: defaultPreferences,
+    });
     const client = await h.behavior.experimental_openWebSocket(path);
     const [api] = sockets;
     expect(api.url).toBe(
@@ -175,6 +190,11 @@ test("Realtime waits for session.updated, truncates playback and ignores late au
 test("GPT-Live streams its own protocol and closes the paid session", async () => {
   const h = setup();
   try {
+    await h.behavior.callRpc("saveVoiceSettings", {
+      ...defaultPreferences,
+      model: "gpt-live-1.2",
+      voices: { ...defaultPreferences.voices, "gpt-live-1.2": "cedar" },
+    });
     const client = await h.behavior.experimental_openWebSocket(
       "/conversation?model=gpt-live-1.2&voice=cedar",
     );
@@ -257,9 +277,15 @@ test.each([true, false])(
   async (live) => {
     const h = setup();
     try {
+      await h.behavior.callRpc("saveVoiceSettings", {
+        ...defaultPreferences,
+        model: live ? models[1] : models[0],
+        mode: "agents",
+        snapshots: true,
+      });
       const client = await h.behavior.experimental_openWebSocket(
         (live ? path.replace("gpt-realtime-2.1", "gpt-live-1.2") : path) +
-          "&access=image&work=agents",
+          "&access=on-warning&work=agents",
       );
       const [api] = sockets;
       api.onopen!();
@@ -363,8 +389,12 @@ test.each([true, false])(
 test("rejects images without permission and discards a route after the view changes", async () => {
   const h = setup();
   try {
+    await h.behavior.callRpc("saveVoiceSettings", {
+      ...defaultPreferences,
+      mode: "canvas",
+    });
     const client = await h.behavior.experimental_openWebSocket(
-      path + "&access=map",
+      path + "&access=map&work=memory",
     );
     const [api] = sockets;
     api.onopen!();
@@ -407,4 +437,100 @@ test("an image does not trip the audio guard but a stalled stream does", () => {
   for (let i = 0; i < 99; i++) expect(overloaded(4000000)).toBe(false);
   expect(overloaded(4000000)).toBe(true);
   expect(overloaded(0)).toBe(false);
+});
+
+test("settings keep the API key private and reject invalid combinations", async () => {
+  const h = setup();
+  try {
+    const saved = {
+      ...defaultPreferences,
+      mode: "agents",
+      snapshots: true,
+      voices: { "gpt-live-1.2": "yomna", "gpt-realtime-2.1": "ash" },
+    };
+    await h.behavior.callRpc("saveVoiceSettings", saved);
+    expect(h.inspection.realtimeSignals.at(-1)).toMatchObject({
+      channel: "voice-settings",
+      payload: null,
+    });
+    for (const bad of [
+      { mode: "other" },
+      { snapshots: 1 },
+      { voices: { ...saved.voices, "gpt-realtime-2.1": "yomna" } },
+      { openaiApiKey: "new" },
+    ]) {
+      await expect(
+        h.behavior.callRpc("saveVoiceSettings", { ...saved, ...bad }),
+      ).rejects.toThrow();
+    }
+    expect(await h.behavior.callRpc("voiceSettings", null)).toEqual({
+      configured: true,
+      preferences: saved,
+    });
+  } finally {
+    await h.lifecycle.dispose();
+  }
+});
+
+test.each(models)(
+  "saved canvas mode exposes memory but no agent tools to %s",
+  async (model) => {
+    const h = setup();
+    try {
+      const saved = { ...defaultPreferences, model, mode: "canvas" as const };
+      const route = "/conversation?" + new URLSearchParams(voiceChoice(saved));
+      await h.behavior.callRpc("saveVoiceSettings", saved);
+      for (const url of [
+        route.replace("memory", "agents"),
+        route.replace("map", "on-warning"),
+        route.replace("marin", "ash"),
+      ]) {
+        const stale = await h.behavior.experimental_openWebSocket(url);
+        expect(stale.sent.join("")).toContain("Voice settings changed");
+      }
+      expect(sockets).toHaveLength(0);
+      const client = await h.behavior.experimental_openWebSocket(route);
+      const api = sockets[0];
+      api.onopen!();
+      const session = JSON.stringify(api.sent[0]);
+      expect(session).toContain('"name":"memory"');
+      expect(session).not.toContain('"name":"tasks"');
+      expect(session).not.toContain('"snapshot"');
+      await client.close();
+    } finally {
+      await h.lifecycle.dispose();
+    }
+  },
+);
+
+test("changes apply to the next call only and audio only never sends map data", async () => {
+  const h = setup();
+  try {
+    await h.behavior.callRpc("saveVoiceSettings", {
+      ...defaultPreferences,
+      snapshots: true,
+    });
+    const client = await h.behavior.experimental_openWebSocket(path);
+    sockets[0].onopen!();
+    sockets[0].emit("session.updated");
+    await h.behavior.callRpc("saveVoiceSettings", {
+      ...defaultPreferences,
+      mode: "agents",
+      snapshots: true,
+    });
+    await client.receive(
+      JSON.stringify({ type: "view", version: 1, text: "private map" }),
+    );
+    expect(sockets[0].sent).toHaveLength(1);
+    expect(JSON.stringify(sockets[0].sent)).not.toContain("private map");
+    await client.close();
+    const next = await h.behavior.experimental_openWebSocket(
+      path + "&access=on-warning&work=agents",
+    );
+    sockets[1].onopen!();
+    expect(JSON.stringify(sockets[1].sent)).toContain('"name":"tasks"');
+    await next.close();
+  } finally {
+    await h.lifecycle.dispose();
+  }
 });

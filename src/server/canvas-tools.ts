@@ -322,14 +322,14 @@ export function canvasBridge(
         return entry.finish("Missing canvas result text.");
       if (image !== undefined) {
         if (!entry.snapshot) {
-          if (!entry.review || !allowsImages(access) || access === "image")
+          if (!entry.review || !allowsImages(access))
             return entry.finish("Unexpected snapshot.");
           try {
             const info = JSON.parse(text);
             if (
               info.ok !== true ||
               !Array.isArray(info.warnings) ||
-              (access === "on-warning" && !info.warnings.length)
+              !info.warnings.length
             )
               return entry.finish("Unexpected snapshot.");
           } catch {

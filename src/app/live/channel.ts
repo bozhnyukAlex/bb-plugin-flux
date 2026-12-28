@@ -61,19 +61,13 @@ export class CanvasChannel {
     );
     const headers = [...new Set([...data.materials.slice(0, 1), ...relevant])];
     this.brief = {
-      ...(this.work.rights === "agents"
-        ? {
-            tasks: data.tasks.map(
-              ({ run, title, status, outcome, materialId }) => ({
-                run,
-                title,
-                status,
-                outcome,
-                materialId,
-              }),
-            ),
-          }
-        : {}),
+      tasks: data.tasks.map(({ run, title, status, outcome, materialId }) => ({
+        run,
+        title,
+        status,
+        outcome,
+        materialId,
+      })),
       memory: {
         count: data.materials.length,
         recent: headers
@@ -233,10 +227,7 @@ export class CanvasChannel {
             throw Error("View changed before drawing review.");
           feedback.warnings = result.review();
         }
-        const automatic =
-          result.review &&
-          (this.access === "after-draw" ||
-            (this.access === "on-warning" && feedback.warnings?.length));
+        const automatic = this.images && feedback.warnings?.length;
         if (result.image && (command.action === "snapshot" || automatic)) {
           const frame = await result.image();
           if (version !== this.version)
