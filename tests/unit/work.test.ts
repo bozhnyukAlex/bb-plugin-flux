@@ -106,3 +106,117 @@ test("watching follows runtime, user input, failure and resumption without map e
     await h.lifecycle.dispose();
   }
 });
+
+test("recover a lost spawn acknowledgement once, isolate run publications and reject late results", async () => {
+  const worker = makeThreadResponse({
+    id: "agent",
+    originPluginId: "flux",
+    parentThreadId: board,
+  });
+  let spawns = 0,
+    stops = 0,
+    sends = 0,
+    metadata: Record<string, string> = {};
+  const { bb, harness: h } = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: {
+      threads: {
+        get: async ({ threadId }) => makeThreadResponse({ id: threadId }),
+        spawn: async (args) => {
+          expect(args).toMatchObject({
+            parentThreadId: board,
+            parentNotifications: "off",
+          });
+          spawns++;
+          metadata = args.pluginMetadata as Record<string, string>;
+          throw Error("Connection lost after accept");
+        },
+        getPluginMetadata: async () => metadata,
+        list: async () => [worker],
+        send: async ({ threadId }) => {
+          expect(threadId).toBe(worker.id);
+          sends++;
+          return { ok: true, delivery: "sent", messageSequence: 42 };
+        },
+        stop: async ({ threadId }) => {
+          expect(threadId).toBe(worker.id);
+          stops++;
+          return { ok: true };
+        },
+      },
+    },
+  });
+  plugin(bb);
+  try {
+    const ask = async (request: string, command: object, b = board) =>
+      (await h.behavior.callRpc("tasks", { board: b, request, command })) as {
+        run: string;
+      };
+    const read = async () =>
+      workspace.parse(await h.behavior.callRpc("workspace", board));
+    const publish = (
+      run: string,
+      final = false,
+      threadId = worker.id,
+      projectId = worker.projectId,
+    ) =>
+      h.behavior.callAgentTool(
+        "flux_publish",
+        { run, entry, final },
+        { threadId, projectId },
+      );
+    const start = { action: "start", prompt: "Compute", targets: ["model"] };
+    const a = await ask("original", start);
+    expect(metadata.fluxRun).toBe(a.run);
+    // No panel refresh between the lost reply and the first publication.
+    await publish(a.run);
+    expect((await read()).tasks).toMatchObject([
+      { run: a.run, id: worker.id, outcome: "no final result" },
+    ]);
+    expect((await ask("original", start)).run).toBe(a.run);
+    expect(spawns).toBe(1);
+    await expect(publish(a.run, false, "different")).rejects.toThrow(
+      /not open/,
+    );
+    await expect(publish(a.run, false, worker.id, "different")).rejects.toThrow(
+      /not open/,
+    );
+    expect((await read()).materials).toMatchObject([
+      { run: a.run, author: worker.id, final: false },
+    ]);
+    const partial = await read();
+    expect(partial.tasks[0].materialId).toBe(partial.materials[0].id);
+    const results = await h.behavior.callRpc("memory", {
+      board,
+      command: {
+        action: "search",
+        query: "Отзывы возврат к модели цена",
+        run: a.run,
+      },
+    });
+    expect(results).toMatchObject({
+      items: [{ id: partial.tasks[0].materialId }],
+    });
+    const follow = { action: "send_message", prompt: "Recheck", run: a.run };
+    await expect(ask("cross", follow, "other")).rejects.toThrow(/latest run/);
+    const b = await ask("next", follow);
+    expect((await read()).tasks[0].materialId).toBeUndefined();
+    expect(sends).toBe(1);
+    expect((await ask("next", follow)).run).toBe(b.run);
+    expect(sends).toBe(1);
+    await expect(publish(a.run, true)).rejects.toThrow(/not open/);
+    await expect(
+      ask("stop-old", { action: "stop", run: a.run }),
+    ).rejects.toThrow(/latest run/);
+    await ask("stop", { action: "stop", run: b.run });
+    await expect(publish(b.run, true)).rejects.toThrow(/not open/);
+    expect(stops).toBe(1);
+    expect((await read()).tasks).toMatchObject([
+      { outcome: "stopped", run: b.run },
+    ]);
+    expect((await read()).materials).toHaveLength(1);
+  } finally {
+    await h.lifecycle.dispose();
+  }
+});

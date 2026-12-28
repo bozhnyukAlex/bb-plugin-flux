@@ -194,6 +194,21 @@ function Setup({
             Read and save map memory
           </label>
         )}
+        {choice.work && (
+          <label>
+            <input
+              type="checkbox"
+              checked={choice.work === "agents"}
+              onChange={(e) =>
+                onChange({
+                  ...choice,
+                  work: e.currentTarget.checked ? "agents" : "memory",
+                })
+              }
+            />
+            Share task status and delegate to BB
+          </label>
+        )}
         {allowsImages(choice.access) && (
           <label className="flux-call-policy">
             Send snapshots
@@ -217,6 +232,8 @@ function Setup({
         OpenAI processes call audio and bills your API project.{" "}
         {choice.access ? (
           <>
+            {choice.work === "agents" &&
+              "BB agents work in this environment with project access and continue after you hang up. "}
             Shares map text, links, scenarios, selection and drawings. Drafts
             stay in this tab until you confirm saving. Excludes BB chat, web
             pages and form input.{" "}

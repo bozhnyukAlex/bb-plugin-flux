@@ -16,6 +16,7 @@ import {
   route,
   type Size,
 } from "../canvas/geometry";
+import { wireLabel } from "../canvas/labels";
 import { type Box, diagramLayout, leader, place } from "./layout";
 import { Block, dash, Outline } from "./marks";
 import type { Ink } from "./use-annotations";
@@ -196,8 +197,11 @@ export function AnnotationLayer({ ink, nodes, cam, size, play }: LayerProps) {
   const occupied: Box[] = [...obstacles];
   for (const l of ink.view.links.values()) {
     if (!l.label) continue;
-    const at = screen(routeFor(l.id));
-    occupied.push({ x: at.x - 44, y: at.y - 10, width: 88, height: 20 });
+    const label = wireLabel(routeFor(l.id), l.label);
+    const at = screen(label),
+      width = label.width * k + 8,
+      height = label.height * k + 8;
+    occupied.push({ x: at.x - width / 2, y: at.y - height / 2, width, height });
   }
   // Reserve the central part of marked paths before placing any callouts.
   for (const a of ink.visible) {

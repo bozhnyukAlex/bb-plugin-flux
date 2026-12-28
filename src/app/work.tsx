@@ -8,6 +8,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { rpcContract } from "../server";
 import {
+  type Activity,
   type Heading,
   type Material,
   memorySource,
@@ -26,6 +27,11 @@ type Props = {
   select: (id: string) => void;
   ink: ReturnType<typeof useAnnotations>;
 };
+function statusOf(t: Activity) {
+  if (t.status === "needs input" || t.status === "error") return t.status;
+  if (t.outcome && t.outcome !== "running") return t.outcome;
+  return t.status;
+}
 const empty: Workspace = { tasks: [], materials: [] };
 const time = (at: number) =>
   new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -67,14 +73,27 @@ export function useWork({
     channel?.setWorkspace(data, focus);
   }, [channel, data, focus]);
   const pending = data.tasks.filter((t) => t.status === "needs input").length;
-  const active = data.tasks.filter(
-    (t) => !["idle", "unavailable", "error"].includes(t.status),
+  const active = data.tasks.filter((t) =>
+    [
+      "active",
+      "queued",
+      "pending",
+      "provisioning",
+      "starting",
+      "stopping",
+      "needs input",
+      "waiting-for-host",
+    ].includes(statusOf(t)),
   ).length;
-  const state = pending
-    ? pending + " need input"
+  const ready = data.tasks.filter((t) => statusOf(t) === "complete").length;
+  const count = pending || active || ready;
+  const label = pending
+    ? pending === 1
+      ? "needs input"
+      : "need input"
     : active
-      ? active + " running"
-      : "";
+      ? "running"
+      : "ready";
   return {
     trigger: (
       <button
@@ -83,14 +102,14 @@ export function useWork({
         data-input={!!pending}
         aria-label="Tasks and memory"
         aria-expanded={open}
-        title={state || "Tasks and memory"}
+        title={count ? count + " " + label : "Tasks and memory"}
         onClick={() => toggle(!open)}
       >
         <Icon name="Layers" />
-        {active > 0 && (
+        {count > 0 && (
           <>
-            <b>{pending || active}</b>
-            <span>{pending ? "need input" : "running"}</span>
+            <b>{count}</b>
+            <span>{label}</span>
           </>
         )}
       </button>
@@ -116,6 +135,12 @@ function Tray(props: TrayProps) {
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useBbNavigate();
   const [tab, show] = useState<"Tasks" | "Memory">("Tasks");
+  const [compose, write] = useState<{
+    run?: string;
+    request: string;
+    prompt: string;
+  }>();
+  const [filter, filterByRun] = useState<Activity>();
   const [threads, options] = useState<{ id: string; title: string }[]>([]);
   const [error, fail] = useState("");
   const [busy, working] = useState(false);
@@ -142,6 +167,7 @@ function Tray(props: TrayProps) {
             aria-pressed={tab === t}
             onClick={() => {
               fail("");
+              filterByRun(undefined);
               show(t);
             }}
           >
@@ -159,59 +185,118 @@ function Tray(props: TrayProps) {
       {(error || props.error) && <div role="alert">{error || props.error}</div>}
       {tab === "Tasks" ? (
         <>
-          <div className="work-row">
-            <button
-              disabled={busy}
-              onClick={() =>
-                void act(async () =>
-                  options(await rpc.call("candidates", board)),
-                )
-              }
+          {compose ? (
+            <form
+              className="work-row"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (busy || !compose.prompt.trim()) return;
+                void act(async () => {
+                  await rpc.call("tasks", {
+                    board,
+                    request: compose.request,
+                    command: compose.run
+                      ? {
+                          action: "send_message",
+                          run: compose.run,
+                          prompt: compose.prompt,
+                        }
+                      : { action: "start", prompt: compose.prompt, targets },
+                  });
+                  write(undefined);
+                });
+              }}
             >
-              + Watch thread
-            </button>
-            {threads.length > 0 && (
-              <select
-                aria-label="Choose thread"
+              <input
+                required
                 disabled={busy}
-                value=""
-                onChange={(e) => {
-                  const worker = e.currentTarget.value;
-                  if (worker)
-                    void act(async () => {
-                      await rpc.call("watch", {
-                        board,
-                        worker,
-                        watch: true,
-                        targets,
-                      });
-                      options([]);
-                    });
-                }}
+                aria-label="Task instructions"
+                placeholder={
+                  compose.run
+                    ? "Clarify the task…"
+                    : "What should the BB agent do?"
+                }
+                value={compose.prompt}
+                onChange={(e) => write({ ...compose, prompt: e.target.value })}
+              />
+              <small>
+                {compose.run
+                  ? "Follow up · " +
+                    data.tasks.find((t) => t.run === compose.run)?.title
+                  : "New thread · same environment"}
+              </small>
+              <button type="submit" disabled={busy || !compose.prompt.trim()}>
+                {compose.run ? "Send" : "Start task"}
+              </button>
+              <button type="button" onClick={() => write(undefined)}>
+                Cancel
+              </button>
+            </form>
+          ) : (
+            <div className="work-row">
+              <button
+                onClick={() =>
+                  write({ request: crypto.randomUUID(), prompt: "" })
+                }
               >
-                <option value="">Choose thread…</option>
-                {threads
-                  .filter((o) => !data.tasks.some((t) => t.id === o.id))
-                  .map((o) => (
-                    <option key={o.id} value={o.id}>
-                      {o.title}
-                    </option>
-                  ))}
-              </select>
-            )}
-            <small>{focus ? "Link to " + focus : "Link to this map"}</small>
-          </div>
+                + New task
+              </button>
+              <button
+                disabled={busy}
+                onClick={() =>
+                  void act(async () =>
+                    options(await rpc.call("candidates", board)),
+                  )
+                }
+              >
+                + Watch thread
+              </button>
+              {threads.length > 0 && (
+                <select
+                  aria-label="Choose thread"
+                  disabled={busy}
+                  value=""
+                  onChange={(e) => {
+                    const worker = e.currentTarget.value;
+                    if (worker)
+                      void act(async () => {
+                        await rpc.call("watch", {
+                          board,
+                          worker,
+                          watch: true,
+                          targets,
+                        });
+                        options([]);
+                      });
+                  }}
+                >
+                  <option value="">Choose thread…</option>
+                  {threads
+                    .filter((o) => !data.tasks.some((t) => t.id === o.id))
+                    .map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.title}
+                      </option>
+                    ))}
+                </select>
+              )}
+              <small>{focus ? "Link to " + focus : "Link to this map"}</small>
+            </div>
+          )}
           {[...data.tasks]
             .sort((a, b) => input(b.status) - input(a.status))
             .map((t) => (
               <div className="work-row" key={t.id}>
-                <strong data-status={t.status}>{t.status}</strong>
+                <strong data-status={statusOf(t)}>{statusOf(t)}</strong>
                 <button
                   className="work-label"
+                  disabled={t.bound === false}
                   title="Open thread in split"
                   onClick={() => navigate.toThread(t.id, { split: true })}
                 >
-                  {t.title} ↗{t.step && <small>{t.step}</small>}
+                  {t.title}
+                  {t.bound !== false && " ↗"}
+                  {t.step && <small title={t.step}>{t.step}</small>}
                 </button>
                 {t.targets.map((id) => (
                   <button
@@ -222,9 +307,51 @@ function Tray(props: TrayProps) {
                     {id}
                   </button>
                 ))}
+                {t.materialId && (
+                  <button
+                    onClick={() => {
+                      filterByRun(t);
+                      show("Memory");
+                    }}
+                  >
+                    {t.outcome === "complete" ? "Result" : "Interim"}
+                  </button>
+                )}
+                {t.bound && (
+                  <>
+                    <button
+                      disabled={busy}
+                      onClick={() =>
+                        write({
+                          run: t.run,
+                          request: crypto.randomUUID(),
+                          prompt: "",
+                        })
+                      }
+                    >
+                      Follow up
+                    </button>
+                    {["running", "queued"].includes(t.outcome ?? "") && (
+                      <button
+                        disabled={busy}
+                        onClick={() =>
+                          void act(async () => {
+                            await rpc.call("tasks", {
+                              board,
+                              request: crypto.randomUUID(),
+                              command: { action: "stop", run: t.run },
+                            });
+                          })
+                        }
+                      >
+                        Stop
+                      </button>
+                    )}
+                  </>
+                )}
                 {t.updatedAt > 0 && <small>{time(t.updatedAt)}</small>}
                 <button
-                  disabled={busy}
+                  disabled={busy || (!t.bound && t.status === "starting")}
                   aria-label={"Unwatch " + t.title}
                   title="Stop watching"
                   onClick={() =>
@@ -244,7 +371,14 @@ function Tray(props: TrayProps) {
             ))}
         </>
       ) : (
-        <Memory {...props} act={act} busy={busy} />
+        <>
+          {filter && (
+            <button onClick={() => filterByRun(undefined)}>
+              {filter.title} ×
+            </button>
+          )}
+          <Memory {...props} run={filter?.run} act={act} busy={busy} />
+        </>
       )}
     </section>
   );
@@ -252,6 +386,7 @@ function Tray(props: TrayProps) {
 
 function Memory({
   board,
+  run,
   data,
   focus,
   ink,
@@ -259,6 +394,7 @@ function Memory({
   act,
   busy,
 }: TrayProps & {
+  run?: string;
   act: (fn: () => Promise<void>) => Promise<void>;
   busy: boolean;
 }) {
@@ -470,30 +606,32 @@ function Memory({
         </button>
       </div>
       {error && query && <div role="alert">{error}</div>}
-      {(query ? results : data.materials).map((h) => (
-        <div key={h.id} className="work-row">
-          <button
-            className="work-label"
-            disabled={busy}
-            onClick={() => void act(() => read(h))}
-          >
-            {h.title}
-            <small>
-              {[h.source || "Source unspecified", ...h.targets].join(" · ")}
-            </small>
-          </button>
-          {h.origin === "agent" ? (
+      {(query ? results : data.materials)
+        .filter((h) => !run || h.run === run)
+        .map((h) => (
+          <div key={h.id} className="work-row">
             <button
-              onClick={() => navigate.toThread(h.author, { split: true })}
+              className="work-label"
+              disabled={busy}
+              onClick={() => void act(() => read(h))}
             >
-              Agent ↗
+              {h.title}
+              <small>
+                {[h.source || "Source unspecified", ...h.targets].join(" · ")}
+              </small>
             </button>
-          ) : (
-            <small>{h.origin}</small>
-          )}
-          <small>{new Date(h.time).toLocaleString()}</small>
-        </div>
-      ))}
+            {h.origin === "agent" ? (
+              <button
+                onClick={() => navigate.toThread(h.author, { split: true })}
+              >
+                {h.run ? (h.final ? "Final" : "Interim") : "Agent"} ↗
+              </button>
+            ) : (
+              <small>{h.origin}</small>
+            )}
+            <small>{new Date(h.time).toLocaleString()}</small>
+          </div>
+        ))}
     </>
   );
 }

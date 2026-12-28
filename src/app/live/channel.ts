@@ -6,7 +6,10 @@ import {
 } from "../../shared/conversation";
 import { memorySource, type Rights, type Workspace } from "../../shared/work";
 
-type WorkCommand = Extract<CanvasRequest["command"], { action: "memory" }>;
+type WorkCommand = Extract<
+  CanvasRequest["command"],
+  { action: "memory" | "tasks" }
+>;
 type View = {
   key: string;
   context: object;
@@ -45,7 +48,7 @@ export class CanvasChannel {
     private access: Choice["access"],
     private work?: {
       rights: Rights;
-      execute: (command: WorkCommand) => Promise<{ body?: string }>;
+      execute: (command: WorkCommand) => Promise<object>;
     },
   ) {}
 
@@ -58,11 +61,30 @@ export class CanvasChannel {
     );
     const headers = [...new Set([...data.materials.slice(0, 1), ...relevant])];
     this.brief = {
+      ...(this.work.rights === "agents"
+        ? {
+            tasks: data.tasks.map(
+              ({ run, title, status, outcome, materialId }) => ({
+                run,
+                title,
+                status,
+                outcome,
+                materialId,
+              }),
+            ),
+          }
+        : {}),
       memory: {
         count: data.materials.length,
         recent: headers
           .slice(0, 5)
-          .map(({ id, title, targets }) => ({ id, title, targets })),
+          .map(({ id, title, targets, run, final }) => ({
+            id,
+            title,
+            targets,
+            run,
+            final,
+          })),
       },
     };
     this.publish(false);
@@ -161,11 +183,18 @@ export class CanvasChannel {
     try {
       if (!this.view || version !== this.version)
         throw Error("Stale action. Inspect the new view.");
-      if (command.action === "memory") {
+      if (command.action === "tasks" || command.action === "memory") {
+        if (command.action === "tasks" && this.work?.rights !== "agents")
+          throw Error("BB tasks disabled.");
         if (!this.work) throw Error("Memory disabled.");
         const data = await this.work.execute(command);
         if (this.closed) return;
-        if (command.edit.action === "read" && command.edit.id && data.body) {
+        if (
+          command.edit.action === "read" &&
+          command.edit.id &&
+          "body" in data &&
+          typeof data.body === "string"
+        ) {
           const key = memorySource(command.edit.id);
           const parts = this.excerpts.get(key) ?? new Set<string>();
           parts.add(data.body);

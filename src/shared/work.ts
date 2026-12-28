@@ -12,12 +12,15 @@ export const material = z.strictObject({
 export const heading = material.omit({ body: true }).extend({
   id: z.uuid(),
   author: thread,
+  run: z.uuid().optional(),
+  final: z.boolean().optional(),
   time: z.number(),
   origin: z.enum(["user", "voice", "agent"]),
 });
 export const memoryCommand = z.strictObject({
   action: z.enum(["search", "read", "remember"]),
   query: z.string().optional(),
+  run: z.uuid().optional(),
   id: z.uuid().optional(),
   offset: z.number().int().nonnegative().optional(),
   entry: material.optional(),
@@ -31,6 +34,10 @@ export const activity = z.strictObject({
   title: text,
   status: text,
   step: z.string(),
+  run: z.uuid().optional(),
+  bound: z.boolean().optional(),
+  outcome: z.string().optional(),
+  materialId: z.uuid().optional(),
   updatedAt: z.number(),
   targets: z.array(text),
 });
@@ -46,6 +53,25 @@ export const watchCommand = z.strictObject({
   targets: z.array(text),
   watch: z.boolean(),
 });
-export const workRights = ["memory"] as const;
+export const workRights = ["memory", "agents"] as const;
 export type Rights = (typeof workRights)[number];
 export const memorySource = (id: string) => "memory:" + id;
+
+export const taskCommand = z.strictObject({
+  action: z.enum(["list", "start", "send_message", "stop"]),
+  run: z.uuid().optional(),
+  title: text.optional(),
+  prompt: text.optional(),
+  targets: z.array(text).optional(),
+});
+export type TaskCommand = z.infer<typeof taskCommand>;
+export const taskRequest = z.strictObject({
+  board: thread,
+  request: text,
+  command: taskCommand,
+});
+export const taskResult = z.strictObject({
+  run: z.uuid().optional(),
+  state: text.optional(),
+  tasks: z.array(activity).optional(),
+});

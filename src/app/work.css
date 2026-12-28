@@ -92,3 +92,34 @@
     padding-inline: 6px;
   }
 }
+.flux-work .work-label small {
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .flux-activity[data-active="true"][data-input="false"] svg {
+    animation: flux-pulse-work 2s ease-in-out infinite;
+  }
+  @keyframes flux-pulse-work {
+    50% {
+      opacity: 0.55;
+      transform: translateY(-1px);
+    }
+  }
+}
+@container (max-width:440px) {
+  .flux-root .flux-bar {
+    padding-inline: 8px;
+    gap: 0;
+  }
+  .flux-bar > span > button {
+    width: 30px;
+  }
+  .flux-heading strong {
+    font-size: 14px;
+  }
+  .flux-activity {
+    padding-inline: 5px;
+  }
+}

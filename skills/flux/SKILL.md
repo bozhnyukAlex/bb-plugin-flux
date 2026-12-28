@@ -13,6 +13,8 @@ For follow-up questions search `bb flux memory "query"` and read `bb flux memory
 
 Leave useful supporting evidence outside the picture with `bb flux remember '{"title":"…","body":"…","source":"…","targets":[]}'`. Targets are map IDs. Use an empty list for the whole map. Include source links, versions and uncertainties where relevant, and an optional `previous` material ID to correct a record. Draw only requested information. A numeric note may cite `memory:<id>` as source with an exact body quote.
 
+When working in a dedicated Flux task, publish to its originating map via the native `flux_publish` tool. Use the run ID from the current assignment. Provide an `entry` with the same fields as above. Publish useful findings with `final: false`, then the verified result with `final: true`. Keep unrelated content out of the parent map. A follow-up has its own run ID.
+
 ## Edit the scene
 
 - Run `bb flux patch '<JSON>'` for each edit. Include the current integer `rev`. If it conflicts, read the scene again and account for manual moves and undos. Preserve unrelated objects and their positions.

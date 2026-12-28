@@ -154,7 +154,16 @@ export function useConversation(visible: boolean, board: string) {
                     ? {
                         rights: choice.work,
                         execute: (command) =>
-                          rpc.call("memory", { board, command: command.edit }),
+                          command.action === "tasks"
+                            ? rpc.call("tasks", {
+                                board,
+                                request: command.request,
+                                command: command.edit,
+                              })
+                            : rpc.call("memory", {
+                                board,
+                                command: command.edit,
+                              }),
                       }
                     : undefined,
                 );

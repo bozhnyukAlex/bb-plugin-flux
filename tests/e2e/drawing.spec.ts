@@ -69,7 +69,12 @@ const art: Part = {
   ],
 };
 
-async function call(page: Page, feedback?: string, work = false) {
+async function call(
+  page: Page,
+  feedback?: string,
+  work = false,
+  agents = false,
+) {
   const root = page.locator(".flux-root");
   await page.evaluate(() => {
     const ctx = new AudioContext(),
@@ -83,6 +88,8 @@ async function call(page: Page, feedback?: string, work = false) {
     string,
     {
       ok: boolean;
+      run?: string;
+      state?: string;
       id?: string;
       items?: { id: string }[];
       body?: string;
@@ -105,6 +112,7 @@ async function call(page: Page, feedback?: string, work = false) {
   await root.getByRole("button", { name: "Voice mode", exact: true }).click();
   await root.getByLabel("Share map").check();
   if (work) await root.getByLabel("Read and save map memory").check();
+  if (agents) await root.getByLabel("Share task status").check();
   if (feedback) {
     await root.getByLabel("Allow map snapshots").check();
     await expect(root.getByLabel("Send snapshots")).toHaveValue("image");
@@ -138,6 +146,7 @@ async function openPair(page: Page) {
   const { BB_SERVER_URL: base, BB_THREAD_ID: threadId } = process.env;
   if (!base || !threadId)
     throw Error("Run in a BB thread with Flux installed.");
+  const children: ReturnType<typeof makeThreadResponse>[] = [];
   const worker = makeThreadResponse({
     id: "worker",
     title: "Recovery · Price",
@@ -150,7 +159,19 @@ async function openPair(page: Page) {
           threadId === worker.id
             ? worker
             : makeThreadResponse({ id: threadId }),
-        list: async () => [{ ...worker, hasPendingInteraction: true }],
+        list: async () => [
+          { ...worker, hasPendingInteraction: true },
+          ...children,
+        ],
+        spawn: async ({ title }) => {
+          const child = makeThreadResponse({
+            id: "agent" + children.length,
+            title,
+            runtime: { displayStatus: "active", failure: null },
+          });
+          children.push(child);
+          return child;
+        },
       },
     },
   });
@@ -166,6 +187,19 @@ async function openPair(page: Page) {
     const read = async () =>
       board.parse(await harness.behavior.callRpc("read", threadId));
     let lostReply = false;
+    function broadcast(signals: number) {
+      for (const signal of harness.inspection.realtimeSignals.slice(signals)) {
+        for (const ws of sockets)
+          ws.send(
+            JSON.stringify({
+              type: "plugin-signal",
+              pluginId: "flux",
+              ...signal,
+            }),
+          );
+      }
+    }
+
     await context.route("**/plugins/flux/rpc/**", async (route) => {
       const method = new URL(route.request().url()).pathname.split("/").pop()!;
       if (method === "voiceConfigured")
@@ -175,19 +209,7 @@ async function openPair(page: Page) {
         method,
         route.request().postDataJSON(),
       );
-      if (method !== "read")
-        for (const signal of harness.inspection.realtimeSignals.slice(
-          signals,
-        )) {
-          for (const ws of sockets)
-            ws.send(
-              JSON.stringify({
-                type: "plugin-signal",
-                pluginId: "flux",
-                ...signal,
-              }),
-            );
-        }
+      if (method !== "read") broadcast(signals);
       if (method === "patch" && lostReply) {
         lostReply = false;
         return route.abort();
@@ -222,6 +244,28 @@ async function openPair(page: Page) {
       root,
       peer,
       read,
+      children,
+      async publish(index: number, run: string, final: boolean, title: string) {
+        const signals = harness.inspection.realtimeSignals.length;
+        await harness.behavior.callAgentTool(
+          "flux_publish",
+          {
+            run,
+            entry: {
+              title,
+              body: "7 из 11",
+              source: "Recovery sample",
+              targets: ["model"],
+            },
+            final,
+          },
+          {
+            threadId: children[index].id,
+            projectId: children[index].projectId,
+          },
+        );
+        broadcast(signals);
+      },
       loseReply: () => {
         lostReply = true;
       },
@@ -817,7 +861,9 @@ test("watch a Recovery thread and reuse sourced memory from another tab in a new
     await root.getByLabel("Tasks and memory").click();
     await root.getByText("+ Watch thread").click();
     await root.getByLabel("Choose thread").selectOption("worker");
-    await expect(root.getByText("needs input", { exact: true })).toBeVisible();
+    await expect(
+      root.locator(".flux-work").getByText("needs input", { exact: true }),
+    ).toBeVisible();
     await root.getByLabel("Close workspace").click();
     await expect(root.getByLabel("Tasks and memory")).toContainText("1");
     await peer.getByLabel("Tasks and memory").click();
@@ -844,25 +890,100 @@ test("watch a Recovery thread and reuse sourced memory from another tab in a new
     const note = {
       kind: "note",
       title: "Цена",
-      text: "2 из 4",
+      text: "2 из 4 возвратов к модели в сценарии «Цена».",
       source: "memory:" + id,
       quote: "2 из 4",
       target: "model",
       side: "auto",
     } as const;
+    expect(
+      (
+        await command({
+          action: "tasks",
+          request: "denied",
+          edit: { action: "start", prompt: "blocked" },
+        })
+      ).ok,
+    ).toBe(false);
     expect((await draw("put", ["price"], [note])).ok).toBe(false);
     expect(
       (await command({ action: "memory", edit: { action: "read", id } })).body,
     ).toContain("2 из 4");
     expect(await read()).toEqual(before);
     await expect(root.locator("[data-drawing]")).toHaveCount(0);
-    expect((await draw("put", ["price"], [note])).ok).toBe(true);
+    const result = await draw("put", ["price"], [note]);
+    expect(result.ok).toBe(true);
+    expect(result.warnings?.join(" ")).not.toContain("overlaps label");
     expect((await draw("preview_save", ["price"])).ok).toBe(true);
     await root
       .getByRole("button", { name: "Save to map", exact: true })
       .click();
     await expect.poll(async () => (await read()).rev).toBe(before.rev + 1);
     await expect(peer.locator('[data-card="note"]')).toContainText("2 из 4");
+  } finally {
+    await dispose();
+  }
+});
+
+test("parallel voice jobs publish silently across tabs, including after hangup", async ({
+  page,
+}) => {
+  const { root, peer, children, read, publish, dispose } = await openPair(page);
+  try {
+    const before = await read();
+    const { command, interrupt, version } = await call(
+      page,
+      undefined,
+      true,
+      true,
+    );
+    const start = (request: string) =>
+      command({
+        action: "tasks",
+        request,
+        edit: { action: "start", prompt: request },
+      });
+    const [a, b] = await Promise.all([start("price"), start("reviews")]);
+    expect(a.state).toBe("starting");
+    expect(b.run).not.toBe(a.run);
+    expect((await start("price")).run).toBe(a.run);
+    expect(children).toHaveLength(2);
+    await expect(root.getByLabel("Tasks and memory")).toContainText("2");
+    const v = version();
+    interrupt();
+    await expect.poll(version).toBeGreaterThan(v);
+    expect(
+      (await command({ action: "inspect", targets: [], option: "" })).ok,
+    ).toBe(true);
+    await peer.getByLabel("Tasks and memory").click();
+    const first = children.findIndex((t) => t.title === "price");
+    await publish(first, a.run!, false, "Price sample");
+    await peer.getByText("Memory 1", { exact: true }).click();
+    await expect(peer.getByText("Price sample")).toBeVisible();
+    expect(
+      (
+        await command({
+          action: "memory",
+          edit: { action: "search", query: "price" },
+        })
+      ).items,
+    ).toHaveLength(1);
+    await root.getByLabel("End conversation").click();
+    await publish(1 - first, b.run!, true, "Reviews result");
+    await publish(first, a.run!, true, "Price result");
+    await expect(peer.getByText("Memory 3", { exact: true })).toBeVisible();
+    await root.getByLabel("Tasks and memory").click();
+    await expect(root.getByText("complete", { exact: true })).toHaveCount(2);
+    await root
+      .locator(".flux-work .work-row")
+      .filter({ hasText: "Price result" })
+      .getByText("Result", { exact: true })
+      .click();
+    await expect(root.getByText("Price result")).toBeVisible();
+    await expect(root.getByText("Price sample")).toBeVisible();
+    await expect(root.getByText("Reviews result")).toHaveCount(0);
+    await expect(root.locator("[data-drawing]")).toHaveCount(0);
+    expect(await read()).toEqual(before);
   } finally {
     await dispose();
   }

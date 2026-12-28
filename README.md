@@ -70,11 +70,15 @@ Open **Tasks and memory** in the top bar. Watch an existing BB thread from this 
 
 In a call, **Read and save map memory** separately allows the provider to see recent and focused headings and search, read and save materials. Map access alone does not share the memory store.
 
+**New task** starts a dedicated BB thread in the map thread’s environment. **Follow up** sends new instructions to that agent. **Stop** interrupts the selected run. The BB thread keeps working if you close the tray, hang up or switch tabs. Returning to the map restores progress. **Interim** and **Result** open materials from that run. An idle thread without a final publication is marked separately.
+
+To let the voice assistant start, continue and stop BB tasks, enable **Share task status and delegate to BB**. This sends task titles, progress and result references to the voice provider. The assistant can start multiple agents without another confirmation. They share the project checkout and use BB permissions. For questions that only require existing material, leave delegation off.
+
 ### Sharing and privacy
 
 BB relays call audio to OpenAI. Sharing adds map geometry, labels, links, diagram text, visible drafts and saved drawings, selected and pointed objects, visible scenarios and requested details, including child levels. Snapshots are off by default. **Allow map snapshots** lets the assistant request an image of the visible map, including drafts. **Send snapshots** defaults to **Only on request**. You can also send a snapshot after each voice drawing or edit, or only when Flux detects a drawing warning. Web pages, form entries and BB chat are excluded. Only share diagrams you can send to OpenAI. End the call to stop sharing.
 
-Flux does not save call audio or transcripts or create thread messages during calls. For work requiring the BB agent, end the call and use dictation.
+Flux does not save call audio or full transcripts. When you allow delegation, task instructions and follow-up messages become part of BB threads. Material saved during a call stays on this map.
 
 **Mute** disables microphone input and sends silence while the session stays open. Use the red button to end the call. Leaving the Flux tab or hiding the page also ends it. Sessions close after five minutes of silence or 30 minutes total.
 

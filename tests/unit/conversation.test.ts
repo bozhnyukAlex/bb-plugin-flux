@@ -259,7 +259,7 @@ test.each([true, false])(
     try {
       const client = await h.behavior.experimental_openWebSocket(
         (live ? path.replace("gpt-realtime-2.1", "gpt-live-1.2") : path) +
-          "&access=image&work=memory",
+          "&access=image&work=agents",
       );
       const [api] = sockets;
       api.onopen!();
@@ -275,6 +275,10 @@ test.each([true, false])(
         },
         {
           name: "memory",
+          parameters: { type: "object", additionalProperties: false },
+        },
+        {
+          name: "tasks",
           parameters: { type: "object", additionalProperties: false },
         },
       ];

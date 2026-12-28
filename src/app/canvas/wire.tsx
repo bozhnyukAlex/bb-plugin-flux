@@ -2,7 +2,7 @@ import { useId } from "react";
 
 import type { Item, Link } from "../../shared/scene";
 import { route } from "./geometry";
-import { mono } from "./labels";
+import { mono, wireLabel } from "./labels";
 import { colors } from "./palette";
 
 // One path drives the fixed track and every moving packet. A paused vector
@@ -66,7 +66,7 @@ export function Wire({
   const color = colors[b.color],
     id = useId();
   const still = link.motion === "still",
-    length = link.label ? link.label.length * 8.6 + 21 : 0;
+    label = wireLabel({ x, y }, link.label ?? "");
   return (
     <g fill="none" stroke={color} pointerEvents="none">
       <defs>
@@ -91,12 +91,15 @@ export function Wire({
         still={still}
       />
       {link.label && (
-        <g data-label="" transform={"translate(" + x + " " + (y - 19) + ")"}>
+        <g
+          data-label=""
+          transform={"translate(" + label.x + " " + label.y + ")"}
+        >
           <rect
-            x={-length / 2}
-            y="-12"
-            width={length}
-            height="24"
+            x={-label.width / 2}
+            y={-label.height / 2}
+            width={label.width}
+            height={label.height}
             rx="8"
             fill="#0c141e"
             strokeOpacity=".24"

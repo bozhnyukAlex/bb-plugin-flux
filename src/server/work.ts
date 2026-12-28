@@ -10,12 +10,16 @@ import {
   material,
   type MemoryCommand,
   memoryCommand,
+  taskRequest,
+  taskResult,
   thread,
   watchCommand,
   workspace,
 } from "../shared/work";
+import { createTasks, taskMigrations } from "./tasks";
 
 export const workContract = {
+  tasks: { input: taskRequest, output: taskResult },
   workspace: { input: thread, output: workspace },
   candidates: {
     input: thread,
@@ -45,6 +49,7 @@ export const workMigrations = [
   "CREATE INDEX watching_worker ON watching(worker)",
   "CREATE TABLE materials (board TEXT NOT NULL, id TEXT PRIMARY KEY, header TEXT NOT NULL, body TEXT NOT NULL, previous TEXT UNIQUE)",
   "CREATE INDEX materials_board ON materials(board)",
+  ...taskMigrations,
 ];
 
 type Watch = { worker: string; targets: string };
@@ -81,15 +86,25 @@ export function createWork(bb: BbPluginApi) {
     author: string,
     origin: Heading["origin"],
     entry: Material,
+    run?: string,
+    final?: boolean,
   ) {
     const { body, ...info } = entry;
     if (entry.previous) current(board, entry.previous);
     const id = randomUUID(),
-      h: Heading = { ...info, author, origin, id, time: Date.now() };
+      h: Heading = {
+        ...info,
+        author,
+        origin,
+        id,
+        time: Date.now(),
+        ...(run ? { run, final } : {}),
+      };
     db.prepare(
       "INSERT INTO materials(board,id,header,body,previous) VALUES (?,?,?,?,?)",
     ).run(board, id, JSON.stringify(h), body, entry.previous ?? null);
-    notify(board);
+    // The run transition publishes after both the material and status are durable.
+    if (!run) notify(board);
     return id;
   }
   function memory(board: string, command: MemoryCommand) {
@@ -111,15 +126,31 @@ export function createWork(bb: BbPluginApi) {
         ...(end < row.body.length ? { next: end } : {}),
       };
     }
-    const q = query?.toLocaleLowerCase().trim();
-    const matches = list(board).filter(
-      (h) =>
-        !q ||
-        [h.title, h.source, ...h.targets, h.id].some((t) =>
-          t.toLocaleLowerCase().includes(q),
-        ) ||
-        read(board, h.id).body.toLocaleLowerCase().includes(q),
+    // A natural-language query can describe several different records.
+    const words = [
+      ...new Set(query?.toLocaleLowerCase().match(/[\p{L}\p{N}_-]+/gu)),
+    ];
+    let matches = list(board).filter(
+      (h) => !command.run || h.run === command.run,
     );
+    if (words.length) {
+      matches = matches
+        .map((h) => {
+          const title = [h.title, h.source, ...h.targets, h.id, h.run]
+            .join(" ")
+            .toLocaleLowerCase();
+          const body = read(board, h.id).body.toLocaleLowerCase();
+          const score = words.reduce(
+            (sum, w) =>
+              sum + (title.includes(w) ? 2 : body.includes(w) ? 1 : 0),
+            0,
+          );
+          return { h, score };
+        })
+        .filter((item) => item.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .map((item) => item.h);
+    }
     const end = offset + 30;
     return {
       items: matches.slice(offset, end),
@@ -147,9 +178,13 @@ export function createWork(bb: BbPluginApi) {
     for (const { board } of parents) notify(board);
   });
 
+  const jobs = createTasks(bb, notify, (board, worker, entry, run, final) =>
+    publish(board, worker, "agent", entry, run, final),
+  );
   async function activity(board: string) {
+    await jobs.reconcile(board);
     const links = watches.all(board);
-    const tasks: Activity[] = [];
+    const tasks: Activity[] = jobs.pending(board);
     // SDK threadIds pages are capped at 200.
     for (let i = 0; i < links.length; i += 200) {
       const page = links.slice(i, i + 200);
@@ -186,18 +221,27 @@ export function createWork(bb: BbPluginApi) {
           };
         }),
       );
-      tasks.push(...result);
+      tasks.push(...result.map((t) => jobs.detail(board, t)));
     }
-    return tasks;
+    const materials = list(board);
+    for (const task of tasks) {
+      if (!task.run) continue;
+      const latest = materials.find((m) => m.run === task.run);
+      if (latest) task.materialId = latest.id;
+      if (task.outcome === "complete" && !latest?.final)
+        task.outcome = "result unavailable";
+    }
+    return { tasks, materials };
   }
   return {
     read,
     publish,
     rpc: {
-      workspace: async (board: string) => ({
-        tasks: await activity(board),
-        materials: list(board),
-      }),
+      tasks: async (req: z.infer<typeof taskRequest>) =>
+        req.command.action === "list"
+          ? { tasks: (await activity(req.board)).tasks }
+          : jobs.command(req),
+      workspace: activity,
       async candidates(board: string) {
         const { projectId } = await api.get({ threadId: board });
         const all: { id: string; title: string }[] = [];
@@ -234,11 +278,13 @@ export function createWork(bb: BbPluginApi) {
             worker,
             JSON.stringify(targets),
           );
-        } else
+        } else {
+          jobs.dismiss(board, worker);
           db.prepare("DELETE FROM watching WHERE board=? AND worker=?").run(
             board,
             worker,
           );
+        }
         notify(board);
         return null;
       },
