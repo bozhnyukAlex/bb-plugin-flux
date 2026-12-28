@@ -84,7 +84,9 @@ Choose **Canvas + BB** to let the voice assistant start, continue and stop BB ta
 
 ### Sharing and privacy
 
-BB relays call audio to OpenAI. Sharing sends a summary of the current level, selection, pointer, active scenarios and presentation. Map tools can read geometry, labels, links, diagram text, visible drafts and saved drawings, including child levels. Snapshots are off by default. **Allow canvas snapshots** sends an image of the visible map, including drafts, when the assistant requests one or Flux detects a drawing issue. **Audio only** never sends snapshots and preserves your preference for the next canvas call. Web pages, form entries and BB chat are excluded. Only share diagrams you can send to OpenAI. End the call to stop sharing.
+Call audio travels directly between the Flux panel and OpenAI over WebRTC. Your device needs a network that permits WebRTC to OpenAI. The BB server creates the session and uses a separate WebSocket for tool calls, results and snapshots. GPT-Live also sends audio copies to the server on this connection. Flux ignores these copies.
+
+Sharing sends a summary of the current level, selection, pointer, active scenarios and presentation. Map tools can read geometry, labels, links, diagram text, visible drafts and saved drawings, including child levels. Snapshots are off by default. **Allow canvas snapshots** sends an image of the visible map, including drafts, when the assistant requests one or Flux detects a drawing issue. **Audio only** never sends snapshots and preserves your preference for the next canvas call. Web pages, form entries and BB chat are excluded. Only share diagrams you can send to OpenAI. End the call to stop sharing.
 
 Flux does not save call audio or full transcripts. When you allow delegation, task instructions and follow-up messages become part of BB threads. Material saved during a call stays on this map.
 

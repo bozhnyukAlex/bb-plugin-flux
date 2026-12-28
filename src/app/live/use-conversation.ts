@@ -11,16 +11,21 @@ import {
 
 import type { rpcContract } from "../../server";
 import {
-  audioBacklog,
   type Choice,
   type FromCanvas,
   type FromProvider,
 } from "../../shared/conversation";
 import type { Activity } from "../../shared/work";
-import { base64FromInt16, openAudio } from "./audio";
+import { openAudio } from "./audio";
 import { CanvasChannel } from "./channel";
 
-type Phase = "off" | "microphone" | "connecting" | "listening" | "speaking";
+type Phase =
+  | "off"
+  | "microphone"
+  | "connecting"
+  | "reconnecting"
+  | "listening"
+  | "speaking";
 
 // Only share task metadata in Canvas mode, without the BB thread's internal step text.
 function taskStatus({
@@ -112,33 +117,7 @@ export function useConversation(visible: boolean, board: string) {
     let speaking = false;
     let quiet = 0;
     try {
-      const audio = await openAudio(
-        signal,
-        (frame) => {
-          if (signal.aborted || !ready) return;
-          if (frame.type === "cut") {
-            quiet = 0;
-            speaking = false;
-            setPhase("listening");
-            send(frame);
-            return;
-          }
-          call.canvas?.frame(call.muted ? 0 : frame.rms, frame.output);
-          quiet = frame.output > 0.004 ? 0 : quiet + 1;
-          const audible = speaking ? quiet < 13 : quiet === 0;
-          if (speaking !== audible) {
-            speaking = audible;
-            setPhase(audible ? "speaking" : "listening");
-          }
-          level.current = speaking ? frame.output : call.muted ? 0 : frame.rms;
-          if (call.muted) frame.samples.fill(0);
-          send({ type: "audio", pcm: base64FromInt16(frame.samples) });
-        },
-        () =>
-          fail(
-            "Audio device disconnected. Check your microphone and try again.",
-          ),
-      );
+      const audio = await openAudio(signal, fail);
       signal.throwIfAborted();
       call.audio = audio;
       setPhase("connecting");
@@ -147,11 +126,9 @@ export function useConversation(visible: boolean, board: string) {
         () => fail("Connection timed out. Check your network."),
         18000,
       );
-      const overloaded = audioBacklog();
+
       function send(data: FromCanvas) {
         if (ws.readyState !== WebSocket.OPEN) return;
-        if (data.type === "audio" && overloaded(ws.bufferedAmount))
-          return fail("Audio connection is too slow. Try again.");
         ws.send(JSON.stringify(data));
       }
       signal.addEventListener(
@@ -163,14 +140,60 @@ export function useConversation(visible: boolean, board: string) {
         },
         { once: true },
       );
+      const { peer, events } = audio;
+      peer.onconnectionstatechange = () => {
+        if (signal.aborted) return;
+        if (
+          peer.connectionState === "failed" ||
+          peer.connectionState === "closed"
+        )
+          return fail("WebRTC connection failed. Check your network.");
+        if (!ready) return;
+        if (peer.connectionState === "disconnected") setPhase("reconnecting");
+        if (peer.connectionState === "connected")
+          setPhase(speaking ? "speaking" : "listening");
+      };
+      ws.onopen = () => {
+        void audio
+          .offer()
+          .then((sdp) => send({ type: "offer", sdp }))
+          .catch(() => fail("Could not prepare WebRTC audio."));
+      };
+      events.onopen = () => send({ type: "connected" });
       ws.onmessage = ({ data }) => {
         if (signal.aborted) return;
         try {
           const event: FromProvider = JSON.parse(data);
           switch (event.type) {
-            case "ready":
+            case "answer":
+              void peer
+                .setRemoteDescription({ type: "answer", sdp: event.sdp })
+                .catch(() => fail("Could not connect WebRTC audio."));
+              break;
+            case "ready": {
               clearTimeout(timeout);
               ready = true;
+              audio.mute(false);
+              let lastActivity = -Infinity;
+              audio.monitor((input, output) => {
+                if (peer.connectionState !== "connected") return;
+                call.canvas?.frame(input, output);
+                quiet = output > 0.004 ? 0 : quiet + 1;
+                const audible = speaking ? quiet < 13 : quiet === 0;
+                if (speaking !== audible) {
+                  speaking = audible;
+                  setPhase(audible ? "speaking" : "listening");
+                }
+                level.current = speaking ? output : input;
+                const now = performance.now();
+                if (
+                  Math.max(input, output) > 0.004 &&
+                  now - lastActivity >= 1000
+                ) {
+                  send({ type: "activity" });
+                  lastActivity = now;
+                }
+              });
               if (choice.access) {
                 call.canvas = new CanvasChannel(
                   send,
@@ -202,20 +225,19 @@ export function useConversation(visible: boolean, board: string) {
               setStarted(Date.now());
               setPhase("listening");
               break;
+            }
             case "command":
               void call.canvas?.dispatch(event);
               break;
-            case "audio":
             case "interrupt":
-              if (event.type === "interrupt") call.canvas?.interrupt();
-              if (ready) audio.play(event);
+              call.canvas?.interrupt();
               break;
             case "error":
               fail(event.message);
               break;
           }
         } catch {
-          fail("Could not play voice audio.");
+          fail("Invalid voice session message.");
         }
       };
       ws.onerror = () => fail("Cannot reach the Flux voice service.");

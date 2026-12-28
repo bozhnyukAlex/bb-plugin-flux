@@ -1,19 +1,18 @@
+import { setImmediate } from "node:timers/promises";
+
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { afterEach, expect, test, vi } from "vitest";
 
 import plugin from "../../src/server";
-import {
-  audioBacklog,
-  frameSize,
-  models,
-  voicesFor,
-} from "../../src/shared/conversation";
+import { models, voicesFor } from "../../src/shared/conversation";
 import {
   defaultPreferences,
   voiceChoice,
 } from "../../src/shared/voice-settings";
 
-const pcm = Buffer.alloc(frameSize * 2, 15).toString("base64");
+const sessions: object[] = [];
+const offer = JSON.stringify({ type: "offer", sdp: "test-offer" });
+const connected = JSON.stringify({ type: "connected" });
 const key = "test-only-secret";
 const path = "/conversation?model=gpt-realtime-2.1&voice=marin";
 const sockets: Provider[] = [];
@@ -43,17 +42,57 @@ class Provider {
 
 function setup(secret = key) {
   vi.stubGlobal("WebSocket", Provider);
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    expect(new Headers(init.headers).get("Authorization")).toBe(
+      "Bearer " + key,
+    );
+    if (init.body instanceof FormData) {
+      expect(url).toBe("https://api.openai.com/v1/realtime/calls");
+      expect(init.body.get("sdp")).toBe("test-offer");
+      sessions.push(JSON.parse(String(init.body.get("session"))));
+      return new Response("test-answer", {
+        headers: {
+          Location: "https://api.openai.com/v1/realtime/calls/rtc_test",
+        },
+      });
+    }
+    expect(url).toBe("https://api.openai.com/v1/live/sessions");
+    const { session, transport } = JSON.parse(String(init.body));
+    expect(transport).toEqual({ type: "webrtc", sdp: "test-offer" });
+    sessions.push(session);
+    return Response.json({
+      session: { id: "live_test" },
+      transport: { sdp: "test-answer" },
+    });
+  });
   const host = createFakePluginHost({
     pluginId: "flux",
     settings: { openaiApiKey: secret },
   });
   plugin(host.bb);
-  return host.harness;
+  const h = host.harness;
+  return {
+    ...h,
+    async open(route: string) {
+      const client = await h.behavior.experimental_openWebSocket(route);
+      await client.receive(offer);
+      await setImmediate();
+      if (!client.closeCalls.length) {
+        expect(JSON.parse(String(client.sent[0]))).toEqual({
+          type: "answer",
+          sdp: "test-answer",
+        });
+        await client.receive(connected);
+      }
+      return client;
+    },
+  };
 }
 
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
+  sessions.length = 0;
   sockets.length = 0;
 });
 
@@ -64,12 +103,10 @@ test("a missing key and unknown models fail before connecting", async () => {
       configured: false,
       preferences: defaultPreferences,
     });
-    const missing = await h.behavior.experimental_openWebSocket(path);
+    const missing = await h.open(path);
     expect(missing.sent.join("")).toContain("OpenAI API key");
     expect(missing.closeCalls).toHaveLength(1);
-    const unknown = await h.behavior.experimental_openWebSocket(
-      path.replace("gpt-realtime-2.1", "other"),
-    );
+    const unknown = await h.open(path.replace("gpt-realtime-2.1", "other"));
     expect(unknown.closeCalls).toHaveLength(1);
     expect(sockets).toHaveLength(0);
   } finally {
@@ -81,9 +118,7 @@ test("rejects unknown and Live-only voices before connecting to Realtime", async
   const h = setup();
   try {
     for (const voice of ["yomna", "unknown"]) {
-      const client = await h.behavior.experimental_openWebSocket(
-        path.replace("marin", voice),
-      );
+      const client = await h.open(path.replace("marin", voice));
       expect(client.closeCalls).toHaveLength(1);
     }
     expect(sockets).toHaveLength(0);
@@ -105,19 +140,17 @@ test.each(models)(
           model,
           voices: { ...defaultPreferences.voices, [model]: voice },
         });
-        const client = await h.behavior.experimental_openWebSocket(
+        const client = await h.open(
           "/conversation?model=" + model + "&voice=" + voice,
         );
         const api = sockets.at(-1)!;
         api.onopen!();
-        expect(JSON.stringify(api.sent[0])).not.toContain('"name":"draw"');
-        expect(api.sent[0]).toMatchObject({
-          session: {
-            instructions: expect.stringMatching(
-              /нейтральное литературное русское произношение.*короткие паузы/,
-            ),
-            audio: { output: { voice } },
-          },
+        expect(JSON.stringify(sessions.at(-1))).not.toContain('"name":"draw"');
+        expect(sessions.at(-1)).toMatchObject({
+          instructions: expect.stringMatching(
+            /нейтральное литературное русское произношение.*короткие паузы/,
+          ),
+          audio: { output: { voice } },
         });
         await client.close();
       }
@@ -127,112 +160,109 @@ test.each(models)(
   },
 );
 
-test("Realtime waits for session.updated, truncates playback and ignores late audio", async () => {
+test.each(models)(
+  "attaches once to the negotiated %s session without relaying audio",
+  async (model) => {
+    const h = setup();
+    try {
+      await h.behavior.callRpc("saveVoiceSettings", {
+        ...defaultPreferences,
+        model,
+      });
+      const client = await h.open(path.replace(models[0], model));
+      const [api] = sockets;
+      const live = model === models[1];
+      expect(api.url).toBe(
+        live
+          ? "wss://api.openai.com/v1/live/sessions/live_test/attach"
+          : "wss://api.openai.com/v1/realtime?call_id=rtc_test",
+      );
+      expect(api.init.headers.Authorization).toBe("Bearer " + key);
+      expect(sessions[0]).toMatchObject({
+        model,
+        audio: { output: { voice: "marin" } },
+      });
+      expect(JSON.stringify(sessions[0])).not.toContain("format");
+      if (!live)
+        expect(sessions[0]).toMatchObject({
+          type: "realtime",
+          audio: { input: { turn_detection: { interrupt_response: true } } },
+        });
+      expect(client.sent).toHaveLength(1);
+      api.onopen!();
+      api.emit("session.input_audio.delta", { delta: "ignored" });
+      api.emit("session.output_audio.delta", { delta: "ignored" });
+      api.emit("input_audio_buffer.speech_started");
+      expect(client.sent.map((x) => JSON.parse(String(x)))).toEqual([
+        { type: "answer", sdp: "test-answer" },
+        { type: "ready" },
+        { type: "interrupt" },
+      ]);
+      expect(api.sent).toEqual([]);
+      await client.receive('{"type":"end"}');
+      if (live) {
+        expect(api.sent).toEqual([{ type: "session.close" }]);
+        api.emit("session.closed");
+      }
+      expect(api.readyState).toBe(3);
+    } finally {
+      await h.lifecycle.dispose();
+    }
+  },
+);
+
+test("aborts pending negotiation when the panel disconnects", async () => {
   const h = setup();
   try {
-    expect(await h.behavior.callRpc("voiceSettings", null)).toEqual({
-      configured: true,
-      preferences: defaultPreferences,
-    });
-    const client = await h.behavior.experimental_openWebSocket(path);
-    const [api] = sockets;
-    expect(api.url).toBe(
-      "wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1",
+    let signal: AbortSignal | undefined;
+    vi.stubGlobal(
+      "fetch",
+      (_: string, init: RequestInit) =>
+        new Promise((_, reject) => {
+          signal = init.signal!;
+          signal.addEventListener("abort", () => reject(signal!.reason));
+        }),
     );
-    expect(api.init.headers.Authorization).toBe("Bearer " + key);
-    api.onopen!();
-    api.emit("session.created");
-    const input = JSON.stringify({ type: "audio", pcm });
-    await client.receive(input);
-    expect(client.sent).toHaveLength(0);
-    expect(api.sent).toMatchObject([
-      {
-        type: "session.update",
-        session: {
-          type: "realtime",
-          audio: {
-            input: { turn_detection: { interrupt_response: true } },
-            output: { voice: "marin" },
-          },
-        },
-      },
-    ]);
-    api.emit("session.updated");
-    await client.receive(input);
-    expect(api.sent[1]).toEqual({
-      type: "input_audio_buffer.append",
-      audio: pcm,
-    });
-    api.emit("response.output_audio.delta", { delta: pcm, item_id: "a" });
-    api.emit("input_audio_buffer.speech_started");
-    await client.receive(JSON.stringify({ type: "cut", item: "a", ms: 13 }));
-    expect(api.sent[2]).toEqual({
-      type: "conversation.item.truncate",
-      item_id: "a",
-      audio_end_ms: 13,
-      content_index: 0,
-    });
-    api.emit("response.output_audio.delta", { delta: pcm, item_id: "a" });
-    api.emit("response.output_audio.delta", { delta: pcm, item_id: "b" });
-    expect(client.sent.map((v) => JSON.parse(String(v)))).toEqual([
-      { type: "ready" },
-      { type: "audio", pcm, item: "a" },
-      { type: "interrupt" },
-      { type: "audio", pcm, item: "b" },
-    ]);
+    const client = await h.behavior.experimental_openWebSocket(path);
+    const pending = client.receive(offer);
+    await vi.waitFor(() => expect(signal).toBeDefined());
     await client.close();
-    expect(api.readyState).toBe(3);
+    await pending;
+    expect(signal!.aborted).toBe(true);
+    expect(sockets).toHaveLength(0);
+    expect(client.sent).toHaveLength(0);
   } finally {
     await h.lifecycle.dispose();
   }
 });
 
-test("GPT-Live streams its own protocol and closes the paid session", async () => {
+test("rejects a second offer without creating a second paid session", async () => {
   const h = setup();
   try {
-    await h.behavior.callRpc("saveVoiceSettings", {
-      ...defaultPreferences,
-      model: "gpt-live-1.2",
-      voices: { ...defaultPreferences.voices, "gpt-live-1.2": "cedar" },
-    });
-    const client = await h.behavior.experimental_openWebSocket(
-      "/conversation?model=gpt-live-1.2&voice=cedar",
+    const client = await h.open(path);
+    await client.receive(offer);
+    expect(sessions).toHaveLength(1);
+    expect(sockets).toHaveLength(1);
+    expect(client.closeCalls).toHaveLength(1);
+  } finally {
+    await h.lifecycle.dispose();
+  }
+});
+
+test("HTTP errors never disclose the key or start a sideband", async () => {
+  const h = setup();
+  try {
+    vi.stubGlobal("fetch", async () =>
+      Response.json(
+        { error: { code: "invalid_api_key", message: key } },
+        { status: 401 },
+      ),
     );
-    const [api] = sockets;
-    expect(api.url).toBe("wss://api.openai.com/v1/live/sessions");
-    api.onopen!();
-    expect(api.sent[0]).toMatchObject({
-      type: "session.start",
-      session: { model: "gpt-live-1.2", audio: { output: { voice: "cedar" } } },
-    });
-    api.emit("session.started");
-    await client.receive(JSON.stringify({ type: "audio", pcm }));
-    expect(api.sent[1]).toEqual({
-      type: "session.input_audio.append",
-      audio: pcm,
-    });
-    api.emit("session.output_audio.delta", { delta: pcm });
-    api.emit("session.output_audio.delta", { delta: pcm });
-    expect(client.sent.map((v) => JSON.parse(String(v)))).toEqual([
-      { type: "ready" },
-      { type: "audio", pcm, pts: 0 },
-      { type: "audio", pcm, pts: frameSize },
-    ]);
-    const silence = Buffer.alloc(frameSize * 2).toString("base64");
-    for (let i = 0; i < 100; i++)
-      api.emit("session.output_audio.delta", { delta: silence });
-    expect(JSON.parse(String(client.sent.at(-1)))).toEqual({
-      type: "audio",
-      pcm: "",
-      pts: 22 * frameSize,
-    });
-    expect(client.sent).toHaveLength(24);
-    api.emit("session.output_audio.delta", { delta: pcm });
-    expect(JSON.parse(String(client.sent.at(-1))).pts).toBe(102 * frameSize);
-    await client.receive('{"type":"end"}');
-    expect(api.sent.at(-1)).toEqual({ type: "session.close" });
-    api.emit("session.closed");
-    expect(api.readyState).toBe(3);
+    const client = await h.open(path);
+    expect(client.sent.join("")).toContain("rejected");
+    expect(client.sent.join("")).not.toContain(key);
+    expect(client.closeCalls).toHaveLength(1);
+    expect(sockets).toHaveLength(0);
   } finally {
     await h.lifecycle.dispose();
   }
@@ -241,7 +271,7 @@ test("GPT-Live streams its own protocol and closes the paid session", async () =
 test("provider failures are sanitized and never cause a second connection", async () => {
   const h = setup();
   try {
-    const client = await h.behavior.experimental_openWebSocket(path);
+    const client = await h.open(path);
     sockets[0].emit("error", {
       error: { code: "invalid_api_key", message: key },
     });
@@ -260,14 +290,12 @@ test.each(models)("an active %s call survives 30 minutes", async (model) => {
     vi.useFakeTimers();
     const settings = { ...defaultPreferences, model };
     await h.behavior.callRpc("saveVoiceSettings", settings);
-    const client = await h.behavior.experimental_openWebSocket(
+    const client = await h.open(
       "/conversation?" + new URLSearchParams(voiceChoice(settings)),
     );
-    sockets[0].emit(
-      model === "gpt-live-1.2" ? "session.started" : "session.updated",
-    );
+    sockets[0].onopen!();
     for (let i = 0; i < 31; i++) {
-      await client.receive(JSON.stringify({ type: "audio", pcm }));
+      await client.receive(JSON.stringify({ type: "activity" }));
       vi.advanceTimersByTime(60000);
     }
     expect(client.closeCalls).toHaveLength(0);
@@ -282,13 +310,16 @@ test("timeout and silence release the upstream socket", async () => {
   const h = setup();
   try {
     vi.useFakeTimers();
-    const first = await h.behavior.experimental_openWebSocket(path);
+    const first = await h.open(path);
     vi.advanceTimersByTime(16000);
     expect(first.closeCalls).toHaveLength(1);
     expect(sockets[0].readyState).toBe(3);
-    const client = await h.behavior.experimental_openWebSocket(path);
-    sockets[1].emit("session.updated");
-    vi.advanceTimersByTime(310000);
+    const client = await h.open(path);
+    sockets[1].onopen!();
+    vi.advanceTimersByTime(299999);
+    expect(client.closeCalls).toHaveLength(0);
+    vi.advanceTimersByTime(1);
+    expect(client.sent.join("")).toContain("5 minutes of silence");
     expect(client.closeCalls).toHaveLength(1);
     expect(sockets[1].readyState).toBe(3);
   } finally {
@@ -307,7 +338,7 @@ test.each([true, false])(
         mode: "agents",
         snapshots: true,
       });
-      const client = await h.behavior.experimental_openWebSocket(
+      const client = await h.open(
         (live ? path.replace("gpt-realtime-2.1", "gpt-live-1.2") : path) +
           "&access=on-warning&work=agents",
       );
@@ -333,22 +364,22 @@ test.each([true, false])(
         },
       ];
       const instructions = expect.stringContaining("shared whiteboard");
-      expect(api.sent[0]).toMatchObject({
-        session: live
+      expect(sessions[0]).toMatchObject(
+        live
           ? { instructions, delegation: { responses: { tools, instructions } } }
           : { tools, instructions },
-      });
-      api.emit(live ? "session.started" : "session.updated");
+      );
       await client.receive(
         JSON.stringify({ type: "view", version: 7, text: "map here" }),
       );
-      expect(api.sent[1].type).toBe(
+      expect(api.sent[0].type).toBe(
         live ? "session.thinking.append" : "conversation.item.create",
       );
       const emit = (type: string, fields: object) =>
         live
           ? api.emit("response.event", {
               delegation_id: "d",
+              event_id: "event_" + type,
               event: { type, ...fields },
             })
           : api.emit(type, { ...fields, response_id: "r" });
@@ -364,17 +395,23 @@ test.each([true, false])(
             arguments: JSON.stringify(command),
           },
         });
-      expect(client.sent.length).toBe(1);
+      expect(client.sent.length).toBe(2);
       emit(live ? "response.completed" : "response.done", {
         response: { id: "r", status: "completed", output: [] },
       });
-      expect(client.sent.length).toBe(2);
-      const msg = JSON.parse(String(client.sent[1]));
+      if (live) {
+        // Replayed completion while the panel is still working.
+        emit("response.completed", {
+          response: { id: "r", status: "completed" },
+        });
+      }
+      expect(client.sent.length).toBe(3);
+      const msg = JSON.parse(String(client.sent[2]));
       expect(msg).toMatchObject({ type: "command", version: 7, command });
       await client.receive(
         JSON.stringify({ type: "result", id: "other", text: "invalid" }),
       );
-      expect(api.sent.length).toBe(2);
+      expect(api.sent.length).toBe(1);
       await client.receive(
         JSON.stringify({
           type: "result",
@@ -384,7 +421,7 @@ test.each([true, false])(
         }),
       );
       const create = live ? "response.item.create" : "conversation.item.create";
-      expect(api.sent.slice(2)).toMatchObject([
+      expect(api.sent.slice(1)).toMatchObject([
         {
           type: create,
           item: { type: "function_call_output", call_id: "read", output: "ok" },
@@ -417,12 +454,10 @@ test("rejects images without permission and discards a route after the view chan
       ...defaultPreferences,
       mode: "canvas",
     });
-    const client = await h.behavior.experimental_openWebSocket(
-      path + "&access=map&work=memory",
-    );
+    const client = await h.open(path + "&access=map&work=memory");
     const [api] = sockets;
     api.onopen!();
-    api.emit("session.updated");
+
     const view = (version: number) =>
       client.receive(
         JSON.stringify({ type: "view", version, text: "current" }),
@@ -445,22 +480,13 @@ test("rejects images without permission and discards a route after the view chan
       });
       await Promise.resolve();
     }
-    expect(client.sent).toHaveLength(1);
+    expect(client.sent).toHaveLength(2);
     expect(JSON.stringify(api.sent)).toContain("Permission denied");
     expect(JSON.stringify(api.sent)).toContain("View changed");
     await client.close();
   } finally {
     await h.lifecycle.dispose();
   }
-});
-
-test("an image does not trip the audio guard but a stalled stream does", () => {
-  const overloaded = audioBacklog();
-  expect(overloaded(4000000)).toBe(false);
-  expect(overloaded(0)).toBe(false);
-  for (let i = 0; i < 99; i++) expect(overloaded(4000000)).toBe(false);
-  expect(overloaded(4000000)).toBe(true);
-  expect(overloaded(0)).toBe(false);
 });
 
 test("settings keep the API key private and reject invalid combinations", async () => {
@@ -509,14 +535,14 @@ test.each(models)(
         route.replace("map", "on-warning"),
         route.replace("marin", "ash"),
       ]) {
-        const stale = await h.behavior.experimental_openWebSocket(url);
+        const stale = await h.open(url);
         expect(stale.sent.join("")).toContain("Voice settings changed");
       }
       expect(sockets).toHaveLength(0);
-      const client = await h.behavior.experimental_openWebSocket(route);
+      const client = await h.open(route);
       const api = sockets[0];
       api.onopen!();
-      const session = JSON.stringify(api.sent[0]);
+      const session = JSON.stringify(sessions.at(-1));
       expect(session).toContain('"name":"memory"');
       expect(session).toContain('"name":"tasks"');
       expect(session).toContain('"const":"list"');
@@ -536,9 +562,9 @@ test("changes apply to the next call only and audio only never sends map data", 
       ...defaultPreferences,
       snapshots: true,
     });
-    const client = await h.behavior.experimental_openWebSocket(path);
+    const client = await h.open(path);
     sockets[0].onopen!();
-    sockets[0].emit("session.updated");
+
     await h.behavior.callRpc("saveVoiceSettings", {
       ...defaultPreferences,
       mode: "agents",
@@ -547,14 +573,12 @@ test("changes apply to the next call only and audio only never sends map data", 
     await client.receive(
       JSON.stringify({ type: "view", version: 1, text: "private map" }),
     );
-    expect(sockets[0].sent).toHaveLength(1);
+    expect(sockets[0].sent).toHaveLength(0);
     expect(JSON.stringify(sockets[0].sent)).not.toContain("private map");
     await client.close();
-    const next = await h.behavior.experimental_openWebSocket(
-      path + "&access=on-warning&work=agents",
-    );
+    const next = await h.open(path + "&access=on-warning&work=agents");
     sockets[1].onopen!();
-    expect(JSON.stringify(sockets[1].sent)).toContain('"name":"tasks"');
+    expect(JSON.stringify(sessions[1])).toContain('"name":"tasks"');
     await next.close();
   } finally {
     await h.lifecycle.dispose();

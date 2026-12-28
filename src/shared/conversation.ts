@@ -61,8 +61,6 @@ const sortedLive = [...liveVoices].sort();
 export function voicesFor(model: Choice["model"]): readonly Choice["voice"][] {
   return model === "gpt-live-1.2" ? sortedLive : realtimeVoices;
 }
-export const sampleRate = 24000;
-export const frameSize = 480; // 20 ms per frame
 
 export type Choice = {
   model: (typeof models)[number];
@@ -118,14 +116,15 @@ export type FromCanvas =
       text: string;
       image?: string;
     }
-  | { type: "audio"; pcm: string }
-  | { type: "cut"; item: string; ms: number }
+  | { type: "offer"; sdp: string }
+  | { type: "connected" }
+  | { type: "activity" }
   | { type: "end" };
 
 export type FromProvider =
   | CanvasRequest
   | { type: "ready" }
-  | { type: "audio"; pcm: string; item?: string; pts?: number }
+  | { type: "answer"; sdp: string }
   | { type: "interrupt" }
   | { type: "error"; message: string };
 
@@ -139,15 +138,4 @@ export function changesDrawing(command: CanvasRequest["command"]) {
     (command.action === "draw" &&
       (command.edit.action === "put" || command.edit.action === "edit"))
   );
-}
-
-// A WebSocket drains FIFO. At most the audio sent since the last drain
-// can be waiting. A large image alone must never trigger the voice guard.
-export function audioBacklog() {
-  let queued = 0;
-  const bytesPerSecond = (sampleRate * 2 * 4) / 3; // PCM16 in Base64
-  return (buffered: number) => {
-    queued = Math.min(queued, buffered) + (frameSize * 2 * 4) / 3;
-    return queued > 2 * bytesPerSecond;
-  };
 }

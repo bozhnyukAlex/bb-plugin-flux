@@ -19,6 +19,7 @@ import {
   defaultPreferences,
   type VoicePreferences,
 } from "../../src/shared/voice-settings";
+import { voicePeer } from "./peer";
 
 test.use({
   channel: "chrome",
@@ -99,9 +100,10 @@ async function call(page: Page) {
       image?: string;
     }
   >();
+  const peer = await voicePeer(page);
   await page.routeWebSocket(/plugins\/flux\/http\/conversation/, (ws) => {
     send = (frame) => ws.send(JSON.stringify(frame));
-    ws.onMessage((data) => {
+    peer.listen(ws, (data) => {
       const m = JSON.parse(String(data));
       if (m.type === "view") {
         version = m.version;
@@ -110,7 +112,6 @@ async function call(page: Page) {
       if (m.type === "result")
         results.set(m.id, { ...JSON.parse(m.text), image: m.image });
     });
-    send({ type: "ready" });
   });
   await root.getByRole("button", { name: /^Voice mode/ }).click();
   await expect.poll(() => version).toBeGreaterThan(0);

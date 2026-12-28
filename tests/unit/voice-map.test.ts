@@ -576,7 +576,7 @@ test.each([true, false])(
         item: {
           type: "function_call",
           name,
-          call_id: "invalid",
+          call_id: crypto.randomUUID(),
           arguments: args,
         },
       });

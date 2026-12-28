@@ -6,13 +6,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
-import {
-  audioBacklog,
-  type Choice,
-  frameSize,
-  type FromProvider,
-  sampleRate,
-} from "../shared/conversation";
+import { type Choice, type FromProvider } from "../shared/conversation";
 import {
   defaultPreferences,
   voiceChoice,
@@ -87,60 +81,95 @@ function openAI({ model, voice, access, work }: Choice) {
       description:
         "List linked task statuses and result references. Read-only.",
     });
-  const format = { type: "audio/pcm", rate: sampleRate };
   const output = { voice };
-  return {
-    live,
-    url: live
-      ? "wss://api.openai.com/v1/live/sessions"
-      : "wss://api.openai.com/v1/realtime?model=" + model,
-    start: live
-      ? {
-          type: "session.start",
-          event_id: randomUUID(),
-          session: {
-            model,
-            instructions,
-            audio: { format, output },
-            delegation: access
-              ? {
-                  type: "responses",
-                  responses: {
-                    model: "gpt-6-luna",
-                    instructions:
-                      rules +
-                      " Inspect the view first if needed. Report actual results to the voice assistant in the user's language.",
-                    tools: tools.map((t) => ({ ...t, strict: true })),
-                    tool_choice: "auto",
-                    parallel_tool_calls: false,
-                  },
-                }
-              : { type: "client" },
-          },
-        }
-      : {
-          type: "session.update",
-          session: {
-            type: "realtime",
-            ...(access ? { tools, tool_choice: "auto" } : {}),
-            instructions,
-            output_modalities: ["audio"],
-            audio: {
-              input: {
-                format,
-                turn_detection: {
-                  type: "semantic_vad",
-                  create_response: true,
-                  interrupt_response: true,
-                },
+  return live
+    ? {
+        model,
+        instructions,
+        audio: { output },
+        delegation: access
+          ? {
+              type: "responses",
+              responses: {
+                model: "gpt-6-luna",
+                instructions:
+                  rules +
+                  " Inspect the view first if needed. Report actual results to the voice assistant in the user's language.",
+                tools: tools.map((t) => ({ ...t, strict: true })),
+                tool_choice: "auto",
+                parallel_tool_calls: false,
               },
-              output: { format, voice },
+            }
+          : { type: "client" },
+      }
+    : {
+        type: "realtime",
+        model,
+        instructions,
+        ...(access ? { tools, tool_choice: "auto" } : {}),
+        output_modalities: ["audio"],
+        audio: {
+          input: {
+            turn_detection: {
+              type: "semantic_vad",
+              create_response: true,
+              interrupt_response: true,
             },
           },
+          output,
         },
-    ready: live ? "session.started" : "session.updated",
-    append: live ? "session.input_audio.append" : "input_audio_buffer.append",
-    delta: live ? "session.output_audio.delta" : "response.output_audio.delta",
+      };
+}
+
+async function negotiate(
+  choice: Choice,
+  sdp: string,
+  authorization: string,
+  signal: AbortSignal,
+) {
+  const session = openAI(choice);
+  const live = choice.model === "gpt-live-1.2";
+  const headers = new Headers({ Authorization: authorization });
+  let body: string | FormData;
+  if (live) {
+    headers.set("Content-Type", "application/json");
+    body = JSON.stringify({ session, transport: { type: "webrtc", sdp } });
+  } else {
+    body = new FormData();
+    body.set("sdp", sdp);
+    body.set("session", JSON.stringify(session));
+  }
+  const route = live ? "live/sessions" : "realtime/calls";
+  const response = await fetch("https://api.openai.com/v1/" + route, {
+    method: "POST",
+    headers,
+    body,
+    signal,
+  });
+  if (!response.ok) {
+    const { error } = await response.json();
+    return { error: errorMessage(error?.code) };
+  }
+  if (live) {
+    const result = await response.json();
+    const id = result.session.id;
+    if (!id || !result.transport.sdp) throw Error("Invalid Live session");
+    return {
+      sdp: result.transport.sdp as string,
+      url:
+        "wss://api.openai.com/v1/live/sessions/" +
+        encodeURIComponent(id) +
+        "/attach",
+    };
+  }
+  const location = response.headers.get("Location");
+  const id =
+    location &&
+    new URL(location, "https://api.openai.com").pathname.split("/").pop();
+  if (!id) throw Error("Missing Realtime call ID");
+  return {
+    sdp: await response.text(),
+    url: "wss://api.openai.com/v1/realtime?call_id=" + encodeURIComponent(id),
   };
 }
 
@@ -157,13 +186,6 @@ function errorMessage(code: unknown) {
     default:
       return "OpenAI couldn't start or continue this conversation. Check the key, model access and network.";
   }
-}
-
-// GPT-Live sends continuous PCM even in silence. Only count audible frames.
-function audible(data: Buffer) {
-  let sum = 0;
-  for (let i = 0; i + 1 < data.length; i += 2) sum += data.readInt16LE(i) ** 2;
-  return sum > (data.length / 2) * 130 ** 2;
 }
 
 export function registerConversation(bb: BbPluginApi) {
@@ -184,48 +206,125 @@ export function registerConversation(bb: BbPluginApi) {
   const changed = () => bb.realtime.publish("voice-settings", null);
   settings.onChange(changed);
   bb.http.experimental_websocket("/conversation", ({ url }) => {
-    let session: ReturnType<typeof openAI> | undefined;
+    const controller = new AbortController();
+    const { signal } = controller;
     let bridge: ReturnType<typeof canvasBridge> | undefined;
     let socket: WebSocket | undefined;
-    let ready = false,
-      closed = false;
-    let send: ((message: FromProvider) => void) | undefined;
-    let disconnect: (() => void) | undefined;
+    let live = false;
+    let state: "offer" | "negotiating" | "answer" | "attaching" | "ready" =
+      "offer";
+    let attach: () => void;
+    let send: (message: FromProvider) => void;
+    let disconnect: () => void;
     let deadline: ReturnType<typeof setTimeout>;
-    let idle: ReturnType<typeof setInterval>;
-    let lastActivity = Date.now();
-    let liveSamples = 0;
-    let lastVoice = 0;
-    let livePaused = false;
-    let lastItem = "";
-    let cutItem = "";
+    let idle: ReturnType<typeof setTimeout>;
+
     function finish(message?: string) {
-      if (closed) return;
-      closed = true;
+      if (signal.aborted) return;
+      controller.abort();
       bridge?.close();
       clearTimeout(deadline);
-      clearInterval(idle);
+      clearTimeout(idle);
       if (socket) {
         const upstream = socket;
-        if (ready && session?.live && upstream.readyState === WebSocket.OPEN) {
+        if (live && upstream.readyState === WebSocket.OPEN) {
           upstream.send(JSON.stringify({ type: "session.close" }));
           setTimeout(() => upstream.close(), 1500).unref();
         } else upstream.close();
       }
-      if (message) send?.({ type: "error", message });
-      disconnect?.();
+      if (message) send({ type: "error", message });
+      disconnect();
     }
-    const overloaded = audioBacklog();
+
+    function activity() {
+      clearTimeout(idle);
+      idle = setTimeout(
+        () => finish("Call ended after 5 minutes of silence."),
+        300000,
+      );
+    }
+
     function write(message: object) {
-      if (!closed && socket?.readyState === WebSocket.OPEN) {
-        if ("audio" in message && overloaded(socket.bufferedAmount))
-          return finish("Audio connection is too slow. Try again.");
+      if (!signal.aborted && socket?.readyState === WebSocket.OPEN)
         socket.send(JSON.stringify(message));
-      }
+    }
+
+    function connect(endpoint: string, authorization: string) {
+      // Only attach to the session created by this server for this panel.
+      const upstream = new WebSocket(endpoint, {
+        headers: { Authorization: authorization },
+      } as unknown as string[]);
+      socket = upstream;
+      upstream.onopen = () => {
+        if (signal.aborted) return upstream.close();
+        state = "ready";
+        clearTimeout(deadline);
+        activity();
+        send({ type: "ready" });
+      };
+      upstream.onerror = () => finish(errorMessage(null));
+      upstream.onclose = () =>
+        finish("OpenAI disconnected. Start a new conversation.");
+      upstream.onmessage = ({ data }) => {
+        try {
+          const event = JSON.parse(data);
+          if (event.type === "session.closed") {
+            upstream.close();
+            return finish("The conversation ended.");
+          }
+          if (signal.aborted) return;
+          if (event.type === "error" || event.error)
+            return finish(errorMessage(event.error?.code));
+          if (bridge && event.event?.type === "response.failed")
+            return finish(errorMessage(event.event.response?.error?.code));
+          bridge?.event(event);
+          if (event.type === "input_audio_buffer.speech_started") {
+            send({ type: "interrupt" });
+          } else if (!bridge && event.type === "session.delegation.created") {
+            write({
+              type: "session.commentary.append",
+              event_id: randomUUID(),
+              delegation_id: event.delegation.id,
+              content:
+                "No external actions are available in this voice session. Nothing was run.",
+            });
+          } else if (
+            event.type === "response.done" &&
+            event.response?.status === "failed"
+          ) {
+            finish(errorMessage(event.response.status_details?.error?.code));
+          }
+        } catch {
+          finish("Invalid voice session event from OpenAI.");
+        }
+      };
+    }
+
+    async function offer(sdp: string) {
+      state = "negotiating";
+      const [secret, saved] = await Promise.all([key(), preferences()]);
+      if (signal.aborted) return;
+      if (!secret) return finish("Add your OpenAI API key in Flux settings.");
+      const choice = voiceChoice(saved);
+      if (!isDeepStrictEqual(Object.fromEntries(url.searchParams), choice))
+        return finish(
+          "Voice settings changed. Check the mode and start again.",
+        );
+      live = choice.model === "gpt-live-1.2";
+      const authorization = "Bearer " + secret;
+      const result = await negotiate(choice, sdp, authorization, signal);
+      if (signal.aborted) return;
+      if (!result.url) return finish(result.error);
+      if (choice.access)
+        bridge = canvasBridge(live, choice.access, send, write, choice.work);
+      const endpoint = result.url;
+      attach = () => connect(endpoint, authorization);
+      state = "answer";
+      send({ type: "answer", sdp: result.sdp });
     }
 
     return {
-      async onOpen(client) {
+      onOpen(client) {
         send = (message) => {
           if (client.readyState === 1) client.send(JSON.stringify(message));
         };
@@ -234,155 +333,33 @@ export function registerConversation(bb: BbPluginApi) {
           () => finish("OpenAI took too long to connect."),
           15000,
         );
-        try {
-          const [secret, saved] = await Promise.all([key(), preferences()]);
-          if (closed) return;
-          if (!secret)
-            return finish("Add your OpenAI API key in Flux settings.");
-          // Never grant more access than the mode shown when the user clicked.
-          const choice = voiceChoice(saved);
-          if (!isDeepStrictEqual(Object.fromEntries(url.searchParams), choice))
-            return finish(
-              "Voice settings changed. Check the mode and start again.",
-            );
-          const provider = openAI(choice);
-          session = provider;
-          if (choice.access)
-            bridge = canvasBridge(
-              provider.live,
-              choice.access,
-              (m) => send?.(m),
-              write,
-              choice.work,
-            );
-          // Node's native WebSocket supports an init object with request headers.
-          const upstream = new WebSocket(provider.url, {
-            headers: { Authorization: "Bearer " + secret },
-          } as unknown as string[]);
-          socket = upstream;
-          upstream.onopen = () => write(provider.start);
-          upstream.onerror = () => finish(errorMessage(null));
-          upstream.onclose = () =>
-            finish("OpenAI disconnected. Start a new conversation.");
-          upstream.onmessage = ({ data }) => {
-            try {
-              const event = JSON.parse(data);
-              if (event.type === "session.closed") {
-                upstream.close();
-                return finish("The conversation ended.");
-              }
-              if (closed) return;
-              if (event.type === "error" || event.error)
-                return finish(errorMessage(event.error?.code));
-              if (!ready) {
-                if (event.type !== provider.ready) return;
-                ready = true;
-                clearTimeout(deadline);
-                idle = setInterval(() => {
-                  if (Date.now() - lastActivity > 300000)
-                    finish("Call ended after 5 minutes of silence.");
-                }, 5000);
-                return send?.({ type: "ready" });
-              }
-              if (bridge && event.event?.type === "response.failed")
-                return finish(errorMessage(event.event.response?.error?.code));
-              bridge?.event(event);
-              if (
-                event.type === provider.delta &&
-                typeof event.delta === "string"
-              ) {
-                const bytes = Buffer.from(event.delta, "base64");
-                if (!bytes.length) return;
-                const voiced = audible(bytes);
-                if (voiced) lastActivity = Date.now();
-                if (provider.live) {
-                  // Live streams silence between turns. Keep a little padding,
-                  // then mark the pause once and retain the sample clock.
-                  const pts = liveSamples;
-                  liveSamples += bytes.length / 2;
-                  if (voiced) lastVoice = liveSamples;
-                  if (pts - lastVoice >= sampleRate * 0.4) {
-                    if (!livePaused) send?.({ type: "audio", pcm: "", pts });
-                    livePaused = true;
-                    return;
-                  }
-                  livePaused = false;
-                  send?.({ type: "audio", pcm: event.delta, pts });
-                } else if (
-                  typeof event.item_id === "string" &&
-                  event.item_id !== cutItem
-                ) {
-                  lastItem = event.item_id;
-                  send?.({ type: "audio", pcm: event.delta, item: lastItem });
-                }
-              } else if (event.type === "input_audio_buffer.speech_started") {
-                lastActivity = Date.now();
-                cutItem = lastItem;
-                send?.({ type: "interrupt" });
-              } else if (
-                !bridge &&
-                event.type === "session.delegation.created"
-              ) {
-                write({
-                  type: "session.commentary.append",
-                  event_id: randomUUID(),
-                  delegation_id: event.delegation.id,
-                  content:
-                    "No external actions are available in this voice session. Nothing was run.",
-                });
-              } else if (
-                event.type === "response.done" &&
-                event.response?.status === "failed"
-              ) {
-                finish(
-                  errorMessage(event.response.status_details?.error?.code),
-                );
-              }
-            } catch {
-              finish("Invalid audio response from OpenAI.");
-            }
-          };
-        } catch {
-          finish(errorMessage(null));
-        }
       },
       onMessage(_client, data) {
-        if (closed) return;
-        if (typeof data !== "string") return finish("Invalid voice frame.");
+        if (signal.aborted) return;
         try {
+          if (typeof data !== "string") return finish("Invalid voice message.");
           const m = JSON.parse(data);
           if (m.type === "end") return finish();
-          if (!ready || !session) return;
-          if (bridge && m.type === "view")
-            return bridge.view(m.version, m.text);
-          if (bridge && m.type === "result")
-            return bridge.result(m.id, m.text, m.image, m.advanced);
           if (
-            m.type === "audio" &&
-            typeof m.pcm === "string" &&
-            m.pcm.length === (frameSize * 8) / 3 &&
-            /^[a-zA-Z0-9+/]+$/.test(m.pcm)
-          ) {
-            if (audible(Buffer.from(m.pcm, "base64")))
-              lastActivity = Date.now();
-            write({ type: session.append, audio: m.pcm });
-          } else if (
-            m.type === "cut" &&
-            lastItem &&
-            m.item === lastItem &&
-            Number.isSafeInteger(m.ms) &&
-            m.ms >= 0
-          ) {
-            cutItem = lastItem;
-            write({
-              type: "conversation.item.truncate",
-              item_id: lastItem,
-              content_index: 0,
-              audio_end_ms: m.ms,
-            });
+            state === "offer" &&
+            m.type === "offer" &&
+            typeof m.sdp === "string" &&
+            m.sdp
+          )
+            return void offer(m.sdp).catch(() => finish(errorMessage(null)));
+          if (state === "answer" && m.type === "connected") {
+            state = "attaching";
+            return attach();
           }
+          if (state === "ready") {
+            if (m.type === "activity") return activity();
+            if (m.type === "view") return bridge?.view(m.version, m.text);
+            if (bridge && m.type === "result")
+              return bridge.result(m.id, m.text, m.image, m.advanced);
+          }
+          finish("Unexpected voice message.");
         } catch {
-          finish("Invalid voice frame.");
+          finish("Invalid voice message.");
         }
       },
       onClose: () => finish(),

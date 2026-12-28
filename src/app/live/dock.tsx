@@ -16,6 +16,7 @@ import {
 const states = {
   microphone: "Opening mic…",
   connecting: "Connecting…",
+  reconnecting: "Reconnecting…",
   listening: "Listening",
   speaking: "Speaking",
   off: "Voice mode",

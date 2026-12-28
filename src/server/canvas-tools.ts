@@ -141,6 +141,7 @@ const command = z.strictObject({
 
 type Item = { type: string; name: string; call_id: string; arguments: string };
 type Event = {
+  event_id?: string;
   type: string;
   response?: { id: string; status?: string };
   response_id?: string;
@@ -182,6 +183,10 @@ export function canvasBridge(
   let version = 0;
   let closed = false;
   const turns = new Map<string, Turn>();
+  // A Live sideband can replay recent events. Remember only tool calls
+  // and turn boundaries, never the stream of text and audio deltas.
+  const calls = new Set<string>();
+  const boundaries = new Set<string>();
   // A Live delegation may start several backend responses. An interruption
   // must invalidate the entire request, including continuations still to come.
   const delegations = new Map<string, number>();
@@ -381,6 +386,14 @@ export function canvasBridge(
       // runs one Responses turn at a time, including tool continuations.
       const id = live ? outer.delegation_id : (e.response_id ?? e.response?.id);
       if (!id) return;
+      if (
+        live &&
+        outer.event_id &&
+        (e.type === "response.created" || e.type === "response.completed")
+      ) {
+        if (boundaries.has(outer.event_id)) return;
+        boundaries.add(outer.event_id);
+      }
       if (e.type === "response.created")
         turns.set(id, {
           version: delegations.get(id) ?? version,
@@ -393,9 +406,11 @@ export function canvasBridge(
       if (
         e.type === "response.output_item.done" &&
         e.item?.type === "function_call" &&
-        !turn.calls.some((c) => c.call_id === e.item?.call_id)
-      )
+        !calls.has(e.item.call_id)
+      ) {
+        calls.add(e.item.call_id);
         turn.calls.push(e.item);
+      }
       if (
         e.type === "response.done" ||
         e.type === "response.completed" ||

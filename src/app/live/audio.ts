@@ -1,140 +1,22 @@
-// Adapted from Steve Frost's bb-plugin-voice-mode v0.4.1 (MIT).
-// See THIRD_PARTY_NOTICES.md for copyright and permission.
-import {
-  frameSize,
-  type FromProvider,
-  sampleRate,
-} from "../../shared/conversation";
-import { JitterBuffer } from "./jitter";
-
-function base64FromInt16(samples: Int16Array): string {
-  const bytes = new Uint8Array(
-    samples.buffer,
-    samples.byteOffset,
-    samples.byteLength,
-  );
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  }
-  return btoa(binary);
+function meter(context: AudioContext, stream: MediaStream) {
+  const analyser = context.createAnalyser();
+  context.createMediaStreamSource(stream).connect(analyser);
+  const samples = new Float32Array(analyser.fftSize);
+  return () => {
+    analyser.getFloatTimeDomainData(samples);
+    let sum = 0;
+    for (const sample of samples) sum += sample * sample;
+    return Math.sqrt(sum / samples.length);
+  };
 }
-
-function float32FromBase64Pcm16(base64: string): Float32Array<ArrayBuffer> {
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  const pcm = new Int16Array(bytes.buffer, 0, Math.floor(bytes.length / 2));
-  const out = new Float32Array(pcm.length);
-  for (let i = 0; i < pcm.length; i++) out[i] = pcm[i] / 0x8000;
-  return out;
-}
-
-// Both directions use the same device clock. A busy canvas cannot block the
-// local interruption or make a delayed network packet restart a cut reply.
-export function workletSource() {
-  return `
- const JitterBuffer = ${JitterBuffer.toString()};
- class FluxDuplex extends AudioWorkletProcessor {
-   constructor() {
-     super();
-     this.playout = new JitterBuffer(sampleRate, 0.004);
-     this.frame = new Int16Array(${frameSize});
-     this.index = 0;
-     this.energy = 0;
-     this.output = 0;
-     this.loud = 0;
-     this.quiet = 0;
-     this.muted = false;
-     this.interrupted = false;
-     this.item = "";
-     this.cut = "";
-     this.port.onmessage = ({ data }) => {
-       if (data.type === "mute") {
-         this.muted = data.muted;
-         this.frame.fill(0);
-         this.energy = 0;
-       } else if (data.type === "interrupt") {
-         this.interrupt();
-       } else if (!data.samples.length && data.pts !== undefined) {
-         this.playout.end(data.pts, currentFrame);
-       } else if (!this.interrupted && (!data.item || data.item !== this.cut)) {
-         if (data.item && data.item !== this.item) {
-           this.item = data.item;
-           this.start = this.playout.lastEnd ?? 0;
-         }
-         this.playout.push(data.samples, data.pts ?? null, currentFrame);
-       }
-     };
-   }
-   interrupt(){
-     const p = this.playout;
-     if (this.item) {
-       this.cut = this.item;
-       if (p.lastEnd > p.readPts) {
-         const ms = Math.max(0, Math.floor((p.readPts - this.start) * 1000 / sampleRate));
-         this.port.postMessage({type:"cut", item:this.item, ms});
-       }
-       this.item = "";
-     }
-     p.flush();
-     this.output = 0;
-   }
-   capture(){
-     const rms = Math.sqrt(this.energy / this.frame.length);
-     this.loud = rms > 0.04 ? this.loud + 1 : 0;
-     this.quiet = this.loud ? 0 : this.quiet + 1;
-     if (!this.interrupted && this.loud >= 5 && (this.playout.hasQueuedSpeech || this.output > 0.004)) {
-       this.interrupted = true;
-       this.interrupt();
-     }
-     if (this.quiet >= 3) this.interrupted = false;
-     this.port.postMessage({type:"frame", samples:this.frame, rms, output:this.output});
-     this.output = 0;
-     this.energy = 0;
-     this.index = 0;
-   }
-   process(inputs,outputs){
-     const out = outputs[0][0];
-     this.playout.render(out, currentFrame);
-     this.output = Math.max(this.output, this.playout.level);
-     const mic = inputs[0][0];
-     for(let i=0;i<out.length;i++){
-       const x = this.muted || !mic ? 0 : Math.max(-1,Math.min(1,mic[i]));
-       this.frame[this.index++] = x < 0 ? x * 32768 : x * 32767;
-       this.energy += x*x;
-       if(this.index === this.frame.length) this.capture();
-     }
-     return true;
-   }
- }
- registerProcessor("flux-duplex",FluxDuplex);
- `;
-}
-
-type AudioEvent =
-  | { type: "frame"; samples: Int16Array; rms: number; output: number }
-  | { type: "cut"; item: string; ms: number };
 
 export async function openAudio(
   signal: AbortSignal,
-  receive: (frame: AudioEvent) => void,
-  lost: () => void,
+  fail: (message: string) => void,
 ) {
-  if (!navigator.mediaDevices?.getUserMedia)
-    throw Error("Microphone access is unavailable in this window.");
-  const context = new AudioContext({ sampleRate, latencyHint: "interactive" });
+  const context = new AudioContext();
   signal.addEventListener("abort", () => void context.close(), { once: true });
   await context.resume();
-  signal.throwIfAborted();
-  const url = URL.createObjectURL(
-    new Blob([workletSource()], { type: "text/javascript" }),
-  );
-  try {
-    await context.audioWorklet.addModule(url);
-  } finally {
-    URL.revokeObjectURL(url);
-  }
   signal.throwIfAborted();
   const mic = await navigator.mediaDevices.getUserMedia({
     audio: {
@@ -144,51 +26,68 @@ export async function openAudio(
       autoGainControl: true,
     },
   });
-  const tracks = mic.getAudioTracks();
-  const release = () => tracks.forEach((track) => track.stop());
-  if (signal.aborted) release();
+  const [track] = mic.getAudioTracks();
+  if (signal.aborted) track.stop();
   signal.throwIfAborted();
-  signal.addEventListener("abort", release, { once: true });
-  for (const track of tracks) track.addEventListener("ended", lost, { signal });
-  const node = new AudioWorkletNode(context, "flux-duplex", {
-    outputChannelCount: [1],
-    channelCount: 1,
-    channelCountMode: "explicit",
-  });
-  const source = context.createMediaStreamSource(mic);
-  node.port.onmessage = ({ data }: MessageEvent<AudioEvent>) => {
-    if (signal.aborted) return;
-    if (data.type === "cut")
-      data.ms = Math.max(
-        0,
-        data.ms - Math.round(1000 * (context.outputLatency || 0)),
-      );
-    receive(data);
-  };
-  node.onprocessorerror = lost;
-  source.connect(node).connect(context.destination);
+  // Don't transmit microphone audio until the server can handle tools.
+  track.enabled = false;
+  track.onended = () =>
+    fail("Microphone disconnected. Check your audio device.");
+  signal.addEventListener("abort", () => track.stop(), { once: true });
+  const peer = new RTCPeerConnection();
+  const speaker = new Audio();
   signal.addEventListener(
     "abort",
     () => {
-      source.disconnect();
-      node.disconnect();
-      node.port.close();
+      peer.close();
+      speaker.pause();
+      speaker.srcObject = null;
     },
     { once: true },
   );
+  const input = meter(context, mic);
+  let output: (() => number) | undefined;
+  peer.ontrack = ({ track }) => {
+    if (signal.aborted) return;
+    const stream = new MediaStream([track]);
+    output = meter(context, stream);
+    speaker.srcObject = stream;
+    void speaker.play().catch(() => fail("Could not play voice audio."));
+  };
+  peer.addTrack(track, mic);
+  const events = peer.createDataChannel("oai-events");
+  events.onclose = () =>
+    fail("Voice connection ended. Start a new conversation.");
   return {
-    mute(muted: boolean) {
-      for (const track of tracks) track.enabled = !muted;
-      node.port.postMessage({ type: "mute", muted });
+    peer,
+    events,
+    async offer() {
+      await peer.setLocalDescription(await peer.createOffer());
+      if (peer.iceGatheringState !== "complete") {
+        await new Promise<void>((resolve, reject) => {
+          signal.throwIfAborted();
+          peer.onicegatheringstatechange = () => {
+            if (peer.iceGatheringState === "complete") resolve();
+          };
+          signal.addEventListener("abort", () => reject(signal.reason), {
+            once: true,
+          });
+        });
+      }
+      return peer.localDescription!.sdp;
     },
-    play(data: Extract<FromProvider, { type: "audio" | "interrupt" }>) {
-      if (data.type === "interrupt") return node.port.postMessage(data);
-      const samples = float32FromBase64Pcm16(data.pcm);
-      node.port.postMessage({ samples, item: data.item, pts: data.pts }, [
-        samples.buffer,
-      ]);
+    mute(muted: boolean) {
+      track.enabled = !muted;
+    },
+    monitor(levels: (input: number, output: number) => void) {
+      // The guide uses 20 ms ticks. Only meter levels, never buffer audio.
+      const timer = setInterval(
+        () => levels(track.enabled ? input() : 0, output?.() ?? 0),
+        20,
+      );
+      signal.addEventListener("abort", () => clearInterval(timer), {
+        once: true,
+      });
     },
   };
 }
-
-export { base64FromInt16 };

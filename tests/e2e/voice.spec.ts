@@ -10,6 +10,7 @@ import {
   defaultPreferences,
   type VoicePreferences,
 } from "../../src/shared/voice-settings";
+import { voicePeer } from "./peer";
 
 test.use({
   channel: "chrome",
@@ -281,7 +282,7 @@ test("voice setup opens the secret setting without activating the microphone", a
   expect(micRequests).toBe(0);
 });
 
-test("duplex audio, local interruption and mute stay in the current Flux tab", async ({
+test("duplex WebRTC audio and mute stay in the current Flux tab", async ({
   page,
 }) => {
   await openFlux(page, {
@@ -303,62 +304,36 @@ test("duplex audio, local interruption and mute stay in the current Flux tab", a
     };
     return { gain, track: stream.stream.getAudioTracks()[0] };
   });
-  let speak: () => void;
-  let frames = 0,
-    voice = 0,
-    cut = 0,
-    ended = false;
+  const peer = await voicePeer(page);
+  let ended = false;
   await page.routeWebSocket(/plugins\/flux\/http\/conversation/, (ws) => {
     expect(new URL(ws.url()).searchParams.get("voice")).toBe("cedar");
     expect(new URL(ws.url()).searchParams.has("access")).toBe(false);
-    ws.onMessage((data) => {
+    peer.listen(ws, (data) => {
       const m = JSON.parse(String(data));
-      if (m.type === "audio") {
-        frames++;
-        const bytes = Buffer.from(m.pcm, "base64");
-        expect(bytes.length).toBe(960);
-        if (bytes.some((b) => b !== 0)) voice++;
-      } else if (m.type === "cut") cut = m.ms;
-      else if (m.type === "view") throw Error("Map shared without permission");
-      else if (m.type === "end") ended = true;
+      expect(["activity", "end"]).toContain(m.type);
+      if (m.type === "end") ended = true;
     });
-    speak = () => {
-      const sound = Buffer.alloc(96000);
-      for (let i = 0; i < 48000; i++)
-        sound.writeInt16LE(5000 * Math.sin(i / 15), 2 * i);
-      ws.send(
-        JSON.stringify({
-          type: "audio",
-          item: "track",
-          pcm: sound.toString("base64"),
-        }),
-      );
-    };
-    ws.send(JSON.stringify({ type: "ready" }));
   });
   await root.getByLabel("Toggle full screen / Esc").click();
   const trigger = root.getByRole("button", { name: /^Voice mode/ });
   await trigger.click();
   await expect(root.getByText("Listening", { exact: true })).toBeVisible();
-  await expect.poll(() => frames).toBeGreaterThan(2);
+
   await expect(root.getByLabel("Start voice input")).toHaveCount(0);
-  speak!();
+  await peer.speak(0.6);
   await expect(root.getByText("Speaking", { exact: true })).toBeVisible();
   await mic.evaluate(({ gain }) => (gain.gain.value = 0.3));
-  await expect.poll(() => cut).toBeGreaterThan(0);
-  expect(cut).toBeLessThan(2000);
-  await expect.poll(() => voice).toBeGreaterThan(1);
+  await expect.poll(peer.energy).toBeGreaterThan(0);
+  await expect(root.getByText("Listening", { exact: true })).toBeVisible();
   await root.getByLabel("Mute microphone", { exact: true }).click();
   await expect
     .poll(() => mic.evaluate(({ track }) => track.enabled))
     .toBe(false);
   await expect(root.getByText("Mic muted")).toBeVisible();
-  const sent = voice;
-  const count = frames;
-  await expect.poll(() => frames).toBeGreaterThan(count + 5);
-  expect(voice).toBe(sent);
+  const sent = await peer.energy();
   await root.getByLabel("Unmute microphone").click();
-  await expect.poll(() => voice).toBeGreaterThan(sent);
+  await expect.poll(peer.energy).toBeGreaterThan(sent);
   await root.getByLabel("End conversation").click();
   await expect.poll(() => ended).toBe(true);
   await expect
@@ -376,13 +351,6 @@ test("voice menus show each model's presets and remember independent selections"
 }) => {
   await openFlux(page);
   const root = page.locator(".flux-root");
-  await page.routeWebSocket(/plugins\/flux\/http\/conversation/, (ws) => {
-    const params = new URL(ws.url()).searchParams;
-    expect(params.get("model")).toBe("gpt-live-1.2");
-    expect(params.get("voice")).toBe("luciernaga");
-    expect(params.has("access")).toBe(false);
-    ws.send(JSON.stringify({ type: "ready" }));
-  });
   await root.getByLabel("Open Flux settings").click();
   const settings = page.getByRole("list", { name: "Voice settings" });
   const model = settings.getByLabel("OpenAI model");
@@ -417,8 +385,17 @@ test("voice menus show each model's presets and remember independent selections"
   await page.reload({ waitUntil: "domcontentloaded" });
   await expect(voice).toHaveValue("luciernaga");
   await page.goBack({ waitUntil: "domcontentloaded" });
+  const peer = await voicePeer(page);
+  await page.routeWebSocket(/plugins\/flux\/http\/conversation/, (ws) => {
+    const params = new URL(ws.url()).searchParams;
+    expect(params.get("model")).toBe("gpt-live-1.2");
+    expect(params.get("voice")).toBe("luciernaga");
+    expect(params.has("access")).toBe(false);
+    peer.listen(ws);
+  });
   const trigger = root.getByRole("button", { name: "Voice mode · Audio only" });
   await trigger.click();
+  await expect(root.getByText("Listening", { exact: true })).toBeVisible();
   await expect(root.locator(".flux-call-state small")).toHaveText(
     "Luciernaga · GPT-Live 1.2",
   );
@@ -522,6 +499,7 @@ test("shared map follows voice commands, guards changing scenarios and freezes o
       dest = ctx.createMediaStreamDestination();
     navigator.mediaDevices.getUserMedia = async () => dest.stream;
   });
+  const peer = await voicePeer(page);
   let send: (data: object) => void;
   let version = 0,
     seq = 0;
@@ -531,7 +509,7 @@ test("shared map follows voice commands, guards changing scenarios and freezes o
     expect(new URL(ws.url()).searchParams.get("access")).toBe("on-warning");
     expect(new URL(ws.url()).searchParams.get("work")).toBe("memory");
     send = (data) => ws.send(JSON.stringify(data));
-    ws.onMessage((data) => {
+    peer.listen(ws, (data) => {
       const m = JSON.parse(String(data));
       if (m.type === "view") {
         version = m.version;
@@ -539,7 +517,6 @@ test("shared map follows voice commands, guards changing scenarios and freezes o
       }
       if (m.type === "result") results.set(m.id, m);
     });
-    send({ type: "ready" });
   });
   async function command(
     action: string,
@@ -592,10 +569,7 @@ test("shared map follows voice commands, guards changing scenarios and freezes o
   const overlay = root.locator(".flux-guide-overlay");
   await expect(overlay).toHaveAttribute("data-current", "api");
   // The route should finish even when the answer is shorter than one step.
-  const sound = Buffer.alloc(12000);
-  for (let i = 0; i < 6000; i++)
-    sound.writeInt16LE(5000 * Math.sin(i / 15), 2 * i);
-  send!({ type: "audio", item: "track", pcm: sound.toString("base64") });
+  await peer.speak(0.25);
   await expect(overlay).toHaveAttribute("data-current", "hit");
   const before = version;
   await root.locator('[data-node="cache"]').hover();
@@ -614,4 +588,28 @@ test("shared map follows voice commands, guards changing scenarios and freezes o
   await root.getByLabel("End conversation").click();
   await expect(overlay).toHaveCount(0);
   await expect(root.getByRole("group", { name: "Shared map" })).toHaveCount(0);
+});
+
+test("losing the control socket closes WebRTC and releases the mic", async ({
+  page,
+}) => {
+  await openFlux(page);
+  const root = page.locator(".flux-root");
+  const mic = await page.evaluateHandle(async () => {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    navigator.mediaDevices.getUserMedia = async () => stream;
+    return stream.getAudioTracks()[0];
+  });
+  const peer = await voicePeer(page);
+  let disconnect: () => void;
+  await page.routeWebSocket(/plugins\/flux\/http\/conversation/, (ws) => {
+    disconnect = () => void ws.close();
+    peer.listen(ws);
+  });
+  await root.getByRole("button", { name: /^Voice mode/ }).click();
+  await expect(root.getByText("Listening", { exact: true })).toBeVisible();
+  disconnect!();
+  await expect(root.getByRole("alert")).toContainText("Voice connection ended");
+  await expect.poll(() => mic.evaluate((t) => t.readyState)).toBe("ended");
+  await expect.poll(peer.state).toBe("closed");
 });
