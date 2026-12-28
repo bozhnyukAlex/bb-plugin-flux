@@ -155,6 +155,7 @@ type Turn = {
   response: string;
   version: number;
   calls: Item[];
+  started: number;
   interrupted: boolean;
   delegation?: string;
 };
@@ -179,7 +180,7 @@ export function canvasBridge(
   live: boolean,
   access: Choice["access"],
   send: (message: FromProvider) => void,
-  write: (message: object) => void,
+  write: (message: object) => unknown,
   work?: Choice["work"],
   emit?: Emit,
 ) {
@@ -217,10 +218,7 @@ export function canvasBridge(
       delegation: turn.delegation,
       version: turn.version,
     };
-    emit?.("tool.request", {
-      ...meta,
-      ...(call.name === "memory" ? {} : { arguments: call.arguments }),
-    });
+
     if (!turn.version || turn.version !== version || turn.interrupted)
       return { text: "View changed or interrupted. Cancel this action." };
     let args;
@@ -295,6 +293,7 @@ export function canvasBridge(
           target: "targets" in args ? args.targets.join(", ") : undefined,
           ...(args.action === "memory"
             ? {
+                query: args.edit.query,
                 operation: args.edit.action,
                 materialId: args.edit.id,
                 offset: args.edit.offset,
@@ -354,28 +353,35 @@ export function canvasBridge(
         );
       }
       if (closed) return;
-      item({
+      const sent = item({
         type: "function_call_output",
         call_id: call.call_id,
         output: result.text,
       });
+      let imageSent = false;
       if (result.image)
-        item({
-          type: "message",
-          role: "user",
-          content: [
-            {
-              type: "input_image",
-              image_url: "data:image/png;base64," + result.image,
-              ...(live ? { detail: "auto" } : {}),
-            },
-          ],
-        });
-      emit?.("tool.sent", {
-        callId: call.call_id,
-        tool: call.name,
-        image: !!result.image,
-      });
+        imageSent =
+          item({
+            type: "message",
+            role: "user",
+            content: [
+              {
+                type: "input_image",
+                image_url: "data:image/png;base64," + result.image,
+                ...(live ? { detail: "auto" } : {}),
+              },
+            ],
+          }) !== false;
+      const delivered = sent !== false && (!result.image || imageSent);
+      emit?.(
+        delivered ? "tool.sent" : "tool.unsent",
+        {
+          callId: call.call_id,
+          tool: call.name,
+          image: imageSent,
+        },
+        delivered ? "info" : "error",
+      );
     }
     if (turn.calls.length && (live || !turn.interrupted))
       write({ type: "response.create", event_id: randomUUID() });
@@ -457,6 +463,14 @@ export function canvasBridge(
       }
       const e = live ? outer.event : outer;
       if (outer.type === "input_audio_buffer.speech_started") {
+        emit?.(
+          "model.interrupted",
+          {
+            pending: [...pending.keys()],
+            responses: [...turns.values()].map((t) => t.response),
+          },
+          pending.size ? "warning" : "info",
+        );
         for (const turn of turns.values()) turn.interrupted = true;
         // Interrupting a turn stops the wait, not a write already sent to BB.
         for (const entry of pending.values())
@@ -487,6 +501,7 @@ export function canvasBridge(
         });
         turns.set(id, {
           response,
+          started: performance.now(),
           version: delegations.get(id) ?? version,
           calls: [],
           interrupted: false,
@@ -502,6 +517,23 @@ export function canvasBridge(
       ) {
         calls.add(e.item.call_id);
         turn.calls.push(e.item);
+        emit?.("tool.request", {
+          tool: e.item.name,
+          callId: e.item.call_id,
+          response: turn.response,
+          delegation: turn.delegation,
+          version: turn.version,
+          ...(e.item.name === "memory" ? {} : { arguments: e.item.arguments }),
+        });
+      } else if (
+        e.type === "response.output_item.done" &&
+        e.item?.type === "function_call"
+      ) {
+        emit?.(
+          "tool.duplicate",
+          { callId: e.item.call_id, tool: e.item.name },
+          "warning",
+        );
       }
       if (
         e.type === "response.done" ||
@@ -516,6 +548,7 @@ export function canvasBridge(
             delegation: turn.delegation,
             status: e.response?.status,
             interrupted: turn.interrupted,
+            durationMs: Math.round(performance.now() - turn.started),
           },
           e.response?.status === "completed" ? "info" : "warning",
         );

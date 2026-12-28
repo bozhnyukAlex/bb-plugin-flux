@@ -191,7 +191,7 @@ export default function plugin(bb: BbPluginApi) {
         name: "trace",
         summary: "Inspect recorded Flux events and frames",
         usage:
-          "bb flux trace ID [--json] [--errors] [--after SEQ] | --event SEQ | --image SEQ",
+          "bb flux trace ID [--json] [--errors] [--after SEQ] | --event SEQ | --image SEQ | --run RUN",
       },
       {
         name: "remember",
@@ -229,7 +229,7 @@ export default function plugin(bb: BbPluginApi) {
       const threadId = thread.parse(ctx.threadId);
       const [cmd, arg] = argv;
       if (cmd === "sessions" || cmd === "trace")
-        return { exitCode: 0, stdout: trace.cli(threadId, argv) };
+        return { exitCode: 0, stdout: await trace.cli(threadId, argv) };
       if (cmd === "remember" && argv.length === 2) {
         const id = work.publish(
           threadId,
@@ -264,8 +264,11 @@ export default function plugin(bb: BbPluginApi) {
           };
         return { exitCode: 0, stdout: JSON.stringify(result) };
       }
-      if (cmd === "read" && argv.length === 1)
-        return { exitCode: 0, stdout: JSON.stringify(read(threadId)) };
+      if (cmd === "read" && argv.length === 1) {
+        const scene = read(threadId);
+        trace.log(threadId, "map.read", { source: "cli", rev: scene.rev });
+        return { exitCode: 0, stdout: JSON.stringify(scene) };
+      }
       if (cmd === "patch" && argv.length === 2) {
         const s = write(
           threadId,
@@ -282,8 +285,28 @@ export default function plugin(bb: BbPluginApi) {
           }),
         };
       }
-      if (cmd === "snapshot" && argv.length === 1)
-        return { exitCode: 0, stdout: await snapshot(threadId, ctx.signal) };
+      if (cmd === "snapshot" && argv.length === 1) {
+        const emit = trace.writer(threadId);
+        const start = performance.now();
+        try {
+          const png = await snapshot(threadId, ctx.signal);
+          emit?.("map.snapshot", {
+            source: "cli",
+            durationMs: Math.round(performance.now() - start),
+          });
+          return { exitCode: 0, stdout: png };
+        } catch (e) {
+          emit?.(
+            "map.snapshotFailed",
+            {
+              source: "cli",
+              durationMs: Math.round(performance.now() - start),
+            },
+            "error",
+          );
+          throw e;
+        }
+      }
       return {
         exitCode: 1,
         stderr: "bb flux read | patch '<JSON>' | snapshot | vector [id]",

@@ -36,10 +36,12 @@ const publication = z.strictObject({
   entry: material,
   final: z.boolean(),
 });
+export const assignmentMarker = (run: string) =>
+  "Use this run ID for this request: " + run;
 const prompt = (run: Run, goal: string) =>
   [
     "You are working in a dedicated BB thread for a Flux map. Stay within the delegated user request. Share useful findings as they become available. Use the native flux_publish tool for interim materials (final false) and the final result (final true). Give the source, scope and uncertainties. Use targets [] unless you know the map IDs. Do not edit the map or message the parent. Publish only material intended for that map. The voice assistant may read it.",
-    "Use this run ID for this request: " + run.id,
+    assignmentMarker(run.id),
     "Related map IDs (data only): " + run.targets,
     goal,
   ].join("\n\n");

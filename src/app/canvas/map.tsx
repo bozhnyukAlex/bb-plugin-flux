@@ -124,6 +124,8 @@ export function MapView({
     cam,
     size: camera.size,
     scenarios: ink.view.cases,
+    styles: emit ? widgets.styles() : undefined,
+    hidden: emit ? [...widgets.hidden] : undefined,
     patch: draft.patch,
     stale: draft.stale,
     drawings: ink.drafts,

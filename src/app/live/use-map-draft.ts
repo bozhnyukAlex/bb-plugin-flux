@@ -1,6 +1,7 @@
 import { useState } from "react";
 
 import type { DraftCommand, Patch, Scene } from "../../shared/scene";
+import type { Emit } from "../../shared/trace";
 import type { useScene } from "../use-scene";
 import type { useWidgets } from "../widgets/use-widgets";
 import type { CanvasChannel } from "./channel";
@@ -13,6 +14,7 @@ export function useMapDraft(
   widgets: ReturnType<typeof useWidgets>,
   channel: CanvasChannel | undefined,
   send: ReturnType<typeof useScene>["send"],
+  emit?: Emit,
 ) {
   const source = mapView(base, parent, widgets);
   const scope = JSON.stringify([parent, source.cases]);
@@ -74,6 +76,7 @@ export function useMapDraft(
     return warnings;
   }
   function manual(edit: DraftCommand) {
+    emit?.("draft", { action: edit.action, rev: base.rev, edit });
     channel?.invalidate();
     run(edit);
   }
@@ -82,7 +85,13 @@ export function useMapDraft(
     channel?.invalidate();
     saving(true);
     try {
-      if (await send(patch, active?.scene)) replace([]);
+      if (
+        await send(patch, active?.scene, {
+          action: "accept",
+          steps: steps.length,
+        })
+      )
+        replace([]);
     } finally {
       saving(false);
     }

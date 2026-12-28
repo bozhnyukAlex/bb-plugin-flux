@@ -35,7 +35,7 @@ export function Sessions({
             select(undefined);
             confirm(undefined);
             show(true);
-            void trace.refresh().catch(() => show(false));
+            void trace.refresh();
           }}
         />
       </span>
@@ -72,10 +72,18 @@ export function Sessions({
             )}
             <Tool title="Close sessions" icon="X" action={() => show(false)} />
           </header>
+          {trace.error && <p role="alert">{trace.error}</p>}
           {current ? (
             <Timeline key={current.id} session={current} board={trace.board} />
           ) : (
             <>
+              {active && (
+                <p role="status">
+                  {trace.recording
+                    ? "Recording this panel and shared map changes."
+                    : "Only shared changes and the initiating panel are recorded."}
+                </p>
+              )}
               <p>
                 Save voice transcripts, tool data, map changes and filtered
                 frames locally. No raw audio. Realtime input transcription may

@@ -127,3 +127,99 @@ test("tool IDs join responses to dispatch and warnings survive a successful resu
     expect.objectContaining({ name: "tool.result", level: "warning" }),
   );
 });
+
+test("late BB publications remain discoverable by run without extending a stopped trace", async () => {
+  const board = "map",
+    worker = makeThreadResponse({
+      id: "agent",
+      parentThreadId: board,
+      originPluginId: "flux",
+    });
+  let prompt = "";
+  const { bb, harness: h } = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: {
+      threads: {
+        get: async ({ threadId }) => makeThreadResponse({ id: threadId }),
+        spawn: async (args) => {
+          prompt = String(args.prompt);
+          return worker;
+        },
+        events: {
+          list: async () =>
+            [prompt, "unrelated"].map((text, index) => ({
+              seq: index + 1,
+              type: "client/turn/requested" as const,
+              createdAt: 11 + index,
+              id: String(index),
+              threadId: worker.id,
+              scope: { kind: "thread" as const },
+              data: {
+                originPluginId: "flux",
+                requestId: index ? "other" : "req",
+                input: [{ type: "text" as const, text, mentions: [] }],
+                direction: "outbound" as const,
+                initiator: "user" as const,
+                source: "spawn" as const,
+                request: { method: "thread/start" as const, params: {} },
+                execution: {
+                  model: "test",
+                  serviceTier: "default",
+                  reasoningLevel: "high",
+                  permissionMode: "readonly" as const,
+                  source: "client/turn/requested" as const,
+                },
+                senderThreadId: board,
+                target: { kind: "thread-start" as const },
+              },
+            })),
+        },
+      },
+    },
+  });
+  plugin(bb);
+  try {
+    const rpc = h.behavior.callRpc;
+    const { session } = recording.parse(
+      await rpc("startTrace", { board, panel: crypto.randomUUID() }),
+    );
+    const { run } = (await rpc("tasks", {
+      board,
+      request: "abc",
+      command: { action: "start", prompt: "investigate" },
+    })) as { run: string };
+    await rpc("stopTrace", { board, session });
+    const before = await rpc("trace", { board, session });
+    await h.behavior.callAgentTool(
+      "flux_publish",
+      {
+        run,
+        final: true,
+        entry: {
+          title: "Final",
+          body: "sensitive",
+          source: "here",
+          targets: [],
+        },
+      },
+      { threadId: worker.id, projectId: worker.projectId },
+    );
+    expect(await rpc("trace", { board, session })).toEqual(before);
+    const result = await h.behavior.runCli(["trace", session, "--run", run], {
+      threadId: board,
+    });
+    expect(JSON.parse(result.stdout!)).toMatchObject({
+      state: "complete",
+      worker: "agent",
+      requests: [{ seq: 1, requestId: "req" }],
+      publications: [{ final: true }],
+    });
+    expect(result.stdout).not.toContain("sensitive");
+    await expect(
+      rpc("traceRun", { board: "another", session, run }),
+    ).rejects.toThrow();
+  } finally {
+    await h.lifecycle.dispose();
+  }
+});

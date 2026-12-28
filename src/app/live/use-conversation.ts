@@ -119,6 +119,7 @@ export function useConversation(visible: boolean, board: string, trace: Trace) {
     if (binding && record)
       call.emit = (name, data, level, png) =>
         record(name, { ...data, call: binding.call }, level, png);
+    const startTime = performance.now();
     call.emit?.("microphone", choice);
     current.current = call;
     setError("");
@@ -133,6 +134,9 @@ export function useConversation(visible: boolean, board: string, trace: Trace) {
     try {
       const audio = await openAudio(signal, fail);
       signal.throwIfAborted();
+      call.emit?.("connecting", {
+        durationMs: Math.round(performance.now() - startTime),
+      });
       call.audio = audio;
       setPhase("connecting");
       const ws = new WebSocket(endpoint(pluginId, choice));
@@ -163,6 +167,11 @@ export function useConversation(visible: boolean, board: string, trace: Trace) {
       const { peer, events } = audio;
       peer.onconnectionstatechange = () => {
         if (signal.aborted) return;
+        call.emit?.(
+          "connection",
+          { state: peer.connectionState },
+          peer.connectionState === "disconnected" ? "warning" : "info",
+        );
         if (
           peer.connectionState === "failed" ||
           peer.connectionState === "closed"
@@ -193,8 +202,12 @@ export function useConversation(visible: boolean, board: string, trace: Trace) {
             case "ready": {
               clearTimeout(timeout);
               ready = true;
+              call.emit?.("ready", {
+                durationMs: Math.round(performance.now() - startTime),
+              });
               audio.mute(false);
               let lastActivity = -Infinity;
+              let playback = 0;
               audio.monitor((input, output) => {
                 if (peer.connectionState !== "connected") return;
                 call.canvas?.frame(input, output);
@@ -202,6 +215,16 @@ export function useConversation(visible: boolean, board: string, trace: Trace) {
                 const audible = speaking ? quiet < 13 : quiet === 0;
                 if (speaking !== audible) {
                   speaking = audible;
+                  if (audible) playback = performance.now();
+                  call.emit?.(
+                    "playback",
+                    audible
+                      ? { state: "started" }
+                      : {
+                          state: "stopped",
+                          durationMs: Math.round(performance.now() - playback),
+                        },
+                  );
                   setPhase(audible ? "speaking" : "listening");
                 }
                 level.current = speaking ? output : input;
@@ -239,6 +262,7 @@ export function useConversation(visible: boolean, board: string, trace: Trace) {
                         },
                       }
                     : undefined,
+                  call.emit,
                 );
                 setCanvas(call.canvas);
               }
@@ -281,6 +305,7 @@ export function useConversation(visible: boolean, board: string, trace: Trace) {
     const call = current.current;
     if (!call?.audio) return;
     call.muted = !call.muted;
+    call.emit?.("mute", { state: call.muted ? "muted" : "live" });
     call.audio.mute(call.muted);
     setMuted(call.muted);
   }

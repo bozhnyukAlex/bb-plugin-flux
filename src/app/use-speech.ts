@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
-function say(text: string, report: (error: unknown) => void) {
+import type { Emit } from "../shared/trace";
+function say(text: string, report: (error: unknown) => void, emit?: Emit) {
   const synth = window.speechSynthesis;
   const voice = synth
     ?.getVoices()
@@ -12,7 +13,11 @@ function say(text: string, report: (error: unknown) => void) {
   const msg = new SpeechSynthesisUtterance(text);
   msg.voice = voice;
   msg.lang = voice.lang;
+  msg.onstart = () => emit?.("readAloud", { text });
+  msg.onend = (e) =>
+    emit?.("readEnd", { durationMs: Math.round(e.elapsedTime * 1000) });
   msg.onerror = (e) => {
+    emit?.("readStopped", { reason: e.error }, "warning");
     if (!["canceled", "interrupted"].includes(e.error))
       report("Could not read the update aloud · " + e.error);
   };
@@ -20,7 +25,7 @@ function say(text: string, report: (error: unknown) => void) {
   return true;
 }
 
-export function useSpeech(report: (error: unknown) => void) {
+export function useSpeech(report: (error: unknown) => void, emit?: Emit) {
   const [enabled, setEnabled] = useState(false);
 
   useEffect(() => {
@@ -32,13 +37,13 @@ export function useSpeech(report: (error: unknown) => void) {
       setEnabled(false);
       window.speechSynthesis.cancel();
     } else {
-      setEnabled(say(latest || "Speech is on.", report));
+      setEnabled(say(latest || "Speech is on.", report, emit));
     }
   }
 
   return {
     enabled,
     toggle,
-    announce: enabled ? (text: string) => say(text, report) : undefined,
+    announce: enabled ? (text: string) => say(text, report, emit) : undefined,
   };
 }

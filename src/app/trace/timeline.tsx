@@ -7,6 +7,12 @@ import { Tool } from "../components/tool";
 import { Button } from "../components/ui/button";
 
 function lane(row: TraceRow) {
+  if (
+    /^panel\.(dictation|read|microphone|interrupt|connecting|connection|mute|playback|ready|ended)/.test(
+      row.name,
+    )
+  )
+    return "Voice";
   const part = row.name.split(".")[0];
   switch (part) {
     case "speech":
@@ -88,7 +94,19 @@ export function Timeline({
         (filter === "Issues" && r.level !== "info") ||
         (filter === "Frames" && r.image)) &&
       (!term ||
-        [r.seq, r.name, r.summary, r.command, r.worker, r.run, r.callId]
+        [
+          r.seq,
+          r.name,
+          r.summary,
+          r.command,
+          r.worker,
+          r.run,
+          r.callId,
+          r.operation,
+          r.call,
+          r.response,
+          r.material,
+        ]
           .join(" ")
           .toLowerCase()
           .includes(term)),
@@ -129,6 +147,7 @@ export function Timeline({
           action={() => reload((n) => n + 1)}
         />
       </div>
+      {filter === "Voice" && <Transcript rows={rows} jump={select} />}
       {error ? (
         <p role="alert">{error}</p>
       ) : !row ? (
@@ -229,6 +248,7 @@ function Inspector({
       disposed = true;
     };
   }, [board, session, row.seq, rpc]);
+  const [job, setJob] = useState<string>();
   const call =
     row.callId ??
     rows.find((r) => row.command && r.command === row.command && r.callId)
@@ -241,19 +261,28 @@ function Inspector({
       r !== row &&
       ((call && r.callId === call) ||
         (command && r.command === command) ||
+        (row.operation && r.operation === row.operation) ||
+        (row.response && r.call === row.call && r.response === row.response) ||
+        (row.material && r.material === row.material) ||
         (row.run && r.run === row.run)),
   );
-  const run = row.run ?? related.find((r) => r.run)?.run;
+  const run =
+    row.run ?? related.find((r) => call && r.callId === call && r.run)?.run;
   const worker =
     row.worker ?? rows.find((r) => run && r.run === run && r.worker)?.worker;
-  const frames = rows.filter((r) => r.image && r.name === "panel.frame");
+  const frames = rows
+    .filter((r) => r.image && r.name === "panel.frame")
+    .sort((a, b) => (a.capturedAt ?? a.at) - (b.capturedAt ?? b.at));
   const exact = frames.find(
     (r) => r === row || (command && r.command === command),
   );
   const panel = exact ?? frames.filter((r) => r.seq <= row.seq).at(-1);
-  const before = frames.filter((r) => r.seq < (panel?.seq ?? row.seq)).at(-1);
+  const before = panel ? frames[frames.indexOf(panel) - 1] : undefined;
   const result = [row, ...related].find(
-    (r) => r.image && r.name === "tool.result",
+    (r) =>
+      r.image &&
+      r.name === "tool.result" &&
+      (r === row || (call && r.callId === call)),
   );
   const pictures = [
     { name: exact ? "Panel" : "Last panel", ref: panel },
@@ -270,12 +299,34 @@ function Inspector({
           <Button
             variant="outline"
             size="sm"
-            onClick={() => navigate.toThread(worker)}
+            onClick={() =>
+              navigate.toThread(
+                worker,
+                typeof detail?.data.messageSequence === "number"
+                  ? { messageSeq: detail.data.messageSequence }
+                  : undefined,
+              )
+            }
           >
             Open BB thread
           </Button>
         )}
+        {run && (
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() =>
+              void rpc.call("traceRun", { board, session, run }).then(
+                (info) => setJob(JSON.stringify(info, null, 2)),
+                () => setJob("Run unavailable"),
+              )
+            }
+          >
+            Check BB run
+          </Button>
+        )}
       </div>
+      {job && <pre>{job}</pre>}
       {pictures.length > 0 && (
         <div className="flux-pictures">
           {pictures.map(({ name, ref }) => (
@@ -367,5 +418,55 @@ function Frame({
     </div>
   ) : (
     <p>{png === "" ? "Frame unavailable" : "Loading frame…"}</p>
+  );
+}
+
+// Preserve fragment order and boundaries in the event list. The reading view
+// joins adjacent Live deltas, never a user and assistant speaking over each other.
+function Transcript({
+  rows,
+  jump,
+}: {
+  rows: TraceRow[];
+  jump: (seq: number) => void;
+}) {
+  const lines: { row: TraceRow; text: string }[] = [];
+  for (const row of rows) {
+    if (
+      row.name !== "speech.user" &&
+      row.name !== "speech.assistant" &&
+      row.name !== "panel.dictation.transcribed"
+    )
+      continue;
+    const prev = lines.at(-1);
+    if (
+      prev &&
+      row.call &&
+      row.call === prev.row.call &&
+      row.name === prev.row.name &&
+      row.response === null &&
+      row.seq === prev.row.seq + 1
+    ) {
+      prev.text += row.summary;
+      prev.row = row;
+    } else lines.push({ row, text: row.summary });
+  }
+  if (!lines.length) return null;
+  return (
+    <details className="flux-transcript">
+      <summary>Transcript</summary>
+      {lines.map(({ row, text }) => (
+        <button type="button" key={row.seq} onClick={() => jump(row.seq)}>
+          <b>
+            {row.name === "speech.assistant"
+              ? "Flux"
+              : row.name === "speech.user"
+                ? "You"
+                : "Dictation"}
+          </b>{" "}
+          {text}
+        </button>
+      ))}
+    </details>
   );
 }

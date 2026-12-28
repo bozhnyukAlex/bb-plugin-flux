@@ -42,8 +42,8 @@ function Board({ threadId }: { threadId: string }) {
   );
   const trace = useTrace(threadId, report);
   const call = useConversation(visible, threadId, trace);
-  const speech = useSpeech(report);
-  const voice = useVoice(threadId, visible, report);
+  const speech = useSpeech(report, trace.emit);
+  const voice = useVoice(threadId, visible, report, trace.emit);
   const { scene, connected, send } = useScene({
     threadId,
     visible,
@@ -55,7 +55,7 @@ function Board({ threadId }: { threadId: string }) {
     },
     report,
   });
-  const widgets = useWidgets(scene?.nodes ?? []);
+  const widgets = useWidgets(scene?.nodes ?? [], trace.emit);
 
   const draft = useMapDraft(
     scene ?? empty,
@@ -63,6 +63,7 @@ function Board({ threadId }: { threadId: string }) {
     widgets,
     call.canvas,
     send,
+    trace.emit,
   );
   const ink = useAnnotations(
     draft.scene,
@@ -70,6 +71,7 @@ function Board({ threadId }: { threadId: string }) {
     draft,
     call.canvas,
     send,
+    trace.emit,
   );
   function step(direction: HistoryStep["direction"]) {
     host.current?.focus({ preventScroll: true });
@@ -105,6 +107,7 @@ function Board({ threadId }: { threadId: string }) {
     choose(undefined);
   }
   function navigate(to: Level) {
+    trace.emit?.("navigate", { target: to.id ?? "root", from: level.id });
     select(undefined);
     setLevel({
       ...to,

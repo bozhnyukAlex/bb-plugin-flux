@@ -305,6 +305,11 @@ export function createWork(bb: BbPluginApi, log: Log) {
           );
         }
         notify(board);
+        log(board, "bb.watch", {
+          worker,
+          action: watch ? "watch" : "unwatch",
+          targets,
+        });
         return null;
       },
       remember: ({ board, entry }: { board: string; entry: Material }) =>
@@ -316,6 +321,7 @@ export function createWork(bb: BbPluginApi, log: Log) {
         SELECT ? UNION ALL SELECT m.previous FROM materials m JOIN versions v ON m.id=v.id WHERE m.board=? AND m.previous IS NOT NULL)
         DELETE FROM materials WHERE board=? AND id IN (SELECT id FROM versions)`,
         ).run(id, board, board);
+        log(board, "memory.deleted", { materialId: id });
         notify(board);
         return null;
       },

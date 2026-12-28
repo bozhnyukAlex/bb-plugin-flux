@@ -183,6 +183,7 @@ test.each(models)(
         audio: { output: { voice: "marin" } },
       });
       expect(JSON.stringify(sessions[0])).not.toContain("format");
+      expect(JSON.stringify(sessions[0])).not.toContain("gpt-transcribe");
       if (!live)
         expect(sessions[0]).toMatchObject({
           type: "realtime",
@@ -616,9 +617,14 @@ test.each(models)(
       api.emit("session.input_audio.delta", { delta: "RAW_AUDIO" });
       if (model === models[1]) {
         api.emit("session.input_transcript.delta", {
+          event_id: "u",
           delta: "вопрос",
           start_ms: 20,
           end_ms: 100,
+        });
+        api.emit("session.input_transcript.delta", {
+          event_id: "u",
+          delta: "DUPLICATE",
         });
         api.emit("session.output_transcript.delta", { delta: "ответ" });
       } else {
@@ -653,6 +659,7 @@ test.each(models)(
         "test-offer",
         "test-answer",
         "RAW_AUDIO",
+        "DUPLICATE",
         "AFTER",
       ])
         expect(raw).not.toContain(forbidden);

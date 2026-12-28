@@ -52,6 +52,13 @@ export function presentation(
     }
   }
   return {
+    // Limit diagnostics to visible style changes, never mirrored input text.
+    styles: () =>
+      Array.from(changes, ([id, change]) => ({
+        id,
+        color: change.color,
+        motion: change.motion,
+      })).filter((s) => s.color || s.motion),
     hidden,
     render<T extends Item | Link>(item: T): T {
       const change = changes.get(item.id);

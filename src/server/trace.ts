@@ -20,6 +20,7 @@ import {
   traceSession,
 } from "../shared/trace";
 import { thread } from "../shared/work";
+import { runDetail, runQuery, runReader } from "./trace-run";
 
 export const traceMigrations = [
   "CREATE TABLE recordings (id TEXT PRIMARY KEY, board TEXT NOT NULL, started INTEGER NOT NULL, ended INTEGER, reason TEXT, bytes INTEGER NOT NULL DEFAULT 0, events INTEGER NOT NULL DEFAULT 0)",
@@ -33,6 +34,7 @@ export const traceContract = {
   stopTrace: { input: traceKey, output: z.null() },
   deleteTrace: { input: traceKey, output: z.null() },
   record: { input: panelEvent, output: z.null() },
+  traceRun: { input: runQuery, output: runDetail },
   trace: { input: traceQuery, output: z.array(traceRow) },
   traceEvent: { input: eventQuery, output: traceDetail },
   traceImage: { input: eventQuery, output: z.string() },
@@ -179,7 +181,13 @@ export function createTrace(bb: BbPluginApi, read: (board: string) => Scene) {
         }
         append(owner.session, seq, name, level, data, body, bytes, !!png);
       } catch {
-        stop(owner, "Recording failed");
+        // Preserve the actual outcome of a tool or map write even if the
+        // recording store itself can no longer be updated.
+        try {
+          stop(owner, "Recording failed");
+        } catch {
+          bb.log.error("Flux stopped recording after a storage failure.");
+        }
       }
     };
   }
@@ -206,19 +214,27 @@ export function createTrace(bb: BbPluginApi, read: (board: string) => Scene) {
     for (const r of active.values()) clearTimeout(r.timer);
     active.clear();
   });
-  const columns = `seq,at,name,level,summary,worker,image,
+  const columns = `seq,at,name,level,
+ CASE WHEN name IN ('speech.user','speech.assistant','panel.dictation.transcribed')
+      THEN coalesce(substr(json_extract(body,'$.text'),1,4096),'')
+      ELSE summary END summary,worker,image,
  CAST(json_extract(body,'$.id') AS TEXT) AS command,
  CAST(json_extract(body,'$.callId') AS TEXT) AS callId,
  CAST(json_extract(body,'$.durationMs') AS REAL) AS duration,
- CAST(json_extract(body,'$.run') AS TEXT) AS run`;
-  const list = db.prepare<[string, number, number, number], object>(
+ CAST(json_extract(body,'$.run') AS TEXT) AS run,
+ CAST(CASE WHEN name!='tool.dispatch' THEN json_extract(body,'$.operation') END AS TEXT) AS operation,
+ CAST(json_extract(body,'$.call') AS TEXT) AS call,
+ CAST(coalesce(json_extract(body,'$.response'),json_extract(body,'$.response_id')) AS TEXT) AS response,
+ CAST(json_extract(body,'$.materialId') AS TEXT) AS material,
+ CAST(json_extract(body,'$.capturedAt') AS INTEGER) AS capturedAt`;
+  const list = db.prepare<[string, number, number, number], { image: number }>(
     `SELECT ${columns} FROM trace_events WHERE session=? AND seq>? AND (?=0 OR level!='info') ORDER BY seq LIMIT ?`,
   );
   function events(q: z.infer<typeof traceQuery>) {
     check(q);
     return list
       .all(q.session, q.after, Number(q.errors), pageSize)
-      .map((r) => traceRow.parse({ ...r, image: !!("image" in r && r.image) }));
+      .map((r) => traceRow.parse({ ...r, image: !!r.image }));
   }
   const find = db.prepare<[string, number], { body: string; image: number }>(
     `SELECT ${columns},body FROM trace_events WHERE session=? AND seq=?`,
@@ -237,11 +253,18 @@ export function createTrace(bb: BbPluginApi, read: (board: string) => Scene) {
     if (!detail(q).image) throw Error("No image for this event.");
     return readFileSync(join(dir(q.session), q.seq + ".png"), "base64");
   }
-  function cli(board: string, args: string[]) {
-    if (args[0] === "sessions" && args.length === 1)
+  const traceRun = runReader(bb);
+  async function cli(board: string, args: string[]) {
+    if (args[0] === "sessions") {
+      if (args.length !== 1) throw Error("Usage: bb flux sessions");
       return JSON.stringify(sessions.all(board).slice(0, 100));
+    }
     const key = traceKey.parse({ board, session: args[1] });
     const options = args.slice(2);
+    if (options.length === 2 && options[0] === "--run")
+      return JSON.stringify(
+        await traceRun(runQuery.parse({ ...key, run: options[1] })),
+      );
     if (options.length === 2 && ["--event", "--image"].includes(options[0])) {
       const q = eventQuery.parse({ ...key, seq: Number(options[1]) });
       return options[0] === "--image" ? image(q) : JSON.stringify(detail(q));
@@ -265,6 +288,7 @@ export function createTrace(bb: BbPluginApi, read: (board: string) => Scene) {
     log,
     cli,
     rpc: {
+      traceRun,
       sessions: async (board: string) => sessions.all(board),
       startTrace: async ({ board, panel }: z.infer<typeof start>) => {
         if (active.has(board)) throw Error("Already recording this map.");

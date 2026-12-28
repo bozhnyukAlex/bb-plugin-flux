@@ -223,3 +223,23 @@
     font-size: 13px;
   }
 }
+.flux-transcript {
+  max-height: 30vh;
+  overflow: auto;
+  flex-shrink: 0;
+  margin-bottom: 12px;
+}
+.flux-transcript summary {
+  color: var(--mint);
+  cursor: pointer;
+}
+.flux-transcript button {
+  display: block;
+  text-align: left;
+  padding: 4px 8px;
+  overflow-wrap: anywhere;
+}
+.flux-transcript b {
+  color: var(--dim);
+  margin-right: 8px;
+}

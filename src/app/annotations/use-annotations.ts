@@ -10,6 +10,7 @@ import {
   scenarioDefinition,
 } from "../../shared/annotations";
 import type { Scene } from "../../shared/scene";
+import type { Emit } from "../../shared/trace";
 import type { Point } from "../canvas/geometry";
 import type { CanvasChannel } from "../live/channel";
 import type { MapDraft } from "../live/use-map-draft";
@@ -56,6 +57,7 @@ export function useAnnotations(
   draft: MapDraft,
   channel: CanvasChannel | undefined,
   send: ReturnType<typeof useScene>["send"],
+  emit?: Emit,
 ) {
   const { view } = draft;
   const [books, store] = useState(new Map<string, Book>());
@@ -218,6 +220,7 @@ export function useAnnotations(
   function move(a: Annotation, index: number, offset: Point, scale: number) {
     if (busy || !drafts.includes(a)) return;
     manual();
+    emit?.("drawing", { target: a.id, action: "move", index, offset, scale });
     const part = a.parts[index];
     if (part.kind === "vector" || part.kind === "diagram") {
       const parts = a.parts.map((p, i) =>
@@ -239,6 +242,7 @@ export function useAnnotations(
   }
   function action(action: DrawingCommand["action"], groups: string[] = []) {
     manual();
+    emit?.("drawing", { action, groups });
     run({ action, groups, parts: [] });
   }
 
@@ -267,6 +271,8 @@ export function useAnnotations(
               id: crypto.randomUUID(),
             })),
           },
+      undefined,
+      { action: remove ? "remove" : "save", groups: preview.ids },
     );
     setBusy(false);
     if (!next) return;

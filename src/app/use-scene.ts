@@ -113,11 +113,28 @@ export function useScene({
   }, [canCapture, tickets, threadId, svg, rpc, report]);
   // Chain rapid shortcuts to the result of our previous edit. Keep the
   // original revision of a drag so it cannot overwrite a concurrent change.
-  function send(edit: Patch | HistoryStep["direction"], expected?: Scene) {
+  function send(
+    edit: Patch | HistoryStep["direction"],
+    expected?: Scene,
+    origin?: { action: string; steps?: number; groups?: string[] },
+  ) {
     const operation = crypto.randomUUID();
     emit?.("edit", {
       operation,
-      action: typeof edit === "string" ? edit : "patch",
+      action: typeof edit === "string" ? edit : edit.move ? "move" : "patch",
+      ...origin,
+      ...(typeof edit === "string"
+        ? {}
+        : {
+            target: [
+              ...(edit.nodes ?? []),
+              ...(edit.move ?? []),
+              ...(edit.addAnnotations ?? []),
+            ]
+              .map((item) => item.id)
+              .concat(edit.drop ?? [], edit.removeAnnotations ?? [])
+              .join(", "),
+          }),
       base: typeof edit === "string" ? scene?.rev : edit.rev,
     });
     const previous = pending.current;
@@ -127,6 +144,7 @@ export function useScene({
       if (edit === "undo" && !current.canUndo) return current;
       if (edit === "redo" && !current.canRedo) return current;
       report("");
+      const started = performance.now();
       const next =
         typeof edit === "string"
           ? await rpc.call("history", {
@@ -135,7 +153,11 @@ export function useScene({
               edit: { rev: current.rev, direction: edit },
             })
           : await rpc.call("patch", { threadId, edit, operation });
-      emit?.("acknowledged", { operation, rev: next.rev });
+      emit?.("acknowledged", {
+        operation,
+        rev: next.rev,
+        durationMs: Math.round(performance.now() - started),
+      });
       accept(next);
       return next;
     })()
@@ -149,8 +171,10 @@ export function useScene({
           current?.rev === expected.rev + 1 &&
           JSON.stringify(current.nodes) === JSON.stringify(expected.nodes) &&
           JSON.stringify(current.links) === JSON.stringify(expected.links)
-        )
+        ) {
+          emit?.("verified", { operation, rev: current.rev });
           return current;
+        }
         // The write may have succeeded even if the response was lost.
         if (
           typeof edit !== "string" &&
@@ -159,8 +183,10 @@ export function useScene({
           edit.addAnnotations.every((a) =>
             current.annotations?.some((saved) => saved.id === a.id),
           )
-        )
+        ) {
+          emit?.("verified", { operation, rev: current.rev });
           return current;
+        }
         report(e);
         return undefined;
       })

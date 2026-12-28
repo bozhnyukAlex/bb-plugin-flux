@@ -228,6 +228,7 @@ export function registerConversation(
     const controller = new AbortController();
     const { signal } = controller;
     let emit: Emit | undefined;
+    const transcriptIds = new Set<string>();
     let bridge: ReturnType<typeof canvasBridge> | undefined;
     let socket: WebSocket | undefined;
     let live = false;
@@ -266,8 +267,9 @@ export function registerConversation(
     }
 
     function write(message: object) {
-      if (!signal.aborted && socket?.readyState === WebSocket.OPEN)
-        socket.send(JSON.stringify(message));
+      if (signal.aborted || socket?.readyState !== WebSocket.OPEN) return false;
+      socket.send(JSON.stringify(message));
+      return true;
     }
 
     function connect(endpoint: string, authorization: string) {
@@ -294,7 +296,29 @@ export function registerConversation(
             const { type, event_id, item_id, response_id, start_ms, end_ms } =
               event;
             const meta = { event_id, item_id, response_id, start_ms, end_ms };
+            if (
+              event_id &&
+              (type === "session.input_transcript.delta" ||
+                type === "session.output_transcript.delta")
+            ) {
+              if (transcriptIds.has(event_id)) return;
+              transcriptIds.add(event_id);
+            }
             switch (type) {
+              case "response.created":
+              case "response.done":
+                if (!bridge)
+                  emit(
+                    type === "response.created"
+                      ? "model.started"
+                      : "model.finished",
+                    {
+                      response: event.response?.id,
+                      status: event.response?.status,
+                    },
+                    event.response?.status === "failed" ? "error" : "info",
+                  );
+                break;
               case "session.input_transcript.delta":
               case "session.output_transcript.delta":
                 emit(
@@ -340,8 +364,18 @@ export function registerConversation(
           if (signal.aborted) return;
           if (event.type === "error" || event.error)
             return finish(errorMessage(event.error?.code));
-          if (bridge && event.event?.type === "response.failed")
+          if (bridge && event.event?.type === "response.failed") {
+            emit?.(
+              "model.failed",
+              {
+                delegation: event.delegation_id,
+                response: event.event.response?.id,
+                code: event.event.response?.error?.code,
+              },
+              "error",
+            );
             return finish(errorMessage(event.event.response?.error?.code));
+          }
           bridge?.event(event);
           if (event.type === "input_audio_buffer.speech_started") {
             send({ type: "interrupt" });

@@ -4,6 +4,7 @@ import {
   type Choice,
   type FromCanvas,
 } from "../../shared/conversation";
+import type { Emit } from "../../shared/trace";
 import { memorySource, type Rights, type Workspace } from "../../shared/work";
 
 type WorkCommand = Extract<
@@ -52,6 +53,7 @@ export class CanvasChannel {
       rights: Rights;
       execute: (command: WorkCommand) => Promise<object>;
     },
+    private emit?: Emit,
   ) {}
 
   private workspace?: Workspace;
@@ -154,14 +156,22 @@ export class CanvasChannel {
     if (this.closed) return;
     this.loud = rms > 0.04 ? this.loud + 1 : 0;
     this.quiet = this.loud ? 0 : this.quiet + 1;
-    if (this.loud === 5 && !this.speaking) this.interrupt();
+    if (this.loud === 5 && !this.speaking) this.interrupt("microphone");
     if (this.quiet >= 24) this.speaking = false;
     this.view?.progress(output > 0.004);
   }
 
-  interrupt() {
+  interrupt(source = "provider") {
     if (this.closed || !this.view) return;
     if (!this.speaking) {
+      this.emit?.("interrupt", {
+        source,
+        target: this.pointing?.pointing,
+        part: this.pointing?.pointedPart,
+        selected: this.view.context.selected,
+        version: this.version,
+        id: this.pendingCommit?.id,
+      });
       this.finishCommit(false);
       this.speaking = true;
       this.referenced = this.pointing;
@@ -184,11 +194,21 @@ export class CanvasChannel {
   }
 
   confirm(id: string) {
-    if (this.pendingCommit?.id === id) this.finishCommit(true);
+    if (this.pendingCommit?.id === id) {
+      this.emit?.("rendered", { id, version: this.version });
+      this.finishCommit(true);
+    }
   }
 
   async dispatch({ id, version, command }: CanvasRequest) {
-    if (this.closed || this.seen.has(id)) return;
+    if (this.closed || this.seen.has(id)) {
+      this.emit?.(
+        "ignored",
+        { id, reason: this.closed ? "closed" : "duplicate" },
+        "warning",
+      );
+      return;
+    }
     this.seen.add(id);
     let text: string, image: string | undefined, advanced: number | undefined;
     try {
