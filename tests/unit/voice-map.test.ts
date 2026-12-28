@@ -135,6 +135,7 @@ test.each([true, false])(
         if (frame.type === "result") results.push(frame.text);
       },
       "map",
+      vi.fn(),
       { rights: "memory", execute: vi.fn() },
     );
     const title = "😺 Проверка ".repeat(300);
@@ -245,7 +246,7 @@ test("voice can quote across pages it actually read, even out of order", async (
   const id = crypto.randomUUID();
   const quote = "Текст".repeat(300);
   const body = "a".repeat(11999) + quote + "b".repeat(12000);
-  const channel = new CanvasChannel(vi.fn(), "map", {
+  const channel = new CanvasChannel(vi.fn(), "map", vi.fn(), {
     rights: "memory",
     execute: async (c) => {
       if (c.action !== "memory") throw Error("Unexpected command");
@@ -296,7 +297,7 @@ test("voice can quote across pages it actually read, even out of order", async (
 
 test("command acknowledgements wait for committed presets and stale or duplicate actions cannot execute", async () => {
   const sent: FromCanvas[] = [];
-  const channel = new CanvasChannel((m) => sent.push(m), "map");
+  const channel = new CanvasChannel((m) => sent.push(m), "map", vi.fn());
   const run = vi.fn(() => ({ commit: true, navigate: true }));
   const view = {
     key: "price",
@@ -319,6 +320,7 @@ test("command acknowledgements wait for committed presets and stale or duplicate
   await channel.dispatch(command);
   expect(sent.map((m) => m.type)).toEqual(["view"]);
   channel.bind({ ...view, key: "reviews", context: { case: "reviews" } });
+  channel.confirm("a");
   await first;
   expect(sent.at(-1)).toMatchObject({
     type: "result",
@@ -335,6 +337,85 @@ test("command acknowledgements wait for committed presets and stale or duplicate
   expect(run).toHaveBeenCalledTimes(1);
   channel.close();
 });
+
+test.each(["reply", "interrupt", "close"])(
+  "a slow canvas command waits for %s",
+  async (end) => {
+    vi.useFakeTimers();
+    const write = vi.fn();
+    const send = vi.fn();
+    const bridge = canvasBridge(false, "map", send, write);
+    const channel = new CanvasChannel(
+      (m) => {
+        if (m.type === "view") bridge.view(m.version, m.text);
+        if (m.type === "result") bridge.result(m.id, m.text);
+      },
+      "map",
+      vi.fn(),
+    );
+    try {
+      const view = {
+        key: "map",
+        context: {},
+        details: () => ({}),
+        run: () => ({ commit: true }),
+        cancelCamera: vi.fn(),
+        pause: vi.fn(),
+        progress: vi.fn(),
+      };
+      channel.bind(view);
+      write.mockClear();
+      bridge.event({ type: "response.created", response: { id: "r" } });
+      bridge.event({
+        type: "response.output_item.done",
+        response_id: "r",
+        item: {
+          type: "function_call",
+          name: "canvas",
+          call_id: "call",
+          arguments: JSON.stringify({ action: "fit", targets: [], option: "" }),
+        },
+      });
+      bridge.event({
+        type: "response.done",
+        response: { id: "r", status: "completed" },
+      });
+      const request = send.mock.calls[0][0];
+      const done = channel.dispatch(request);
+      channel.bind(view);
+      channel.confirm("unrelated");
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(write).not.toHaveBeenCalled();
+      if (end === "close") {
+        bridge.close();
+        channel.close();
+      } else if (end === "interrupt") {
+        bridge.event({ type: "input_audio_buffer.speech_started" });
+        channel.interrupt();
+      } else {
+        channel.bind({ ...view, context: { draft: true } });
+        channel.confirm(request.id);
+      }
+      await done;
+      bridge.result(request.id, "late");
+      if (end === "close") expect(write).not.toHaveBeenCalled();
+      else {
+        const output = write.mock.calls[0][0].item.output;
+        if (end === "reply") {
+          expect(JSON.parse(output)).toMatchObject({ ok: true, draft: true });
+          expect(write).toHaveBeenCalledTimes(2);
+        } else {
+          expect(output).toContain("Outcome unknown");
+          expect(write).toHaveBeenCalledTimes(1);
+        }
+      }
+    } finally {
+      bridge.close();
+      channel.close();
+      vi.useRealTimers();
+    }
+  },
+);
 
 test("Live cannot continue a previous delegation after an interruption", async () => {
   const send = vi.fn(),
@@ -387,7 +468,7 @@ test("Live cannot continue a previous delegation after an interruption", async (
 
 test("voice references the specific mark at speech start even after the pointer moves", () => {
   const sent: FromCanvas[] = [];
-  const channel = new CanvasChannel((m) => sent.push(m), "map");
+  const channel = new CanvasChannel((m) => sent.push(m), "map", vi.fn());
   channel.bind({
     key: "map",
     context: {},
@@ -626,7 +707,7 @@ test.each([
   "snapshot policy %s with %i warnings, outcome %s",
   async (access, count, expected) => {
     const sent: FromCanvas[] = [];
-    const channel = new CanvasChannel((m) => sent.push(m), access);
+    const channel = new CanvasChannel((m) => sent.push(m), access, vi.fn());
     const image = vi.fn(async () => {
       if (expected === "failed capture")
         throw Error("Cannot capture a hidden map.");
@@ -654,6 +735,7 @@ test.each([
     });
     expect(image).not.toHaveBeenCalled();
     channel.bind(view);
+    channel.confirm("a");
     await done;
     const last = sent.at(-1);
     if (last?.type !== "result") throw Error("Missing draw result");
@@ -713,7 +795,7 @@ test.each([
 
 test("interrupting a snapshot drops the frame and distinguishes a changed view from a failed render", async () => {
   const sent: FromCanvas[] = [];
-  const channel = new CanvasChannel((m) => sent.push(m), "on-warning");
+  const channel = new CanvasChannel((m) => sent.push(m), "on-warning", vi.fn());
   const view = {
     key: "test",
     context: {},

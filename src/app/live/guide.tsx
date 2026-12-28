@@ -298,7 +298,7 @@ export function useGuide({
           case "fit":
             cancelCamera();
             camera.fitAll();
-            return {};
+            return { commit: true };
           case "choose": {
             const matches =
               node?.kind === "widget"

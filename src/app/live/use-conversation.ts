@@ -1,7 +1,13 @@
 // Adapted from Steve Frost's bb-plugin-voice-mode v0.4.1 (MIT).
 // See THIRD_PARTY_NOTICES.md for copyright and permission.
 import { experimental_usePluginId, useRpc } from "@get-bb/plugin-sdk/app";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import type { rpcContract } from "../../server";
 import {
@@ -51,6 +57,12 @@ export function useConversation(visible: boolean, board: string) {
   const current = useRef<Call | null>(null);
   const level = useRef(0);
   const [canvas, setCanvas] = useState<CanvasChannel>();
+  const [commandId, setCommandId] = useState<string>();
+  // Batch this ID with the command's React updates. The board layout effect
+  // runs after the map binds its committed view, even across level changes.
+  useLayoutEffect(() => {
+    if (commandId) canvas?.confirm(commandId);
+  }, [canvas, commandId]);
   const [phase, setPhase] = useState<Phase>("off");
   const [muted, setMuted] = useState(false);
   const [error, setError] = useState("");
@@ -163,6 +175,7 @@ export function useConversation(visible: boolean, board: string) {
                 call.canvas = new CanvasChannel(
                   send,
                   choice.access,
+                  setCommandId,
                   choice.work
                     ? {
                         rights: choice.work,

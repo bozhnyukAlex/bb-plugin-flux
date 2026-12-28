@@ -9,7 +9,7 @@
 // - Frames carry `pts`, their position in the sender's media clock (samples).
 //   Transit = arrival - pts; the worst lateness over the last 30 s sets the
 //   target delay (60-500 ms; 150 ms until two seconds are observed).
-//   Without pts (both current server routes), frames are appended back to back
+//   Without pts (Realtime), frames are appended back to back
 //   and every talk spurt starts after a fixed 140 ms reserve.
 // - `end(pts)` marks where the sender stopped sending a silent stretch. Reaching
 //   it is a pause, not an underrun. The next spurt starts at its natural time
@@ -30,7 +30,6 @@ export class JitterBuffer {
   fade: number;
   minPause: number;
   maxStall: number;
-  maxBacklog: number;
   // Queue of data frames {pts, d, a (arrival)} and pause markers {pts, d: null}.
   q: { pts: number; d: Float32Array | null; a: number }[] = [];
   qo = 0;
@@ -58,7 +57,6 @@ export class JitterBuffer {
     underruns: 0,
     stalled: 0,
     late: 0,
-    trimmed: 0,
     spurts: 0,
     pauseShift: 0,
     flushes: 0,
@@ -76,7 +74,6 @@ export class JitterBuffer {
     this.fade = Math.round(0.003 * rate);
     this.minPause = Math.round(0.08 * rate);
     this.maxStall = Math.round(1.5 * rate);
-    this.maxBacklog = Math.round(1.5 * rate);
     this.target = Math.round(0.15 * rate);
   }
 
@@ -334,7 +331,6 @@ export class JitterBuffer {
       for (let j = 0; j < f; j++) out[wrote - f + j] *= (f - j - 1) / f;
       this.fadeIn = true;
     }
-    if (this.ptsMode && this.state === 2) this.trim();
     if (this.readPts >= this.queuedSpeechEnd) this.queuedSpeechEnd = -Infinity;
     // The click-prevention tail must not reactivate audibility after barge-in.
     const tail = Math.min(this.flushTail, n);
@@ -342,25 +338,5 @@ export class JitterBuffer {
     let energy = 0;
     for (let j = tail; j < n; j++) energy += out[j] * out[j];
     this.level = Math.sqrt(energy / n);
-  }
-
-  /** A backlog far above target inside one spurt: drop the oldest audio. */
-  trim() {
-    const excess = this.buffered() - this.target - this.maxBacklog;
-    if (excess <= 0) return;
-    let drop = excess + this.maxBacklog;
-    while (drop > 0 && this.q.length && this.q[0].d) {
-      const item = this.q[0];
-      const k = Math.min(drop, item.d!.length - this.qo);
-      this.qo += k;
-      this.readPts += k;
-      drop -= k;
-      this.stats.trimmed += k;
-      if (this.qo >= item.d!.length) {
-        this.q.shift();
-        this.qo = 0;
-      }
-    }
-    this.fadeIn = true;
   }
 }

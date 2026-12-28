@@ -205,7 +205,7 @@ describe("JitterBuffer", () => {
     const { out, jb } = run(fast, 3000);
     expect(firstSound(out) / RATE).toBeCloseTo(0.14, 2);
     expect(holes(out)).toEqual([]);
-    expect(jb.stats.trimmed).toBe(0);
+    expect(jb.readPts).toBe(2 * RATE);
   });
 
   it("tracks speech across pause markers and excludes the anti-click tail after flush", () => {
@@ -226,23 +226,32 @@ describe("JitterBuffer", () => {
     expect(jb.buffered()).toBeGreaterThan(0);
   });
 
-  it("clears queued speech if a backlog trim drops all remaining loud samples", () => {
+  it.each([100, 101, 150])(
+    "plays all %i frames received in one Live burst in order",
+    (frames) => {
+      const burst = Array.from({ length: frames }, (_, i) => ({
+        at: 0,
+        pts: i * FRAME,
+        level: (i + 1) / frames,
+      }));
+      const { jb, out } = run(burst, frames * 20 + 1000);
+      const start = firstSound(out);
+      for (let i = 0; i < frames; i++)
+        expect(out[start + i * FRAME + FRAME / 2]).toBeCloseTo(
+          (i + 1) / frames,
+        );
+      expect(jb.buffered()).toBe(0);
+      expect(jb.hasQueuedSpeech).toBe(false);
+    },
+  );
+
+  it("keeps queued speech interruptible during a long burst", () => {
     const jb = new JitterBuffer(RATE, 0.004);
     jb.push(new Float32Array(RATE * 2).fill(0.5, 0, RATE), 0, 0);
     jb.render(new Float32Array(RATE / 5), 0);
-    expect(jb.stats.trimmed).toBeGreaterThan(0);
-    expect(jb.buffered()).toBeGreaterThan(0);
+    expect(jb.hasQueuedSpeech).toBe(true);
+    jb.flush();
     expect(jb.hasQueuedSpeech).toBe(false);
-  });
-
-  it("drops only a backlog beyond 1.5 s above target", () => {
-    const burst = Array.from({ length: 150 }, (_, i) => ({
-      at: 0,
-      pts: i * FRAME,
-      level: 0.5,
-    }));
-    const { jb } = run(burst, 500);
-    expect(jb.stats.trimmed / RATE).toBeGreaterThan(1);
-    expect(jb.buffered() / RATE).toBeLessThan(0.5);
+    expect(jb.buffered()).toBeLessThan(FRAME);
   });
 });

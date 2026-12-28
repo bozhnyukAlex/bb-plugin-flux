@@ -33,7 +33,7 @@ type Pointer = { pointing: string; pointedPart?: number };
 export class CanvasChannel {
   private view?: View;
   private version = 0;
-  private committed?: () => void;
+  private pendingCommit?: { id: string; finish: (committed: boolean) => void };
   private context = "";
   private timer?: ReturnType<typeof setTimeout>;
   private closed = false;
@@ -47,6 +47,7 @@ export class CanvasChannel {
   constructor(
     private send: (frame: FromCanvas) => void,
     private access: Choice["access"],
+    private requestCommit: (id: string) => void,
     private work?: {
       rights: Rights;
       execute: (command: WorkCommand) => Promise<object>;
@@ -114,7 +115,6 @@ export class CanvasChannel {
       this.referenced = undefined;
     }
     this.view = view;
-    this.committed?.();
     if (changed) this.publish(true);
     else if (this.current() !== this.context) {
       clearTimeout(this.timer);
@@ -162,6 +162,7 @@ export class CanvasChannel {
   interrupt() {
     if (this.closed || !this.view) return;
     if (!this.speaking) {
+      this.finishCommit(false);
       this.speaking = true;
       this.referenced = this.pointing;
       this.view.pause();
@@ -175,6 +176,15 @@ export class CanvasChannel {
     if (this.current() === this.context)
       this.send({ type: "view", version: this.version, text: "" });
     else this.publish(false);
+  }
+
+  private finishCommit(committed: boolean) {
+    this.pendingCommit?.finish(committed);
+    this.pendingCommit = undefined;
+  }
+
+  confirm(id: string) {
+    if (this.pendingCommit?.id === id) this.finishCommit(true);
   }
 
   async dispatch({ id, version, command }: CanvasRequest) {
@@ -214,23 +224,19 @@ export class CanvasChannel {
       }
       if (command.action === "snapshot" && !this.images)
         throw Error("Snapshots disabled.");
-      if (this.committed) throw Error("Canvas is updating.");
+      if (this.pendingCommit) throw Error("Canvas is updating.");
       const result = this.view.run(command);
-      // A complex scene can take several frames to render. Only the next
-      // layout effect knows which scenario and links are actually displayed.
-      if (result.commit)
-        await new Promise<void>((resolve, reject) => {
-          const timeout = setTimeout(() => {
-            this.committed = undefined;
-            reject(Error("Canvas update timed out."));
-          }, 3000);
-          this.committed = () => {
-            this.committed = undefined;
-            clearTimeout(timeout);
-            resolve();
-          };
+      if (result.commit) {
+        const committed = await new Promise<boolean>((finish) => {
+          this.pendingCommit = { id, finish };
+          this.requestCommit(id);
         });
-      if (this.closed) return;
+        if (this.closed) return;
+        if (!committed)
+          throw Error(
+            "Confirmation interrupted. Check the current view before repeating an action.",
+          );
+      }
       const feedback: { warnings?: string[]; reviewError?: string } = {};
       try {
         if (result.review) {
@@ -278,7 +284,7 @@ export class CanvasChannel {
   }
   close() {
     this.closed = true;
-    this.committed?.();
+    this.finishCommit(false);
     clearTimeout(this.timer);
     this.view?.cancelCamera();
     this.view = undefined;

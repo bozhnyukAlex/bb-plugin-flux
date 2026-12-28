@@ -255,12 +255,11 @@ export function canvasBridge(
       return { text: "Permission denied." };
     return new Promise<{ text: string; image?: string }>((resolve) => {
       const id = randomUUID();
-      const timer = setTimeout(() => finish("Canvas timed out."), 5000);
       function finish(text: string, image?: string, advanced?: number) {
-        clearTimeout(timer);
         pending.delete(id);
         if (
           turn.delegation &&
+          !turn.interrupted &&
           advanced === version &&
           version === turn.version + 1
         ) {
@@ -369,8 +368,14 @@ export function canvasBridge(
       )
         delegations.set(outer.delegation.id, version);
       const e = live ? outer.event : outer;
-      if (outer.type === "input_audio_buffer.speech_started")
+      if (outer.type === "input_audio_buffer.speech_started") {
         for (const turn of turns.values()) turn.interrupted = true;
+        // Interrupting a turn stops the wait, not a write already sent to BB.
+        for (const entry of pending.values())
+          entry.finish(
+            "Interrupted. Outcome unknown. Check state before repeating an action.",
+          );
+      }
       if (!e) return;
       // Live omits response_id on forwarded output items. A delegation
       // runs one Responses turn at a time, including tool continuations.
@@ -400,7 +405,9 @@ export function canvasBridge(
         if (!turn.calls.length || e.response?.status !== "completed")
           delegations.delete(id);
         if (e.response?.status === "completed")
-          void complete(turn).finally(() => turns.delete(id));
+          void complete(turn).finally(() => {
+            if (turns.get(id) === turn) turns.delete(id);
+          });
         else turns.delete(id);
       }
     },
