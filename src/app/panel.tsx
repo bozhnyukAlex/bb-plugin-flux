@@ -145,6 +145,7 @@ function Board({ threadId }: { threadId: string }) {
       tabIndex={-1}
       onKeyDownCapture={(e) => {
         if (
+          (e.target as Element).closest(".flux-sessions") ||
           !visible ||
           sample ||
           e.defaultPrevented ||
@@ -260,6 +261,8 @@ function Board({ threadId }: { threadId: string }) {
       <div className="flux-stage">
         {scene && (
           <MapView
+            emit={trace.emit}
+            commandId={call.commandId}
             channel={call.canvas}
             widgets={widgets}
             fitRequest={fitRequest}

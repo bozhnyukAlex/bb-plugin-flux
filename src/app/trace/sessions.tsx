@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { Tool } from "../components/tool";
 import { Button } from "../components/ui/button";
+import { Timeline } from "./timeline";
 import type { Trace } from "./use-trace";
 
 export function Sessions({
@@ -12,68 +13,119 @@ export function Sessions({
   calling: boolean;
 }) {
   const [open, show] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
   const [remove, confirm] = useState<string>();
+  const [selected, select] = useState<string>();
   const { active, control, busy } = trace;
+  const current = trace.sessions.find((s) => s.id === selected);
+  useEffect(() => {
+    if (!open) return;
+    const el = dialog.current!;
+    el.showModal();
+    return () => el.close();
+  }, [open]);
   return (
     <>
-      <Tool
-        icon="History"
-        title={active ? "Sessions · recording" : "Sessions"}
-        pressed={open || !!active}
-        action={() => show(!open)}
-      />
+      <span className="flux-history" data-recording={!!active}>
+        <Tool
+          icon="History"
+          title={active ? "Sessions · recording" : "Sessions"}
+          pressed={open || !!active}
+          action={() => {
+            select(undefined);
+            confirm(undefined);
+            show(true);
+            void trace.refresh().catch(() => show(false));
+          }}
+        />
+      </span>
       {open && (
-        <aside aria-label="Sessions" className="flux-sessions">
+        <dialog
+          ref={dialog}
+          aria-label="Sessions"
+          className="flux-sessions"
+          data-view={!!current}
+          onCancel={() => show(false)}
+        >
           <header>
-            <strong>Sessions</strong>
+            {current && (
+              <Tool
+                icon="Back"
+                title="All sessions"
+                action={() => select(undefined)}
+              />
+            )}
+            <strong>
+              {current
+                ? new Date(current.started).toLocaleString()
+                : "Sessions"}
+            </strong>
+            {active && (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={() => void control("stop", active.id)}
+              >
+                Stop recording
+              </Button>
+            )}
             <Tool title="Close sessions" icon="X" action={() => show(false)} />
           </header>
-          <p>
-            Save voice transcripts, tool data, map changes and frames locally.
-            No raw audio. Realtime input transcription may cost extra until the
-            call ends. Thread agents can read recordings.
-          </p>
-          {active ? (
-            <Button
-              disabled={busy}
-              onClick={() => void control("stop", active.id)}
-            >
-              Stop recording
-            </Button>
+          {current ? (
+            <Timeline key={current.id} session={current} board={trace.board} />
           ) : (
-            <Button
-              disabled={busy || calling}
-              onClick={() => void control("start")}
-            >
-              Start recording
-            </Button>
-          )}
-          <p>
-            {calling && !active ? "Start before the next call. " : ""}One hour
-            or 128 MiB per recording. Delete saved sessions here.
-          </p>
-          {trace.sessions.map((s) => (
-            <div key={s.id}>
-              <span>
-                {new Date(s.started).toLocaleString()} ·{" "}
-                {s.reason ?? "Recording"}
-              </span>
-              {s.ended !== null && (
+            <>
+              <p>
+                Save voice transcripts, tool data, map changes and filtered
+                frames locally. No raw audio. Realtime input transcription may
+                cost extra until the call ends. Thread agents can read
+                recordings.
+              </p>
+              {!active && (
                 <Button
-                  disabled={busy}
-                  variant="ghost"
-                  onClick={() =>
-                    remove === s.id
-                      ? void control("delete", s.id)
-                      : confirm(s.id)
-                  }
+                  className="flux-record"
+                  disabled={busy || calling}
+                  onClick={() => void control("start")}
                 >
-                  {remove === s.id ? "Confirm deletion" : "Delete"}
+                  Start recording
                 </Button>
               )}
-            </div>
-          ))}
-        </aside>
+              <p>
+                {calling && !active
+                  ? "Start before the next call. "
+                  : active && !trace.recording
+                    ? "Recording in another panel. "
+                    : ""}
+                One hour or 128 MiB per recording. Delete saved sessions here.
+              </p>
+              {trace.sessions.map((s) => (
+                <div className="flux-session" key={s.id}>
+                  <button type="button" onClick={() => select(s.id)}>
+                    <b>{new Date(s.started).toLocaleString()}</b>
+                    <small>
+                      {s.reason ?? "Recording"} · {s.events} events ·{" "}
+                      {(s.bytes / 1048576).toFixed(1)} MiB
+                    </small>
+                  </button>
+                  {s.ended !== null && (
+                    <Button
+                      disabled={busy}
+                      variant="ghost"
+                      onClick={() =>
+                        remove === s.id
+                          ? void control("delete", s.id)
+                          : confirm(s.id)
+                      }
+                    >
+                      {remove === s.id ? "Confirm deletion" : "Delete"}
+                    </Button>
+                  )}
+                </div>
+              ))}
+            </>
+          )}
+        </dialog>
       )}
     </>
   );

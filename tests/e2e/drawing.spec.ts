@@ -1045,3 +1045,60 @@ test("settings in another window apply after hangup and leave an active call unc
     await dispose();
   }
 });
+
+test("recording captures local frames and browsing them never edits the map", async ({
+  page,
+}, info) => {
+  const { root, peer, read, dispose } = await openPair(page);
+  try {
+    const dialog = root.getByRole("dialog", { name: "Sessions" });
+    const open = () => root.getByRole("button", { name: /^Sessions/ }).click();
+    await open();
+    await expect(dialog.getByText("Stop recording")).toHaveCount(0);
+    await dialog.getByText("Start recording").click();
+    await expect(dialog.getByText("Stop recording")).toBeVisible();
+    await dialog.getByLabel("Close sessions").click();
+    await expect(peer.getByLabel("Sessions · recording")).toBeVisible();
+    const { command } = await call(page);
+    const update = (x: number, y: number) =>
+      command({
+        action: "draft_map",
+        edit: { action: "update", move: [{ id: "gateway", x, y }] },
+      });
+    expect((await update(626, 103)).ok).toBe(true);
+    const captured = page.waitForRequest(
+      (r) =>
+        r.url().endsWith("/rpc/record") &&
+        r.postDataJSON().name === "frame" &&
+        r.postDataJSON().data.id === "2",
+    );
+    expect((await update(899, 335)).ok).toBe(true);
+    await (await captured).response();
+    await open();
+    await dialog.getByText("Stop recording").click();
+    await dialog.getByText(/Stopped ·/).click();
+    const filter = dialog.getByLabel("Filter events");
+    await filter.selectOption("Frames");
+    const frames = dialog.locator(".flux-events button");
+    await expect(frames.nth(2)).toBeVisible();
+    await frames.last().click();
+    await expect(dialog.locator("img")).toBeVisible();
+    const after = await dialog.locator("img").getAttribute("src");
+    await dialog.screenshot({ path: info.outputPath("timeline.png") });
+    await dialog.getByText(/^Before #/).click();
+    await expect(dialog.locator("img")).not.toHaveAttribute("src", after!);
+    await filter.selectOption("Issues");
+    await expect(dialog.getByText("No matching events")).toBeVisible();
+    await dialog.getByLabel("All sessions").click();
+    await dialog.getByText("Delete", { exact: true }).click();
+    await dialog.getByText("Confirm deletion").click();
+    await expect(dialog.locator(".flux-session")).toHaveCount(0);
+    await dialog.getByLabel("Close sessions").click();
+    await expect(
+      root.getByRole("complementary", { name: "Map draft" }),
+    ).toBeVisible();
+    expect((await read()).rev).toBe(1);
+  } finally {
+    await dispose();
+  }
+});

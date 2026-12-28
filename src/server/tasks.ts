@@ -233,6 +233,7 @@ export function createTasks(
       worker,
       run: id,
       request,
+      callId: request,
       action: c.action,
       title: c.title,
       targets: JSON.parse(targets),

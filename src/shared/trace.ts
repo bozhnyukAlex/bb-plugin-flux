@@ -34,6 +34,10 @@ export const traceRow = z.object({
   image: z.boolean(),
   summary: z.string(),
   worker: z.string().nullable(),
+  command: z.string().nullable(),
+  callId: z.string().nullable(),
+  duration: z.number().nullable(),
+  run: z.string().nullable(),
 });
 export type TraceRow = z.infer<typeof traceRow>;
 export const traceQuery = traceKey.extend({

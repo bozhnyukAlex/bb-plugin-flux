@@ -1,6 +1,7 @@
 import { type RefObject, useId, useState } from "react";
 
 import type { Patch, Scene } from "../../shared/scene";
+import type { Emit } from "../../shared/trace";
 import { AnnotationControls } from "../annotations/controls";
 import { AnnotationLayer } from "../annotations/overlay";
 import type { Ink } from "../annotations/use-annotations";
@@ -9,6 +10,7 @@ import { Tool } from "../components/tool";
 import type { CanvasChannel } from "../live/channel";
 import { DraftControls } from "../live/draft-controls";
 import { guideOverlay, useGuide } from "../live/guide";
+import { useFrames } from "../trace/use-frames";
 import type { useWidgets } from "../widgets/use-widgets";
 import { Widget } from "../widgets/widget";
 import { halfHeight, halfWidth } from "./geometry";
@@ -18,6 +20,8 @@ import { interactiveTarget, useGestures } from "./use-gestures";
 import { Wire } from "./wire";
 
 type Props = {
+  emit?: Emit;
+  commandId?: string;
   ink: Ink;
   channel?: CanvasChannel;
   widgets: ReturnType<typeof useWidgets>;
@@ -36,6 +40,8 @@ type Props = {
 };
 
 export function MapView({
+  emit,
+  commandId,
   ink,
   channel,
   widgets,
@@ -96,6 +102,39 @@ export function MapView({
     covered,
   });
   const draft = ink.draft;
+  useFrames(visibleTab && !covered ? emit : undefined, svg, commandId, {
+    rev: draft.base.rev,
+    action: draft.stale
+      ? "Stale draft"
+      : draft.patch
+        ? "Map draft"
+        : (guide.guide?.action ?? (ink.drafts.length ? "Drawing" : "Map")),
+    target: [
+      ...new Set([
+        ...draft.changed,
+        ...(draft.patch?.drop ?? []),
+        ...ink.drafts.map((d) => d.id),
+        ...(guide.guide?.targets ?? []),
+        ...(selected ? [selected] : []),
+      ]),
+    ].join(", "),
+    level: level.id,
+    selected,
+    play,
+    cam,
+    size: camera.size,
+    scenarios: ink.view.cases,
+    patch: draft.patch,
+    stale: draft.stale,
+    drawings: ink.drafts,
+    focus: ink.panel?.focus,
+    guide: guide.guide && {
+      action: guide.guide.action,
+      step: guide.guide.step,
+      paused: guide.guide.paused,
+      targets: guide.guide.targets,
+    },
+  });
   const focus = selected ? byId.get(selected) : undefined;
   function routes(
     links: Scene["links"],

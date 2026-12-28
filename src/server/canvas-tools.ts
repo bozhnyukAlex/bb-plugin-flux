@@ -273,45 +273,51 @@ export function canvasBridge(
             call.name === "draft_map";
     if (!access || !allowed || (snapshot && !allowsImages(access)))
       return { text: "Permission denied." };
-    return new Promise<{ text: string; image?: string }>((resolve) => {
-      const id = randomUUID();
-      function finish(text: string, image?: string, advanced?: number) {
-        pending.delete(id);
-        if (
-          turn.delegation &&
-          !turn.interrupted &&
-          advanced === version &&
-          version === turn.version + 1
-        ) {
-          delegations.set(turn.delegation, version);
+    return new Promise<{ text: string; image?: string; id: string }>(
+      (resolve) => {
+        const id = randomUUID();
+        function finish(text: string, image?: string, advanced?: number) {
+          pending.delete(id);
+          if (
+            turn.delegation &&
+            !turn.interrupted &&
+            advanced === version &&
+            version === turn.version + 1
+          ) {
+            delegations.set(turn.delegation, version);
+          }
+          resolve({ text, image, id });
         }
-        resolve({ text, image });
-      }
-      emit?.("tool.dispatch", {
-        ...meta,
-        id,
-        action: args.action,
-        ...(args.action === "memory"
-          ? {
-              operation: args.edit.action,
-              materialId: args.edit.id,
-              offset: args.edit.offset,
-            }
-          : {}),
-      });
-      pending.set(id, {
-        snapshot,
-        review: changesDrawing(args),
-        finish,
-      });
-      send({ type: "command", id, version, command: args });
-    });
+        emit?.("tool.dispatch", {
+          ...meta,
+          id,
+          action: args.action,
+          target: "targets" in args ? args.targets.join(", ") : undefined,
+          ...(args.action === "memory"
+            ? {
+                operation: args.edit.action,
+                materialId: args.edit.id,
+                offset: args.edit.offset,
+              }
+            : {}),
+        });
+        pending.set(id, {
+          snapshot,
+          review: changesDrawing(args),
+          finish,
+        });
+        send({ type: "command", id, version, command: args });
+      },
+    );
   }
 
   async function complete(turn: Turn) {
     for (const call of turn.calls) {
       const start = performance.now();
-      const result: { text: string; image?: string } = await run(call, turn);
+      const result: { text: string; image?: string; id?: string } = await run(
+        call,
+        turn,
+      );
       if (emit) {
         let output;
         try {
@@ -329,12 +335,17 @@ export function canvasBridge(
         emit(
           "tool.result",
           {
+            id: result.id,
             callId: call.call_id,
             tool: call.name,
             response: turn.response,
             delegation: turn.delegation,
             output,
             error: output?.error ?? output?.reviewError,
+            message: Array.isArray(output?.warnings)
+              ? output.warnings.join(" · ")
+              : undefined,
+            run: output?.run,
             durationMs: Math.round(performance.now() - start),
             closed,
           },

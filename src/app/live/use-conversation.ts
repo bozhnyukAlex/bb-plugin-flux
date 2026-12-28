@@ -82,6 +82,7 @@ export function useConversation(visible: boolean, board: string, trace: Trace) {
     call?.emit?.("ended", { message }, message ? "error" : "info");
     call?.canvas?.close();
     setCanvas(undefined);
+    setCommandId(undefined);
     call?.controller.abort();
     level.current = 0;
     setMuted(false);
@@ -285,6 +286,7 @@ export function useConversation(visible: boolean, board: string, trace: Trace) {
   }
   return {
     phase,
+    commandId,
     canvas,
     active: phase !== "off",
     level,

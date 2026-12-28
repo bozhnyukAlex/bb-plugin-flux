@@ -206,7 +206,11 @@ export function createTrace(bb: BbPluginApi, read: (board: string) => Scene) {
     for (const r of active.values()) clearTimeout(r.timer);
     active.clear();
   });
-  const columns = "seq,at,name,level,summary,worker,image";
+  const columns = `seq,at,name,level,summary,worker,image,
+ CAST(json_extract(body,'$.id') AS TEXT) AS command,
+ CAST(json_extract(body,'$.callId') AS TEXT) AS callId,
+ CAST(json_extract(body,'$.durationMs') AS REAL) AS duration,
+ CAST(json_extract(body,'$.run') AS TEXT) AS run`;
   const list = db.prepare<[string, number, number, number], object>(
     `SELECT ${columns} FROM trace_events WHERE session=? AND seq>? AND (?=0 OR level!='info') ORDER BY seq LIMIT ?`,
   );

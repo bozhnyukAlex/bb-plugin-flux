@@ -37,13 +37,13 @@ export function useTrace(board: string, report: (error: unknown) => void) {
         .call("record", {
           ...recording,
           name,
-          data: { ...data },
+          data: JSON.parse(JSON.stringify(data)),
           at: Date.now(),
           order: ++order,
           level,
-          png,
+          ...(png ? { png } : {}),
         })
-        .catch(() => report(Error("Recording missed a panel event.")));
+        .catch(report);
     };
   }, [recording, rpc, report]);
   useEffect(() => {

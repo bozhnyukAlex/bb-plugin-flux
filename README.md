@@ -96,6 +96,8 @@ Flux does not save raw call audio. By default it does not save transcripts. When
 
 Open **Sessions** in the toolbar and choose **Start recording** before calling. The starting panel records voice transcripts, model context, tool inputs and results, warnings and frames. Shared map edits and task events on this thread are included even from other windows. Input transcription on recorded Realtime calls uses `gpt-transcribe` and may incur additional API charges until hangup. Stopping recording stops local collection. Local recordings are independent of permission to send snapshots to OpenAI.
 
+Choose a session to browse the event timeline. Filter by source, frames or issues. Search the displayed summaries and IDs. Compare the panel with **Before** or the exact **Tool PNG** where available. **Last panel** means the most recent recorded frame, not proof of what someone saw. Click a frame to zoom, open the event JSON for details, or follow a linked event or BB thread. Use Refresh to see new events while recording. Viewing never applies an edit.
+
 Agents in this thread can read saved data. Treat transcripts, map content, prompts and tool results as sensitive. Browser pages, form entries, raw audio, connection credentials and SDP are excluded. Material reads are referenced by ID and range. Removing a source cannot erase text already quoted in a recording. Stop and delete recordings in **Sessions**. Each is limited to one hour or 128 MiB of payload. Saved sessions stay until deleted or the thread is deleted.
 
 The audio engine adapts parts of [Voice Mode](https://github.com/steveafrost/bb-plugin-voice-mode/tree/v0.4.1) under the [MIT license](THIRD_PARTY_NOTICES.md).
