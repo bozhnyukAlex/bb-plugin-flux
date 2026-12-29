@@ -2,16 +2,18 @@ import { experimental_useTabVisible } from "@get-bb/plugin-sdk/app";
 import { useCallback, useRef, useState } from "react";
 
 import type { HistoryStep } from "../server/history";
+import { propose } from "../shared/draft";
 import { demo } from "../shared/examples/demo";
-import { vectors } from "../shared/examples/vectors";
-import { empty, type VectorNode } from "../shared/scene";
+import { builtins, type Template } from "../shared/library/catalog";
+import { instantiate } from "../shared/library/instantiate";
+import { empty, type Item } from "../shared/scene";
 import { useAnnotations } from "./annotations/use-annotations";
 import { MapView } from "./canvas/map";
 import type { Level } from "./canvas/use-camera";
 import { Tool } from "./components/tool";
 import { Button } from "./components/ui/button";
 import { Icon } from "./components/ui/icon";
-import { NodeGallery, placeSample } from "./gallery";
+import { NodeGallery } from "./gallery";
 import { ConversationDock } from "./live/dock";
 import { useConversation } from "./live/use-conversation";
 import { useMapDraft } from "./live/use-map-draft";
@@ -27,7 +29,7 @@ function Board({ threadId }: { threadId: string }) {
   const [error, setError] = useState("");
   const [selected, select] = useState<string>();
   const [level, setLevel] = useState<Level>({});
-  const [sample, choose] = useState<VectorNode>();
+  const [sample, choose] = useState<Template>();
   const [fitRequest, fitAll] = useState(0);
   const [play, setPlay] = useState(
     () => !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
@@ -91,14 +93,34 @@ function Board({ threadId }: { threadId: string }) {
     select,
     ink,
   });
-  async function addVector() {
-    if (!scene || !sample) return;
-    const node = placeSample(sample, level.id, children);
-    if (!(await send({ rev: scene.rev, nodes: [node] }))) return;
-    host.current?.focus({ preventScroll: true });
-    select(node.id);
+  async function insert() {
+    if (!scene || !sample || draft.present) return;
+    const edit = instantiate(sample, "item_" + crypto.randomUUID());
+    const positions = await draft.place(edit);
+    const { patch } = propose(
+      scene,
+      scene,
+      draft.source,
+      level.id,
+      edit,
+      positions,
+    );
+    if (!(await send(patch))) return;
+    select(edit.nodes![0].id);
     fitAll((i) => i + 1);
     choose(undefined);
+    host.current?.focus({ preventScroll: true });
+  }
+  async function update(item: Item) {
+    if (!scene || draft.present || !active || item.id !== active.id) return;
+    const next = {
+      ...item,
+      x: active.x,
+      y: active.y,
+      ...(active.parent ? { parent: active.parent } : {}),
+      ...(active.inside ? { inside: active.inside } : {}),
+    };
+    if (await send({ rev: scene.rev, nodes: [next] })) choose(undefined);
   }
   function navigate(to: Level) {
     select(undefined);
@@ -120,7 +142,7 @@ function Board({ threadId }: { threadId: string }) {
     if (speech.enabled) window.speechSynthesis.cancel();
     const subject = active ?? parent;
     const target = sample
-      ? `Use the gallery example from bb flux vector ${sample.id} as a starting point.`
+      ? `The selected Flux template is ${sample.title} (${sample.id}).`
       : subject
         ? `The target node ID is ${subject.id}.`
         : "The user is at the top level of the map.";
@@ -183,7 +205,7 @@ function Board({ threadId }: { threadId: string }) {
         <div className="flux-heading">
           <strong>
             {sample
-              ? "Vector nodes"
+              ? "Library"
               : parent
                 ? parent.title +
                   " · " +
@@ -192,7 +214,7 @@ function Board({ threadId }: { threadId: string }) {
           </strong>
           <small>
             {sample
-              ? vectors.length + " examples · choose a node"
+              ? sample.category + " · " + sample.title
               : connected
                 ? (parent?.inside ?? scene?.source)
                 : "Connecting to BB…"}
@@ -216,8 +238,8 @@ function Board({ threadId }: { threadId: string }) {
             <Tool
               icon="Shapes"
               title="Node gallery"
-              disabled={!!draft.patch}
-              action={() => choose(vectors[0])}
+              disabled={draft.present}
+              action={() => choose(builtins.find((t) => t.id === "agent")!)}
             />
           </>
         )}
@@ -299,7 +321,17 @@ function Board({ threadId }: { threadId: string }) {
             </div>
           )}
         {sample && (
-          <NodeGallery sample={sample} choose={choose} play={play && visible} />
+          <NodeGallery
+            illustrations={ink.visible}
+            report={report}
+            active={active}
+            draft={draft}
+            add={insert}
+            update={update}
+            sample={sample}
+            choose={choose}
+            play={play && visible}
+          />
         )}
         {error && (
           <div role="alert" className="flux-error">
@@ -325,11 +357,10 @@ function Board({ threadId }: { threadId: string }) {
                 </>
               ) : sample ? (
                 <>
-                  <strong>
-                    {sample.title} · {sample.layers.length}{" "}
-                    {sample.layers.length === 1 ? "layer" : "layers"}
-                  </strong>
-                  <small>{sample.detail}</small>
+                  <strong>{sample.title}</strong>
+                  <small>
+                    {sample.nodes.length} objects · {sample.links.length} links
+                  </small>
                 </>
               ) : active ? (
                 <>
@@ -352,16 +383,6 @@ function Board({ threadId }: { threadId: string }) {
                 </span>
               )}
             </div>
-            {sample && !voice.take && (
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => void addVector().catch(report)}
-              >
-                <Icon name="Plus" />
-                Add to map
-              </Button>
-            )}
           </>
         )}
         <ConversationDock

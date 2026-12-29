@@ -32,6 +32,14 @@ bb plugin install https://github.com/bozhnyukAlex/bb-plugin-flux.git
 
 Widget layouts and starting values belong to the shared map. Your input stays in the panel until you reset the widget, change its controls or starting values, remove it, or reopen the panel. Typing and clicking leave map history untouched. In a text field, ⌘Z or Ctrl+Z edits the text.
 
+### Reusable objects and fragments
+
+Open **Node gallery** and search by name, ID or keyword. Choose a template, adjust its fields and click **Add to map**. Charts start with labeled sample data. Enter your values before using a chart to represent measurements. **Fragments** adds a set of independently movable objects and their connections in one undoable change.
+
+Select a node on the map, open the gallery and choose **From selection**. Use **Include objects** to capture a fragment with internal links and widget bindings. Choose which properties to expose for a single object. **Apply to selection** edits the map. **Save template** saves a local copy for reuse across threads. **Save drawing** captures a vector illustration from the current level. Under **My templates**, edit, duplicate or delete a template without changing previous insertions.
+
+Templates contain the selected text and artwork, including initial widget defaults. Review these before saving. Browser windows, live form input, hidden objects, child levels and external links are excluded. Each template uses a separate BB storage entry (256 KB maximum).
+
 ## Voice mode
 
 Open **Settings → Installed plugins → Flux** in BB or use the settings button next to **Voice** on the map. Changes apply to all maps starting with your next call.

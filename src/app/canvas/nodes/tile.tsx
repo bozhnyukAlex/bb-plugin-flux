@@ -1,6 +1,6 @@
 import { memo, useId } from "react";
 
-import { caption } from "../../../shared/layout/geometry";
+import { caption, cardContent } from "../../../shared/layout/geometry";
 import type { Item } from "../../../shared/scene";
 import { Drawing } from "../drawing";
 import { halfHeight, halfWidth } from "../geometry";
@@ -72,6 +72,55 @@ export const Tile = memo(function Tile({
   play: boolean;
 }) {
   const id = useId();
+  if (n.kind === "vector" && n.frame) {
+    const { title, detail, icon, height } = cardContent(n),
+      w = halfWidth(n),
+      h = halfHeight(n);
+    const y = -height / 2 + 12;
+    return (
+      <g color={colors[n.color]}>
+        <rect
+          x={-w}
+          y={-h}
+          width={w * 2}
+          height={h * 2}
+          rx={16}
+          fill="#0c1726"
+          stroke="currentColor"
+          strokeWidth={active ? 3 : 1.6}
+        />
+        <rect
+          x={-w}
+          y={-h}
+          width={w * 2}
+          height={h * 2}
+          rx={16}
+          fill="currentColor"
+          fillOpacity={active ? 0.18 : 0.07}
+        />
+        <g transform={`translate(0 ${y + icon / 2}) scale(${(icon - 6) / 56})`}>
+          <Drawing
+            node={{ width: 80, height: 56, layers: n.layers }}
+            play={play}
+          />
+        </g>
+        <text textAnchor="middle" fill={ink} fontSize={18} fontWeight={600}>
+          {title.map((line, i) => (
+            <tspan key={i} x={0} y={y + icon + 17 + i * 23}>
+              {line}
+            </tspan>
+          ))}
+        </text>
+        <text data-detail="" textAnchor="middle" fill="#bdd5e7" fontSize={14}>
+          {detail.map((line, i) => (
+            <tspan key={i} x={0} y={y + icon + 23 * title.length + 15 + i * 19}>
+              {line}
+            </tspan>
+          ))}
+        </text>
+      </g>
+    );
+  }
   if (n.kind === "vector")
     return (
       <g color={colors[n.color]}>

@@ -145,7 +145,20 @@ const layer = z.strictObject({
   animations: z.array(animation).optional(),
 });
 
+export const cardFields = z
+  .array(
+    z.strictObject({
+      name: z.string().trim().min(1),
+      value: z.union([z.string(), z.number()]),
+    }),
+  )
+  .refine(
+    (list) => new Set(list.map((f) => f.name)).size === list.length,
+    "Duplicate field name",
+  );
 export const vectorFields = {
+  frame: z.enum(["card", "compact"]).optional(),
+  fields: cardFields.optional(),
   kind: z.literal("vector"),
   width: z.int().min(16).max(4096),
   height: z.int().min(16).max(4096),

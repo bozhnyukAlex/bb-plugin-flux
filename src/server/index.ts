@@ -7,6 +7,7 @@ import { captureContract, captureTags } from "../shared/capture";
 import { vectors } from "../shared/examples/vectors";
 import { place } from "../shared/layout/place";
 import { plan, positions } from "../shared/layout/plan";
+import { customId, customTemplate } from "../shared/library/catalog";
 import { type Patch, patch } from "../shared/scene";
 import { voicePreferences } from "../shared/voice-settings";
 import { material, memoryCommand, thread } from "../shared/work";
@@ -25,6 +26,9 @@ export const rpcContract = defineRpcContract({
     }),
   },
   saveVoiceSettings: { input: voicePreferences, output: z.null() },
+  library: { input: z.null(), output: z.array(customTemplate) },
+  saveTemplate: { input: customTemplate, output: z.null() },
+  removeTemplate: { input: customId, output: z.null() },
   layout: { input: plan, output: positions },
   read: { input: thread, output: board },
   patch: {
@@ -50,6 +54,15 @@ export default function plugin(bb: BbPluginApi) {
   bb.events.on("thread.deleted", ({ thread }) => remove(thread.id));
   const work = createWork(bb);
   registerBrowser(bb, read);
+  const kv = bb.storage.kv;
+  const prefix = "template:";
+  async function library() {
+    const keys = await kv.list(prefix);
+    const items = await Promise.all(keys.map((key) => kv.get(key)));
+    return items
+      .filter((value) => value !== undefined)
+      .map((value) => customTemplate.parse(value));
+  }
   const voice = registerConversation(bb);
 
   function write(threadId: string, edit: Patch | HistoryStep) {
@@ -100,6 +113,19 @@ export default function plugin(bb: BbPluginApi) {
   bb.rpc.register(rpcContract, {
     ...work.rpc,
     ...voice,
+    library,
+    saveTemplate: async (entry) => {
+      if (Buffer.byteLength(JSON.stringify(entry)) > 256 * 1024)
+        throw Error(
+          "Template exceeds BB storage limit (256 KB). Select fewer objects.",
+        );
+      await kv.set(prefix + entry.id, entry);
+      return null;
+    },
+    removeTemplate: async (id) => {
+      await kv.delete(prefix + id);
+      return null;
+    },
     layout: async (input) => place(input),
     read: async (threadId) => state(threadId),
     history: async ({ threadId, edit }) => write(threadId, edit),

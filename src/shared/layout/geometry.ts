@@ -12,11 +12,14 @@ export function rowY(n: Table, i: number) {
   return -tableHeight(n) / 2 + 60 + (i + 0.5) * rowHeight;
 }
 export function halfWidth(n: Item) {
+  if (n.kind === "vector" && n.frame) return Math.max(n.width, 208) / 2;
   if ("width" in n) return n.width / 2;
   return n.kind === "table" ? tableWidth / 2 : n.kind === "chart" ? 152 : 106;
 }
 export function halfHeight(n: Item) {
   if (n.kind === "widget") return widgetHeight(n) / 2;
+  if (n.kind === "vector" && n.frame)
+    return Math.max(n.height, cardContent(n).height) / 2;
   if ("height" in n) return n.height / 2;
   if (n.kind === "table") return tableHeight(n) / 2;
   if (n.kind === "chart") return 106;
@@ -70,4 +73,19 @@ export function overlaps(a: Box, b: Box, pad = 0) {
     Math.abs(a.x - b.x) < (a.width + b.width) / 2 + pad &&
     Math.abs(a.y - b.y) < (a.height + b.height) / 2 + pad
   );
+}
+
+export function cardContent(n: Extract<Item, { kind: "vector" }>) {
+  const title = wrap(n.title, 14);
+  const detail = [
+    ...(n.detail ? wrap(n.detail, 18) : []),
+    ...(n.fields ?? []).flatMap((f) => wrap(f.name + " · " + f.value, 18)),
+  ];
+  const icon = n.frame === "compact" ? 48 : 74;
+  return {
+    title,
+    detail,
+    icon,
+    height: icon + title.length * 23 + detail.length * 19 + 26,
+  };
 }

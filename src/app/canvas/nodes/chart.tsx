@@ -27,6 +27,16 @@ export function Chart({ n }: { n: Extract<Item, { kind: "chart" }> }) {
   const line = "M" + pts.map((p) => p.x + "," + p.y).join(" L");
   const index = Math.min(hover ?? pts.length - 1, pts.length - 1);
   const point = pts[index];
+  const mode = n.display ?? "line";
+  const w = 252 / pts.length;
+  const value = n.values.at(-1)!;
+  const max = n.values.reduce((m, v) => Math.max(m, Math.abs(v)), 0) || 1;
+  const total = n.values.reduce((s, v) => s + v / max, 0);
+  const cells = Math.min(pts.length, Math.ceil(Math.sqrt(pts.length * 4)));
+  const rows = Math.ceil(pts.length / cells);
+  const offsets: number[] = [0];
+  for (const v of n.values) offsets.push(offsets.at(-1)! + v / max);
+
   return (
     <g>
       <defs>
@@ -45,31 +55,120 @@ export function Chart({ n }: { n: Extract<Item, { kind: "chart" }> }) {
         stroke="currentColor"
         strokeOpacity=".45"
       />
-      <path
-        d="M-126 2H126 M-126 26H126 M-126 50H126"
-        stroke="currentColor"
-        strokeOpacity=".19"
-        strokeDasharray="3 4"
-      />
-      <path d={line + " L126 54H-126Z"} fill={"url(#" + id + ")"} />
-      <path
-        d={line}
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2.6"
-        strokeLinejoin="round"
-      />
-      {hover !== null && (
-        <path d={"M" + point.x + " 0V55"} stroke="currentColor" opacity=".58" />
+      {mode === "line" && (
+        <>
+          {" "}
+          <path
+            d="M-126 2H126 M-126 26H126 M-126 50H126"
+            stroke="currentColor"
+            strokeOpacity=".19"
+            strokeDasharray="3 4"
+          />
+          <path d={line + " L126 54H-126Z"} fill={"url(#" + id + ")"} />
+          <path
+            d={line}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.6"
+            strokeLinejoin="round"
+          />
+          {hover !== null && (
+            <path
+              d={"M" + point.x + " 0V55"}
+              stroke="currentColor"
+              opacity=".58"
+            />
+          )}
+          <circle
+            cx={point.x}
+            cy={point.y}
+            r="8"
+            fill="currentColor"
+            opacity=".22"
+          />
+          <circle cx={point.x} cy={point.y} r="3.5" fill="currentColor" />
+        </>
       )}
-      <circle
-        cx={point.x}
-        cy={point.y}
-        r="8"
-        fill="currentColor"
-        opacity=".22"
-      />
-      <circle cx={point.x} cy={point.y} r="3.5" fill="currentColor" />
+      {mode === "bars" &&
+        n.values.map((v, i) => (
+          <rect
+            key={i}
+            x={-126 + i * w}
+            width={w * 0.84}
+            y={24 - Math.max(0, v / max) * 26}
+            height={Math.abs(v / max) * 26}
+            fill="currentColor"
+            opacity={index === i ? 1 : 0.56}
+          />
+        ))}
+      {mode === "heatmap" &&
+        n.values.map((v, i) => (
+          <rect
+            key={i}
+            x={-126 + ((i % cells) * 252) / cells}
+            y={(Math.floor(i / cells) * 54) / rows}
+            width={(252 / cells) * 0.94}
+            height={(54 / rows) * 0.9}
+            fill="currentColor"
+            opacity={0.15 + 0.85 * ((v / max + 1) / 2)}
+          >
+            <title>{v}</title>
+          </rect>
+        ))}
+      {mode === "donut" &&
+        n.values.map((v, i) => (
+          <circle
+            key={i}
+            cx={0}
+            cy={23}
+            r={25}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={11}
+            pathLength={1}
+            strokeDasharray={v / max / total + " 1"}
+            strokeDashoffset={-offsets[i] / total}
+            opacity={0.25 + (0.75 * (i + 1)) / pts.length}
+          >
+            <title>{v}</title>
+          </circle>
+        ))}
+      {mode === "progress" && (
+        <>
+          <rect
+            x={-126}
+            width={252}
+            y={14}
+            height={16}
+            rx={8}
+            fill="currentColor"
+            opacity={0.18}
+          />
+          <rect
+            x={-126}
+            width={value * 2.52}
+            y={14}
+            height={16}
+            rx={8}
+            fill="currentColor"
+          />
+        </>
+      )}
+      {mode === "dial" && (
+        <g fill="none" stroke="currentColor" strokeWidth={8}>
+          <path d="M-49 48A49 49 0 0 1 49 48" opacity={0.22} />
+          <path
+            d="M-49 48A49 49 0 0 1 49 48"
+            pathLength={100}
+            strokeDasharray={value + " 100"}
+          />
+        </g>
+      )}
+      {mode === "metric" && (
+        <text x="-126" y="34" fill="currentColor" fontSize="21">
+          Δ {Number((value - n.values[0]).toPrecision(5))} {n.unit}
+        </text>
+      )}
       <text x="-126" y="-60" fill={ink} fontSize="17" fontWeight="550">
         {shorten(n.title, 26)}
       </text>
@@ -97,25 +196,27 @@ export function Chart({ n }: { n: Extract<Item, { kind: "chart" }> }) {
           {shorten(n.end, 14)}
         </text>
       </g>
-      <rect
-        x="-126"
-        y="-5"
-        width="252"
-        height="65"
-        fill="transparent"
-        onPointerLeave={() => setHover(null)}
-        onPointerMove={(e) => {
-          const bounds = e.currentTarget.getBoundingClientRect();
-          setHover(
-            Math.max(
-              0,
-              Math.round(
-                ((e.clientX - bounds.left) / bounds.width) * (pts.length - 1),
+      {(mode === "line" || mode === "bars") && (
+        <rect
+          x="-126"
+          y="-5"
+          width="252"
+          height="65"
+          fill="transparent"
+          onPointerLeave={() => setHover(null)}
+          onPointerMove={(e) => {
+            const bounds = e.currentTarget.getBoundingClientRect();
+            setHover(
+              Math.max(
+                0,
+                Math.round(
+                  ((e.clientX - bounds.left) / bounds.width) * (pts.length - 1),
+                ),
               ),
-            ),
-          );
-        }}
-      />
+            );
+          }}
+        />
+      )}
     </g>
   );
 }

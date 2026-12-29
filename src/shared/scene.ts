@@ -6,7 +6,7 @@ import { widgetError, widgetFields } from "./widget";
 
 const title = z.string().trim().min(1);
 const coord = z.number().min(-50000).max(50000);
-const color = z.enum(["ice", "mint", "gold", "violet", "rose"]);
+export const color = z.enum(["ice", "mint", "gold", "violet", "rose"]);
 const motion = z.enum(["flow", "fast", "still"]);
 export const browserBounds = {
   minWidth: 360,
@@ -52,7 +52,31 @@ const symbolNode = base.extend({
     "class",
   ]),
 });
-const node = z.discriminatedUnion("kind", [
+const tableFields = {
+  kind: z.literal("table"),
+  columns: z
+    .array(
+      z.strictObject({
+        name: z.string().trim().min(1),
+        type: z.string().trim().min(1),
+        key: z.enum(["PK", "UQ", "FK"]).optional(),
+        nullable: z.boolean().optional(),
+      }),
+    )
+    .min(1),
+};
+const chartFields = {
+  kind: z.literal("chart"),
+  unit: z.string(),
+  values: z.array(z.number()).min(2),
+  start: z.string(),
+  end: z.string(),
+
+  display: z
+    .enum(["line", "bars", "donut", "metric", "progress", "heatmap", "dial"])
+    .optional(),
+};
+export const node = z.discriminatedUnion("kind", [
   base.extend(vectorFields),
   base.extend(widgetFields).superRefine((n, ctx) => {
     const error = widgetError(n, color.options, motion.options);
@@ -63,29 +87,11 @@ const node = z.discriminatedUnion("kind", [
     url: pageUrl,
     ...browserSize.shape,
   }),
-  base.extend({
-    kind: z.literal("table"),
-    columns: z
-      .array(
-        z.strictObject({
-          name: z.string().trim().min(1),
-          type: z.string().trim().min(1),
-          key: z.enum(["PK", "UQ", "FK"]).optional(),
-          nullable: z.boolean().optional(),
-        }),
-      )
-      .min(1),
-  }),
+  base.extend(tableFields),
   symbolNode,
-  base.extend({
-    kind: z.literal("chart"),
-    unit: z.string(),
-    values: z.array(z.number()).min(2),
-    start: z.string(),
-    end: z.string(),
-  }),
+  base.extend(chartFields),
 ]);
-const link = z.strictObject({
+export const link = z.strictObject({
   id,
   from: id,
   to: id,
@@ -123,10 +129,13 @@ export const draftCommand = z
         z.discriminatedUnion("kind", [
           draftBase.extend({ kind: symbolNode.shape.kind }),
           draftBase.extend(vectorFields),
+          draftBase.extend(tableFields),
+          draftBase.extend(chartFields),
+          draftBase.extend(widgetFields),
         ]),
       )
       .optional(),
-    links: z.array(link.omit({ fromColumn: true, toColumn: true })).optional(),
+    links: z.array(link).optional(),
     updates: z
       .array(
         z.strictObject({
@@ -137,6 +146,14 @@ export const draftCommand = z
           width: vectorFields.width.optional(),
           height: vectorFields.height.optional(),
           layers: vectorFields.layers.optional(),
+          frame: vectorFields.frame,
+          fields: vectorFields.fields,
+          values: chartFields.values.optional(),
+          unit: chartFields.unit.optional(),
+          start: chartFields.start.optional(),
+          end: chartFields.end.optional(),
+          columns: tableFields.columns.optional(),
+          initial: widgetFields.initial.optional(),
         }),
       )
       .optional(),
@@ -162,7 +179,9 @@ export const draftCommand = z
           });
       });
   });
-export type DraftCommand = z.infer<typeof draftCommand>;
+export type DraftCommand = z.infer<typeof draftCommand> & {
+  groups?: z.infer<typeof position>[][];
+};
 
 export const scene = z
   .strictObject({
@@ -204,6 +223,21 @@ export const scene = z
       });
     }
     for (const n of nodes) {
+      if (
+        n.kind === "chart" &&
+        n.display === "donut" &&
+        (n.values.some((v) => v < 0) || n.values.every((v) => v === 0))
+      )
+        ctx.addIssue({
+          code: "custom",
+          message: "Shares must be nonnegative and total more than zero.",
+        });
+      if (
+        n.kind === "chart" &&
+        (n.display === "progress" || n.display === "dial") &&
+        n.values.some((v) => v < 0 || v > 100)
+      )
+        ctx.addIssue({ code: "custom", message: "Use values from 0 to 100." });
       if (n.kind === "widget") {
         for (const { target, property } of n.bindings ?? []) {
           const item = index.get(target);

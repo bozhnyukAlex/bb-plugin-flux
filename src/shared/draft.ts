@@ -117,12 +117,7 @@ export function propose(
     !removed.has(id) && (view.nodes.has(id) || added.has(id));
   const editable = (id: string) => {
     const old = view.nodes.get(id);
-    if (
-      !old ||
-      old.parent !== parent ||
-      old.kind === "browser" ||
-      old.kind === "widget"
-    )
+    if (!old || old.parent !== parent || old.kind === "browser")
       throw Error("Edit only visible map objects.");
     return old;
   };
@@ -140,8 +135,15 @@ export function propose(
   }
   const put: Item[] = nodes.map((n) => {
     const old = reserved.has(n.id) ? editable(n.id) : undefined;
-    if (old && ["table", "chart"].includes(old.kind))
-      throw Error("Use updates to edit a table or chart.");
+    if (old && ["table", "chart", "widget"].includes(old.kind))
+      throw Error("Use updates to edit a table, chart or widget.");
+    if (
+      n.kind === "widget" &&
+      n.bindings?.some(
+        (b) => !added.has(b.target) && !links.some((l) => l.id === b.target),
+      )
+    )
+      throw Error("Widget bindings must target objects added together.");
     const node = { ...n };
     delete node.placement;
     return {
@@ -155,11 +157,19 @@ export function propose(
     const old = editable(fields.id);
     if (Object.keys(fields).length === 1)
       throw Error("Specify a field to update.");
-    if (
-      old.kind !== "vector" &&
-      ("layers" in fields || "width" in fields || "height" in fields)
-    )
-      throw Error("Only vector nodes support these fields.");
+    const extras =
+      old.kind === "vector"
+        ? ["width", "height", "layers", "frame", "fields"]
+        : old.kind === "chart"
+          ? ["unit", "values", "start", "end"]
+          : old.kind === "table"
+            ? ["columns"]
+            : old.kind === "widget"
+              ? ["initial"]
+              : [];
+    for (const key of Object.keys(fields))
+      if (!["id", "title", "detail", "color", ...extras].includes(key))
+        throw Error("Invalid field " + key + " for " + old.kind + " " + old.id);
     put.push({ ...old, ...fields });
   }
   for (const n of move)

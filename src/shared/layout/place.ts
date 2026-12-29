@@ -90,7 +90,12 @@ function rank(group: Node[], links: Plan["links"]): Placed[] {
   });
 }
 
-export function place({ nodes, links, obstacles = [] }: Plan): Positions {
+export function place({
+  nodes,
+  links,
+  obstacles = [],
+  groups = [],
+}: Plan): Positions {
   const fixed = new Map<string, Placed>();
   const pending = new Map<string, Node>();
   const automatic = new Map<string, Node>();
@@ -99,6 +104,22 @@ export function place({ nodes, links, obstacles = [] }: Plan): Positions {
     if (!at) automatic.set(id, n);
     else if ("relativeTo" in at) pending.set(id, n);
     else fixed.set(id, { id, width, height, ...at });
+  }
+  for (const members of groups) {
+    const group = members.map(({ id, x, y }) => {
+      const n = automatic.get(id);
+      if (!n)
+        throw Error(
+          "Expected a new automatic node in the saved fragment: " + id,
+        );
+      automatic.delete(id);
+      return { id, x, y, width: n.width, height: n.height };
+    });
+    for (const n of fitGroup(group, [...fixed.values(), ...obstacles], {
+      x: 0,
+      y: 0,
+    }))
+      fixed.set(n.id, n);
   }
   const neighbors = new Map<string, Set<string>>();
   for (const id of automatic.keys()) neighbors.set(id, new Set());

@@ -10,6 +10,7 @@ const dimensions = {
   height: z.number().nonnegative(),
 };
 export const plan = z.strictObject({
+  groups: z.array(z.array(position).min(1)).optional(),
   obstacles: z
     .array(z.strictObject({ ...dimensions, x: z.number(), y: z.number() }))
     .optional(),
@@ -62,6 +63,7 @@ export function layoutPlan(
   }
   return {
     obstacles: view.obstacles,
+    ...(edit.groups ? { groups: edit.groups } : {}),
     nodes: [...nodes.values()].map((n) => {
       const { width, height } = bounds(n);
       return {

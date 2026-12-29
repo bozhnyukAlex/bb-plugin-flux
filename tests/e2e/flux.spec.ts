@@ -520,7 +520,10 @@ test("the gallery keeps the map intact and adds a layered drawing that can pause
   const gallery = root.locator(".flux-gallery");
   const map = root.locator(".flux-map");
   await root.getByLabel("Node gallery").click();
-  await expect(gallery.getByRole("button")).toHaveCount(vectors.length);
+  await gallery.getByLabel("Library section").selectOption("Анимации");
+  await expect(gallery.locator(".flux-samples button")).toHaveCount(
+    vectors.length,
+  );
   await gallery.getByRole("button", { name: "Queue", exact: true }).click();
   expect(flux.current).toEqual(before);
   await root.getByRole("button", { name: "Add to map" }).click();
@@ -727,4 +730,45 @@ test("interactive diagram updates neighboring nodes and wires without persisting
   await expect(wire).toHaveText("200 OK");
   await expect(slider).toHaveValue("2");
   expect(flux.current).toEqual(original);
+});
+test("library inserts independent booking nodes, saves an editable copy and undoes one insertion", async ({
+  page,
+  flux,
+}) => {
+  const { BB_SERVER_URL: base, BB_THREAD_ID: id } = process.env;
+  if (!base || !id) throw Error("Run in BB with Flux");
+  await page.goto(new URL("/threads/" + id, base).href, {
+    waitUntil: "domcontentloaded",
+  });
+  await page.getByRole("button", { name: "Flux", exact: true }).click();
+  const root = page.locator(".flux-root");
+  const gallery = root.locator(".flux-gallery");
+  await root.getByLabel("Node gallery").click();
+  await gallery.getByLabel("Find template").fill("бронирование");
+  await gallery
+    .getByRole("button", { name: "Бронирование", exact: true })
+    .click();
+  await gallery.getByRole("button", { name: "Add to map" }).click();
+  await expect(root.locator("[data-node]")).toHaveCount(4);
+  expect(flux.current.links).toHaveLength(4);
+  const before = flux.current;
+  await root.getByLabel("Node gallery").click();
+  await gallery.getByRole("button", { name: "From selection" }).click();
+  await gallery.getByLabel("Template name").fill("Visitor");
+  await gallery.getByRole("button", { name: "Save template" }).click();
+  await gallery.getByRole("button", { name: "Visitor" }).click();
+  await gallery.getByLabel("Title", { exact: true }).fill("Второй гость");
+  await gallery.getByRole("button", { name: "Add to map" }).click();
+  await expect(root.locator("[data-node]")).toHaveCount(5);
+  expect(flux.current.nodes.at(-1)?.title).toBe("Второй гость");
+  expect(flux.current.nodes[0]).toEqual(before.nodes[0]);
+  await root.getByLabel(undoLabel).click();
+  await expect(root.locator("[data-node]")).toHaveCount(4);
+  expect(flux.current.nodes).toEqual(before.nodes);
+  await root.getByLabel("Node gallery").click();
+  await gallery.getByLabel("Library section").selectOption("mine");
+  await gallery.getByRole("button", { name: "Visitor" }).click();
+  await gallery.getByRole("button", { name: "Delete template" }).click();
+  await gallery.getByRole("button", { name: "Confirm deletion" }).click();
+  await expect(gallery.getByRole("button", { name: "Visitor" })).toHaveCount(0);
 });
