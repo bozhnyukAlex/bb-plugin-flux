@@ -4,7 +4,7 @@ import { expect, test } from "vitest";
 import { mapView } from "../../src/app/live/view";
 import { presentation } from "../../src/app/widgets/state";
 import plugin from "../../src/server";
-import { propose } from "../../src/shared/draft";
+import { planEdit } from "../../src/shared/edit";
 import { place } from "../../src/shared/layout/place";
 import { layoutPlan } from "../../src/shared/layout/plan";
 import { builtins, search, template } from "../../src/shared/library/catalog";
@@ -14,8 +14,8 @@ import {
 } from "../../src/shared/library/instantiate";
 import {
   apply,
-  type DraftCommand,
   empty,
+  type GraphEdit,
   type Scene,
   type WidgetNode,
 } from "../../src/shared/scene";
@@ -28,13 +28,13 @@ function projection(s: Scene) {
     update: () => {},
   });
 }
-function insert(s: Scene, command: DraftCommand) {
+function insert(s: Scene, command: GraphEdit) {
   const view = projection(s);
   const positions = place(layoutPlan(view, command));
-  const next = propose(s, s, view, undefined, command, positions);
+  const next = planEdit(s, view, undefined, command, positions);
   return apply(s, next.patch);
 }
-test("every builtin is unique, valid and editable through a single draft", () => {
+test("every builtin is unique, valid and editable through a single edit", () => {
   expect(builtins).toHaveLength(107);
   expect(new Set(builtins.map((t) => t.id)).size).toBe(builtins.length);
   for (const entry of builtins) {

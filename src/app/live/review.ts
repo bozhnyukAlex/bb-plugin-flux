@@ -40,13 +40,15 @@ export function reviewLayout(view: MapData, patch: Patch) {
 
 // Browser font substitution and wide glyphs can exceed the server metrics.
 // Report object IDs only, never text or bound form values.
-export function reviewRendered(map: SVGSVGElement) {
+export function reviewRendered(map: SVGSVGElement, patch: Patch) {
+  const affected = new Set(patch.nodes?.map((n) => n.id));
   const warnings = new Set<string>();
   for (const owner of Array.from(
     map.querySelectorAll<SVGGElement>(
-      "[data-node][data-draft]:not([data-private],[data-bound-text]),[data-link]:not([data-private],[data-bound-text]) [data-label]",
+      "[data-node]:not([data-private],[data-bound-text]),[data-link]:not([data-private],[data-bound-text]) [data-label]",
     ),
   )) {
+    if (owner.dataset.node && !affected.has(owner.dataset.node)) continue;
     const rect = owner
       .querySelector(owner.dataset.node ? "[data-decoration]" : "rect")
       ?.getBoundingClientRect();

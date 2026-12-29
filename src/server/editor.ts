@@ -12,15 +12,15 @@ import { builtins, search, type Template } from "../shared/library/catalog";
 import { instantiate } from "../shared/library/instantiate";
 import {
   color,
-  type DraftCommand,
-  draftCommand,
+  type GraphEdit,
+  graphEdit,
   link,
   placement,
 } from "../shared/scene";
 import { cardFields, drawingId as id, vectorFields } from "../shared/vector";
 
 const mark = drawingCommand.extend({
-  action: z.enum(["put", "edit", "remove"]),
+  action: z.enum(["put", "edit", "remove", "clear"]),
 });
 const [ring, arrow, proposal, note, , illustration] = part.options;
 export const annotate = mark.extend({
@@ -62,23 +62,11 @@ export const editGraph = z.strictObject({
 export const updateObjects = z.strictObject({
   objects: z.array(z.strictObject(fields)).min(1),
 });
-export const draft = z.strictObject({
-  action: z.enum([
-    "inspect",
-    "undo",
-    "discard",
-    "clear_marks",
-    "undo_marks",
-    "preview_save",
-  ]),
-  groups: z.array(id).optional(),
-});
 export const editSchemas = {
   edit_graph: editGraph,
   update_objects: updateObjects,
   draw_vector: vector,
   annotate,
-  draft,
 };
 export type Change = Extract<
   CanvasRequest["command"],
@@ -140,10 +128,10 @@ function properties({
     throw Error("Duplicate widget input.");
   return { ...other, initial };
 }
-function validate(edit: DraftCommand): DraftCommand {
+function validate(edit: GraphEdit): GraphEdit {
   const { groups, ...command } = edit;
   return {
-    ...draftCommand.parse(command),
+    ...graphEdit.parse(command),
     ...(groups?.length ? { groups } : {}),
   };
 }
@@ -227,28 +215,6 @@ export function prepare(
       return { action: "marks", edit: annotate.parse(raw) };
     case "draw_vector":
       return { action: "marks", edit: vector.parse(raw) };
-    case "draft": {
-      const { action, groups = [] } = draft.parse(raw);
-      if (groups.length && action !== "preview_save")
-        throw Error("Only preview_save accepts groups.");
-      if (action === "inspect")
-        return { action: "inspect", targets: [], option: "" };
-      if (action === "undo" || action === "discard")
-        return { action: "graph", edit: { action } };
-      return {
-        action: "marks",
-        edit: {
-          action:
-            action === "clear_marks"
-              ? "clear"
-              : action === "undo_marks"
-                ? "undo"
-                : "preview_save",
-          groups,
-          parts: [],
-        },
-      };
-    }
   }
 }
 
@@ -256,16 +222,13 @@ export function prepare(
 // writes before placement so completion order cannot choose a winner.
 export function mergeChanges(changes: Change[]): Change {
   if (changes.length === 1) return changes[0];
-  const updates = new Map<
-    string,
-    NonNullable<DraftCommand["updates"]>[number]
-  >();
-  const moved = new Map<string, NonNullable<DraftCommand["move"]>[number]>();
+  const updates = new Map<string, NonNullable<GraphEdit["updates"]>[number]>();
+  const moved = new Map<string, NonNullable<GraphEdit["move"]>[number]>();
   const marked = new Set<string>();
   const put = new Set<string>(),
     removed = new Set<string>(),
     marks: DrawingCommand[] = [];
-  const graph: DraftCommand = {
+  const graph: GraphEdit = {
     action: "update",
     nodes: [],
     links: [],
@@ -277,12 +240,13 @@ export function mergeChanges(changes: Change[]): Change {
     );
   }
   function history(): never {
-    throw Error("Draft history commands require a separate response.");
+    throw Error("Clear temporary drawings in a separate response.");
   }
   for (const command of changes) {
     if (command.action === "marks") {
       const drawing = command.edit;
-      if (!["put", "edit", "remove"].includes(drawing.action)) history();
+      if (!["put", "edit", "remove", "clear"].includes(drawing.action))
+        history();
       for (const id of drawing.groups) {
         if (marked.has(id)) conflict(id);
         marked.add(id);
@@ -291,7 +255,7 @@ export function mergeChanges(changes: Change[]): Change {
       continue;
     }
     const e = command.edit;
-    if (e.action !== "update") history();
+
     for (const n of [...(e.nodes ?? []), ...(e.links ?? [])]) {
       if (put.has(n.id)) conflict(n.id);
       put.add(n.id);

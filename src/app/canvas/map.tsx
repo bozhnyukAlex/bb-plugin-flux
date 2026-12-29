@@ -8,11 +8,10 @@ import type { Ink } from "../annotations/use-annotations";
 import { BrowserWindow } from "../browser/browser-window";
 import { Tool } from "../components/tool";
 import type { CanvasChannel } from "../live/channel";
-import { DraftControls } from "../live/draft-controls";
 import { guideOverlay, useGuide } from "../live/guide";
 import type { useWidgets } from "../widgets/use-widgets";
 import { Widget } from "../widgets/widget";
-import { halfHeight, halfWidth } from "./geometry";
+import { halfWidth, halfHeight } from "./geometry";
 import { InsideBadge, Tile } from "./nodes/tile";
 import { type Level, useCamera } from "./use-camera";
 import { interactiveTarget, useGestures } from "./use-gestures";
@@ -39,7 +38,7 @@ type Props = {
 export function MapView({
   ink,
   channel,
-  widgets: savedWidgets,
+  widgets,
   fitRequest,
   covered,
   threadId,
@@ -53,8 +52,6 @@ export function MapView({
   select,
   send,
 }: Props) {
-  const { draft } = ink;
-  const widgets = draft.preview;
   const grid = useId(),
     glow = useId();
   const [transition] = useState(play ? level.direction : undefined);
@@ -71,7 +68,7 @@ export function MapView({
     visible,
     counts,
     routes: ink.view.network.routes,
-    draft: !!draft.patch,
+
     roomForNotes: ink.visible.some((a) =>
       a.parts.some((p) => p.kind === "note" && p.target),
     ),
@@ -110,37 +107,15 @@ export function MapView({
     covered,
   });
 
-  const replaced = new Set([
-    ...(draft.patch?.drop ?? []),
-    ...(draft.patch?.nodes ?? []).map((n) => n.id),
-  ]);
-  // Keep the original SVG paint order even for removed or replaced nodes.
-  const originals = draft.patch
-    ? draft.base.nodes.filter(
-        (n) => n.parent === level.id && !savedWidgets.hidden.has(n.id),
-      )
-    : [];
-  const paint = [...originals.filter((n) => replaced.has(n.id)), ...nodes];
-  if (originals.length) {
-    const order = new Map(originals.map((n, i) => [n.id, i]));
-    paint.sort(
-      (a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity),
-    );
-  }
   const focus = selected ? byId.get(selected) : undefined;
-  function routes(
-    links: Scene["links"],
-    items: typeof byId,
-    original: boolean,
-  ) {
-    const widgets = original ? savedWidgets : draft.preview;
+  function routes(links: Scene["links"], items: typeof byId) {
     return links.map((l) => {
       const a = items.get(l.from),
         b = items.get(l.to);
       if (!a || !b || widgets.hidden.has(l.id)) return null;
       return (
         <g
-          data-link={original ? undefined : l.id}
+          data-link={l.id}
           data-private={
             a.kind === "browser" || b.kind === "browser" || undefined
           }
@@ -158,24 +133,15 @@ export function MapView({
           }
         >
           <Wire
-            edge={(original ? draft.source.network : network).routes.get(l.id)!}
+            edge={network.routes.get(l.id)!}
             b={widgets.render(b)}
             link={widgets.render(l)}
-            play={play && !original}
+            play={play}
           />
         </g>
       );
     });
   }
-  const saved = draft.patch
-    ? camera.overview(
-        originals,
-        draft.source.network.routes,
-        ink.original.some((a) =>
-          a.parts.some((p) => p.kind === "note" && p.target),
-        ),
-      )
-    : undefined;
   const pitch = 28 * cam.k * Math.max(1, Math.ceil(0.5 / cam.k));
   return (
     <div
@@ -210,7 +176,7 @@ export function MapView({
         <defs>
           <pattern
             id={grid}
-            data-saved-grid={saved && JSON.stringify(saved)}
+
             width={pitch}
             height={pitch}
             patternUnits="userSpaceOnUse"
@@ -240,50 +206,17 @@ export function MapView({
           }}
         >
           <g
-            data-original-position={
-              saved && `translate(${saved.x} ${saved.y}) scale(${saved.k})`
-            }
             transform={
               "translate(" + cam.x + " " + cam.y + ") scale(" + cam.k + ")"
             }
           >
-            {/* Preserve the original paint order at crossings for regular BB
-                captures. Only an opted-in voice capture sees draft routes. */}
-            {draft.patch && (
-              <g data-original="" display="none">
-                {routes(
-                  draft.base.links,
-                  new Map(originals.map((n) => [n.id, n])),
-                  true,
-                )}
-              </g>
-            )}
-            <g data-draft={draft.patch ? true : undefined}>
-              {routes(s.links, byId, false)}
-            </g>
-            {paint.map((n) => {
-              const original = replaced.has(n.id) && n !== byId.get(n.id);
-              const widgets = original ? savedWidgets : draft.preview;
-              const count = original
-                ? draft.base.nodes.filter((child) => child.parent === n.id)
-                    .length
-                : counts.get(n.id);
+            {routes(s.links, byId)}
+            {nodes.map((n) => {
+              const count = counts.get(n.id);
               return (
                 <g
-                  key={original ? "saved:" + n.id : n.id}
-                  data-original={original || undefined}
-                  display={original ? "none" : undefined}
-                  data-node={original ? undefined : n.id}
-                  data-draft={(!original && replaced.has(n.id)) || undefined}
-                  data-original-position={
-                    draft.changed.has(n.id) && draft.source.nodes.has(n.id)
-                      ? "translate(" +
-                        draft.source.nodes.get(n.id)!.x +
-                        " " +
-                        draft.source.nodes.get(n.id)!.y +
-                        ")"
-                      : undefined
-                  }
+                  key={n.id}
+                  data-node={n.id}
                   opacity={guide.opacity(n.id)}
                   data-private={n.kind === "browser" || undefined}
                   data-bound-text={widgets.hasText(n.id) || undefined}
@@ -317,21 +250,15 @@ export function MapView({
                     }
                   }}
                 >
-                  {draft.changed.has(n.id) && (
-                    <rect
-                      data-decoration=""
-                      x={-halfWidth(n)}
-                      y={-halfHeight(n)}
-                      width={2 * halfWidth(n)}
-                      height={2 * halfHeight(n)}
-                      fill="none"
-                      stroke="#88efdd"
-                      strokeDasharray="5 6"
-                      strokeOpacity=".65"
-                      rx={14}
-                      pointerEvents="none"
-                    />
-                  )}
+                  <rect
+                    data-decoration=""
+                    x={-halfWidth(n)}
+                    y={-halfHeight(n)}
+                    width={2 * halfWidth(n)}
+                    height={2 * halfHeight(n)}
+                    fill="none"
+                    pointerEvents="none"
+                  />
                   {n.kind === "widget" ? (
                     <Widget
                       node={n}
@@ -343,7 +270,7 @@ export function MapView({
                     <Tile
                       item={widgets.render(n)}
                       active={selected === n.id}
-                      play={play && !original}
+                      play={play}
                     />
                   )}
                   {n.kind === "browser" && visibleTab && (
@@ -368,40 +295,16 @@ export function MapView({
             {guideOverlay(guide, byId, s, network.routes, cam.k, play)}
           </g>
         </g>
-        {draft.patch && ink.original.length > 0 && (
-          <g data-original="" display="none">
-            <AnnotationLayer
-              play={false}
-              ink={{
-                ...ink,
-                view: draft.source,
-                visible: ink.original,
-                saved: ink.original,
-                drafts: [],
-              }}
-              cam={saved!}
-              size={camera.size}
-              routes={draft.source.network.routes}
-              nodes={draft.source.nodes}
-            />
-          </g>
-        )}
-        <g data-draft={draft.patch ? true : undefined}>
-          <AnnotationLayer
-            play={play}
-            ink={ink}
-            cam={cam}
-            size={camera.size}
-            routes={network.routes}
-            nodes={byId}
-          />
-        </g>
+        <AnnotationLayer
+          play={play}
+          ink={ink}
+          cam={cam}
+          size={camera.size}
+          routes={network.routes}
+          nodes={byId}
+        />
       </svg>
-      {draft.present ? (
-        <DraftControls draft={draft} />
-      ) : (
-        <AnnotationControls ink={ink} />
-      )}
+      <AnnotationControls ink={ink} />
       {guide.display}
       <div className="flux-zoom">
         <Tool

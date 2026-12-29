@@ -68,7 +68,7 @@ function openAI(
       name: "tasks",
       parameters: toolParameters(taskCommand, live),
       description:
-        "External BB agents. They cannot see this tab or create local drafts. Use annotate yourself for annotations. list shows BB tasks. Read each materialId via memory. All other actions change real BB threads. start launches one new agent with prompt, optional short title and map ID targets. Returns immediately with a run ID. send_message starts more work in an existing thread using run and prompt. stop by run only on request. Only delegated threads are controllable. Search memory for interim and final materials. If acknowledgement is lost check list first.",
+        "External BB agents. They cannot see this tab. Use annotate yourself for annotations. list shows BB tasks. Read each materialId via memory. All other actions change real BB threads. start launches one new agent with prompt, optional short title and map ID targets. Returns immediately with a run ID. send_message starts more work in an existing thread using run and prompt. stop by run only on request. Only delegated threads are controllable. Search memory for interim and final materials. If acknowledgement is lost check list first.",
     });
   else if (work === "memory")
     tools.push({

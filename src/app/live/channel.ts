@@ -5,29 +5,30 @@ import {
   type FromCanvas,
 } from "../../shared/conversation";
 import type { Positions } from "../../shared/layout/plan";
-import type { DraftCommand } from "../../shared/scene";
+import type { GraphEdit } from "../../shared/scene";
 import { memorySource, type Rights, type Workspace } from "../../shared/work";
 
 type WorkCommand = Extract<
   CanvasRequest["command"],
   { action: "memory" | "tasks" }
 >;
+type Result = {
+  info?: object;
+  image?: () => Promise<string>;
+  review?: () => string[];
+  commit?: boolean;
+  navigate?: boolean;
+};
 type View = {
   key: string;
   context: { selected?: string | null; [key: string]: unknown };
   title?: (id: string) => string | undefined;
   details: () => object;
-  place?: (edit: DraftCommand) => Promise<Positions> | undefined;
+  place?: (edit: GraphEdit) => Promise<Positions> | undefined;
   run: (
     command: Exclude<CanvasRequest["command"], WorkCommand>,
     positions?: Positions,
-  ) => {
-    info?: object;
-    image?: () => Promise<string>;
-    review?: () => string[];
-    commit?: boolean;
-    navigate?: boolean;
-  };
+  ) => Result | Promise<Result>;
   pause: () => void;
   progress: (audible: boolean) => void;
   cancelCamera: () => void;
@@ -231,7 +232,7 @@ export class CanvasChannel {
       }
       if (command.action === "snapshot" && !this.images)
         throw Error("Snapshots disabled.");
-      const draftVersion = this.view.context.draftVersion;
+      const sceneRevision = this.view.context.sceneRevision;
       const placement =
         command.action === "graph"
           ? this.view.place?.(command.edit)
@@ -240,10 +241,12 @@ export class CanvasChannel {
       if (this.closed) return;
       if (
         version !== this.version ||
-        draftVersion !== this.view.context.draftVersion
+        sceneRevision !== this.view.context.sceneRevision
       )
         throw Error("Stale layout. Inspect the new view.");
-      const result = this.view.run(command, positions);
+      const operation = this.view.run(command, positions);
+      const result = operation instanceof Promise ? await operation : operation;
+      if (this.closed) return;
       if (result.commit) {
         const committed = await new Promise<boolean>((finish) => {
           this.commits.set(id, finish);
@@ -255,17 +258,21 @@ export class CanvasChannel {
             "Confirmation interrupted. Check the current view before repeating an action.",
           );
       }
+      const appliedVersion =
+        result.navigate && version + 1 === this.version
+          ? this.version
+          : version;
       const feedback: { warnings?: string[]; reviewError?: string } = {};
       try {
         if (result.review) {
-          if (version !== this.version)
+          if (appliedVersion !== this.version)
             throw Error("View changed before drawing review.");
           feedback.warnings = result.review();
         }
         const automatic = this.images && feedback.warnings?.length;
         if (result.image && (command.action === "snapshot" || automatic)) {
           const frame = await result.image();
-          if (version !== this.version)
+          if (appliedVersion !== this.version)
             throw Error(
               "View changed during snapshot. Request a new snapshot.",
             );

@@ -18,7 +18,7 @@ import { Tile } from "./canvas/nodes/tile";
 import { colors } from "./canvas/palette";
 import { Button } from "./components/ui/button";
 import { FragmentPreview } from "./fragment-preview";
-import type { MapDraft } from "./live/use-map-draft";
+import type { MapData } from "./live/view";
 import { WidgetDefaults, WidgetThumbnail } from "./widgets/preview";
 
 function Thumbnail({ entry, play }: { entry: Template; play: boolean }) {
@@ -328,7 +328,8 @@ type Props = {
   illustrations: Annotation[];
   sample: Template;
   choose: (t: Template) => void;
-  draft: MapDraft;
+  base: import("../shared/scene").Scene;
+  view: MapData;
   active?: Item;
   play: boolean;
   report: (e: unknown) => void;
@@ -339,7 +340,8 @@ export function NodeGallery({
   illustrations,
   sample,
   choose,
-  draft,
+  base,
+  view,
   active,
   play,
   report,
@@ -394,10 +396,10 @@ export function NodeGallery({
     try {
       const included = new Set(ids);
       for (const id of included) {
-        const n = draft.source.nodes.get(id);
+        const n = view.nodes.get(id);
         if (n?.kind !== "widget") continue;
         for (const b of n.bindings ?? []) {
-          const l = draft.source.links.get(b.target);
+          const l = view.links.get(b.target);
           if (l) {
             included.add(l.from);
             included.add(l.to);
@@ -406,10 +408,10 @@ export function NodeGallery({
       }
       ids = [...included];
       const t = captureTemplate(
-        draft.base,
-        draft.source,
+        base,
+        view,
         ids,
-        ids.length === 1 ? draft.source.nodes.get(ids[0])!.title : "Fragment",
+        ids.length === 1 ? view.nodes.get(ids[0])!.title : "Fragment",
         "My templates",
         "user_" + crypto.randomUUID(),
       );
@@ -495,7 +497,7 @@ export function NodeGallery({
             ))}
           </select>
         )}
-        {active && draft.source.nodes.has(active.id) && (
+        {active && view.nodes.has(active.id) && (
           <Button
             size="sm"
             variant="outline"
@@ -535,7 +537,7 @@ export function NodeGallery({
               {fromSelection && active && (
                 <details>
                   <summary>Include objects ({selection.length})</summary>
-                  {[...draft.source.nodes.values()].map((n) => (
+                  {[...view.nodes.values()].map((n) => (
                     <label key={n.id}>
                       <input
                         type="checkbox"

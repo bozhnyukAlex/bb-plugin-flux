@@ -2,11 +2,11 @@ import { expect, test, vi } from "vitest";
 
 import { fit } from "../../src/app/canvas/geometry";
 import { CanvasChannel } from "../../src/app/live/channel";
-import { reviewLayout } from "../../src/app/live/map-draft";
+import { reviewLayout } from "../../src/app/live/review";
 import { mapView } from "../../src/app/live/view";
 import { presentation } from "../../src/app/widgets/state";
 import type { FromCanvas } from "../../src/shared/conversation";
-import { propose } from "../../src/shared/draft";
+import { planEdit } from "../../src/shared/edit";
 import {
   bounds,
   caption,
@@ -18,8 +18,8 @@ import { layoutPlan, plan, positions } from "../../src/shared/layout/plan";
 import { intersects, routeGraph } from "../../src/shared/layout/routing";
 import {
   apply,
-  draftCommand,
   empty,
+  graphEdit,
   type Item,
   type Link,
   type Scene,
@@ -36,11 +36,11 @@ function view(scene: Scene) {
   });
 }
 function update(scene: Scene, changes: object) {
-  const edit = draftCommand.parse({ action: "update", ...changes });
+  const edit = graphEdit.parse({ action: "update", ...changes });
   const v = view(scene);
   const p = plan.parse(layoutPlan(v, edit));
   const locations = positions.parse(place(p));
-  const proposal = propose(scene, scene, v, undefined, edit, locations);
+  const proposal = planEdit(scene, v, undefined, edit, locations);
   expect(apply(scene, proposal.patch)).toEqual({
     ...proposal.scene,
     rev: scene.rev + 1,
@@ -208,7 +208,7 @@ test("absolute overlap warns without moving nodes, malformed placements and cycl
     { x: 1, y: 2, placement: { relativeTo: "a", side: "below" } },
   ])
     expect(() =>
-      draftCommand.parse({
+      graphEdit.parse({
         action: "update",
         nodes: [{ ...booking.nodes![0], ...n }],
       }),
@@ -271,7 +271,7 @@ test("long captions wrap without truncating, table column ports keep their row",
   }).routes.get("pay")!;
   expect(r.points[0]).toEqual({ x: 199, y: 38.5 });
 });
-test("a late layout response cannot overwrite a more recent local draft", async () => {
+test("a late layout response cannot overwrite a newer scene revision", async () => {
   const sent: FromCanvas[] = [];
   const channel = new CanvasChannel((m) => sent.push(m), "map", vi.fn());
   let finish!: () => void;
@@ -280,7 +280,7 @@ test("a late layout response cannot overwrite a more recent local draft", async 
   });
   const current = {
     key: "map",
-    context: { draftVersion: 1 },
+    context: { sceneRevision: 1 },
     details: () => ({}),
     run: vi.fn(() => ({})),
     place: () => deferred,
@@ -295,7 +295,7 @@ test("a late layout response cannot overwrite a more recent local draft", async 
     version: 1,
     command: { action: "graph", edit: booking },
   });
-  channel.bind({ ...current, context: { draftVersion: 2 } });
+  channel.bind({ ...current, context: { sceneRevision: 2 } });
   finish();
   await pending;
   expect(current.run).not.toHaveBeenCalled();

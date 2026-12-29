@@ -389,7 +389,7 @@ test.each(["reply", "interrupt", "close"])(
         bridge.event({ type: "input_audio_buffer.speech_started" });
         channel.interrupt();
       } else {
-        channel.bind({ ...view, context: { draft: true } });
+        channel.bind({ ...view, context: { sceneRevision: 7 } });
         channel.confirm(request.id);
       }
       await done;
@@ -398,7 +398,10 @@ test.each(["reply", "interrupt", "close"])(
       else {
         const output = write.mock.calls[0][0].item.output;
         if (end === "reply") {
-          expect(JSON.parse(output)).toMatchObject({ ok: true, draft: true });
+          expect(JSON.parse(output)).toMatchObject({
+            ok: true,
+            sceneRevision: 7,
+          });
           expect(write).toHaveBeenCalledTimes(2);
         } else {
           expect(output).toContain("Outcome unknown");
@@ -589,7 +592,7 @@ test.each([true, false])(
     const shape = (s: unknown) =>
       JSON.stringify({
         action: "put",
-        groups: ["draft"],
+        groups: ["sample"],
         parts: [{ ...streams, layers: [{ id: "l", shapes: [s] }] }],
       });
     const bad = await reject(

@@ -1,9 +1,12 @@
 import { experimental_useTabVisible } from "@get-bb/plugin-sdk/app";
+import { useRpc } from "@get-bb/plugin-sdk/app";
 import { useCallback, useRef, useState } from "react";
 
+import type { rpcContract } from "../server";
 import type { HistoryStep } from "../server/history";
-import { propose } from "../shared/draft";
+import { planEdit } from "../shared/edit";
 import { demo } from "../shared/examples/demo";
+import { layoutPlan } from "../shared/layout/plan";
 import { builtins, type Template } from "../shared/library/catalog";
 import { instantiate } from "../shared/library/instantiate";
 import { empty, type Item } from "../shared/scene";
@@ -16,7 +19,7 @@ import { Icon } from "./components/ui/icon";
 import { NodeGallery } from "./gallery";
 import { ConversationDock } from "./live/dock";
 import { useConversation } from "./live/use-conversation";
-import { useMapDraft } from "./live/use-map-draft";
+import { mapView } from "./live/view";
 import { useScene } from "./use-scene";
 import { useSpeech } from "./use-speech";
 import { useVoice, VoiceControls } from "./voice/voice";
@@ -55,33 +58,19 @@ function Board({ threadId }: { threadId: string }) {
   });
   const widgets = useWidgets(scene?.nodes ?? []);
 
-  const draft = useMapDraft(
-    scene ?? empty,
-    level.id,
-    widgets,
-    call.canvas,
-    send,
-  );
-  const ink = useAnnotations(
-    draft.scene,
-    level.id ?? "",
-    draft,
-    call.canvas,
-    send,
-  );
+  const rpc = useRpc<typeof rpcContract>();
+  const base = scene ?? empty;
+  const view = mapView(base, level.id, widgets);
+  const ink = useAnnotations(base, level.id ?? "", view, call.canvas, send);
   function step(direction: HistoryStep["direction"]) {
     host.current?.focus({ preventScroll: true });
-    if (draft.patch) {
-      if (direction === "undo" && !draft.busy) draft.manual({ action: "undo" });
-      return;
-    }
     void send(direction);
   }
   const parent = scene?.nodes.find((n) => n.id === level.id);
-  const children = draft.scene.nodes.filter((n) => n.parent === level.id);
+  const children = base.nodes.filter((n) => n.parent === level.id);
   const tables =
     children.length > 0 && children.every((n) => n.kind === "table");
-  const active = draft.scene.nodes.find(
+  const active = base.nodes.find(
     (n) => n.id === selected && n.parent === level.id,
   );
   const work = useWork({
@@ -94,17 +83,10 @@ function Board({ threadId }: { threadId: string }) {
     ink,
   });
   async function insert() {
-    if (!scene || !sample || draft.present) return;
+    if (!scene || !sample) return;
     const edit = instantiate(sample, "item_" + crypto.randomUUID());
-    const positions = await draft.place(edit);
-    const { patch } = propose(
-      scene,
-      scene,
-      draft.source,
-      level.id,
-      edit,
-      positions,
-    );
+    const positions = await rpc.call("layout", layoutPlan(view, edit));
+    const { patch } = planEdit(scene, view, level.id, edit, positions);
     if (!(await send(patch))) return;
     select(edit.nodes![0].id);
     fitAll((i) => i + 1);
@@ -112,7 +94,7 @@ function Board({ threadId }: { threadId: string }) {
     host.current?.focus({ preventScroll: true });
   }
   async function update(item: Item) {
-    if (!scene || draft.present || !active || item.id !== active.id) return;
+    if (!scene || !active || item.id !== active.id) return;
     const next = {
       ...item,
       x: active.x,
@@ -226,19 +208,18 @@ function Board({ threadId }: { threadId: string }) {
             <Tool
               icon="Undo"
               title={isMac ? "Undo · ⌘Z" : "Undo · Ctrl+Z"}
-              disabled={draft.busy || (!draft.patch && !scene?.canUndo)}
+              disabled={!scene?.canUndo}
               action={() => step("undo")}
             />
             <Tool
               icon="Redo"
               title={isMac ? "Redo · ⇧⌘Z" : "Redo · Ctrl+Shift+Z"}
-              disabled={!!draft.patch || !scene?.canRedo}
+              disabled={!scene?.canRedo}
               action={() => step("redo")}
             />
             <Tool
               icon="Shapes"
               title="Node gallery"
-              disabled={draft.present}
               action={() => choose(builtins.find((t) => t.id === "agent")!)}
             />
           </>
@@ -287,21 +268,19 @@ function Board({ threadId }: { threadId: string }) {
             key={level.id ?? ""}
             level={level}
             navigate={navigate}
-            s={draft.scene}
+            s={base}
             svg={svg}
             play={play && visible}
             selected={active?.id}
             select={select}
             send={async (edit) => {
               host.current?.focus({ preventScroll: true });
-              if (draft.patch) draft.drag(edit);
-              else await send(edit);
+              await send(edit);
             }}
           />
         )}
         {scene &&
-          !draft.present &&
-          !draft.scene.nodes.length &&
+          !base.nodes.length &&
           !sample &&
           !call.canvas &&
           !ink.visible.length && (
@@ -325,7 +304,8 @@ function Board({ threadId }: { threadId: string }) {
             illustrations={ink.visible}
             report={report}
             active={active}
-            draft={draft}
+            base={base}
+            view={view}
             add={insert}
             update={update}
             sample={sample}
@@ -370,7 +350,7 @@ function Board({ threadId }: { threadId: string }) {
                       ? "Drag the title bar to move. Drag the bottom-right corner to resize."
                       : active.kind === "widget"
                         ? "Undo edits the map. ↻ resets this widget."
-                        : draft.preview.render(active).detail}
+                        : widgets.render(active).detail}
                   </small>
                 </>
               ) : tables ? (

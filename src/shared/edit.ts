@@ -1,8 +1,7 @@
 import { destination, type Positions } from "./layout/plan";
 import {
   apply,
-  checkRevision,
-  type DraftCommand,
+  type GraphEdit,
   type Item,
   type Link,
   type Patch,
@@ -75,16 +74,13 @@ function difference(base: Scene, next: Scene) {
   return { patch, impact };
 }
 
-export type MapChange = ReturnType<typeof propose>;
-export function propose(
-  base: Scene,
+export function planEdit(
   current: Scene,
   view: Projection,
   parent: string | undefined,
-  edit: DraftCommand,
+  edit: GraphEdit,
   positions: Positions = [],
 ) {
-  checkRevision(current, base.rev);
   const { nodes = [], links = [], move = [], drop = [], updates = [] } = edit;
   const moved = new Set(move.map((n) => n.id));
   const ids = [
@@ -103,13 +99,9 @@ export function propose(
   )
     throw Error("Use each ID only once per update.");
   const reserved = new Set(
-    [
-      ...base.nodes,
-      ...base.links,
-      ...current.nodes,
-      ...current.links,
-      ...(base.annotations ?? []),
-    ].map((o) => o.id),
+    [...current.nodes, ...current.links, ...(current.annotations ?? [])].map(
+      (o) => o.id,
+    ),
   );
   const removed = new Set(drop);
   const added = new Set(nodes.map((n) => n.id));
@@ -122,7 +114,7 @@ export function propose(
     return old;
   };
   const computed = new Map(positions.map((p) => [p.id, p]));
-  function locate(n: NonNullable<DraftCommand["move"]>[number]) {
+  function locate(n: NonNullable<GraphEdit["move"]>[number]) {
     const target = destination(n);
     const point =
       target && "x" in target
@@ -217,42 +209,5 @@ export function propose(
     )
   )
     throw Error("Cannot remove private or hidden objects.");
-  const { patch, impact } = difference(base, next);
-  // Canonicalize through the same operation as Accept, including paint order.
-  const scene = { ...apply(base, patch), rev: base.rev };
-  return { scene, patch, impact };
-}
-
-export type DraftBook = { version: number; steps: MapChange[] };
-export const initialDraft: DraftBook = { version: 0, steps: [] };
-export function advance(
-  book: DraftBook,
-  base: Scene,
-  view: Projection,
-  parent: string | undefined,
-  edit: DraftCommand,
-  positions: Positions = [],
-): DraftBook {
-  const { steps, version } = book;
-  const last = steps.at(-1);
-  if (edit.action !== "update") {
-    if (Object.values(edit).some((v) => Array.isArray(v) && v.length))
-      throw Error("No edits allowed with " + edit.action + ".");
-    if (!last) throw Error("No map draft on this level.");
-    if (edit.action === "discard") return { version: version + 1, steps: [] };
-  }
-  if (last && last.patch.rev !== base.rev)
-    throw Error("Map changed. Discard the stale draft first.");
-  if (edit.action === "undo")
-    return { version: version + 1, steps: steps.slice(0, -1) };
-  const next = propose(
-    base,
-    last?.scene ?? base,
-    view,
-    parent,
-    edit,
-    positions,
-  );
-  const changed = Object.values(next.impact).some((v) => v.length);
-  return { version: version + 1, steps: changed ? [...steps, next] : [] };
+  return { scene: next, ...difference(current, next) };
 }

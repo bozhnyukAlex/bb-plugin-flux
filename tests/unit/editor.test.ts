@@ -36,7 +36,6 @@ test("strict and realtime tools expose small template references, excluding old 
       "update_objects",
       "draw_vector",
       "annotate",
-      "draft",
     ]);
     expect(JSON.stringify(tools)).not.toContain('"diagram"');
     expect(JSON.stringify(tools[0])).not.toContain('"layers"');
@@ -124,9 +123,9 @@ test("compatible fields coalesce and conflicts reject the whole change with the 
   expect(() =>
     mergeChanges([a, op("edit_graph", { drop: ["guest"] })]),
   ).toThrow("guest");
-  expect(() => mergeChanges([a, op("draft", { action: "undo" })])).toThrow(
-    /history/,
-  );
+  expect(() =>
+    op("annotate", { action: "preview_save", groups: [], parts: [] }),
+  ).toThrow();
   expect(() =>
     mergeChanges([c, update({ placement: { x: 0, y: 0 } })]),
   ).toThrow("guest");

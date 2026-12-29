@@ -52,7 +52,7 @@ Open **Settings → Installed plugins → Flux** in BB or use the settings butto
 | Call mode | What the assistant can do |
 | --- | --- |
 | **Audio only** (default) | Talk without access to the canvas, memory or BB tasks. |
-| **Canvas** | Navigate, draw drafts, read and save map memory and see linked task status. |
+| **Canvas** | Navigate, edit the shared map, read and save map memory and see linked task status. |
 | **Canvas + BB** | Use all canvas features and start, message or stop dedicated BB agents. |
 
 On the map, check the mode next to **Voice**, then click it to start talking. Without a key, this button opens Flux settings. Allow microphone access and speak when you see **Listening**. The assistant speaks Russian by default and can switch languages. You can interrupt mid-answer.
@@ -61,36 +61,33 @@ With either canvas mode, try “Show the path from the client to the cache”, �
 
 ### Canvas tools
 
-Both providers use the same six tools. `canvas` navigates the map and searches or describes templates. `edit_graph` inserts objects or fragments, connects them and proposes deletions. `update_objects` changes fields and positions, `draw_vector` makes standalone or attached artwork, `annotate` adds temporary marks and `draft` controls review and undo. Previously saved diagram drawings still open.
+Both providers use the same five canvas tools. `canvas` navigates the map and searches or describes templates. `edit_graph` inserts objects or fragments, connects them and deletes branches. `update_objects` changes fields and positions, `draw_vector` makes standalone or attached artwork, `annotate` adds shared or temporary marks. Previously saved diagram drawings still open.
 
-**Parallel tool calls** is on by default for GPT-Live. Tools in one response observe the same starting view. Use a single graph operation for dependent objects or wait for the next response. Compatible changes are placed together in one draft step. Conflicting edits to a field or deletion and update of the same object reject the group. Independent BB tasks have their own results and may continue after an interruption. Disable parallel calls to process GPT-Live tools sequentially.
+**Parallel tool calls** is on by default for GPT-Live. Tools in one response observe the same starting view. Use a single graph operation for dependent objects or wait for the next response. Compatible changes are placed together in one undo step. Conflicting edits to a field or deletion and update of the same object reject the group. Independent BB tasks have their own results and may continue after an interruption. Disable parallel calls to process GPT-Live tools sequentially.
 
 ### Try a change to the map
 
 With map sharing enabled, try “Draw the booking process, then put payment below the reservation.” Each step can be moved independently. Flux places new groups automatically, keeps existing positions and can place a step relative to another one or at an exact center. Drag a step to adjust it. Connected lines, direction arrows and labels follow the edit.
 
-In voice mode, ask Flux to change a saved object, reroute a connection or remove a branch. The local map draft lists affected objects, nested levels, links, saved drawings and widget bindings. Undo reverts one proposal. Discard cancels the draft. Accept publishes all steps together, so one shared Undo restores the previous map. If another tab changes the map first, the list stays visible but Accept is disabled.
-
-Temporary drawings are separate. You can clear them or save selected groups after reviewing the map. Regular BB snapshots always use the saved map.
+Map edits and drawings are saved immediately in shared history. A single undo restores removed branches, links, annotations and bindings. Invalid edits leave the map unchanged. Ask for temporary markup during an explanation to keep it out of history and ordinary BB snapshots.
 
 ### Draw during a call
 
-With map sharing on, try “Draw a thick red outline around the gateway and put Redis in a blue box”. Point to a mark and ask “Make just this one dotted”. Interrupting stops pending steps. Completed drawings remain in this tab after the call.
+With map sharing on, try “Draw a thick red outline around the gateway and put Redis in a blue box”. Point to a mark and ask “Make just this one dotted”. Interrupting stops pending steps. Shared drawings remain on the map. Temporary drawings disappear when the call ends.
 
 - Choose a color, thickness, opacity, glow or line pattern. Ask for a hand-drawn outline, ellipse, box, brackets, underline, highlight, cross or cloud.
 - Sketch a decision with a diamond, a database with a cylinder and different colors for each branch. Proposed connections use dashed lines. Sketch paths never change which routes can be traced.
 - For a custom illustration, try “Draw a spinning sun and a blue cloud next to the client”, then “Make just the cloud pink”. Paths, shapes, gradients and text sit directly on the map. They pan and zoom with it. The map's animation controls also pause and resume these drawings.
 - Try “Draw a blue database with two teal query streams flowing in and one gold response coming out”. Flux includes six reusable dimensional symbols and animated paths. Packets move along the same curve as the line. In **Node gallery**, try **Query streams**, **Round trip**, **Handoff** and **Fan-out** to see how they work, or **Echo**, **Pendulum**, **Eclipse** and **Charging** for other motion ideas.
 - A numbered claim in a note needs a matching quotation from a visible card. Hover over the note to read the excerpt. A quotation confirms the words on the card. Illustrations are explanatory and do not verify measurements.
-- Drag a draft note or illustration to reposition it. Select a sketch or illustration and drag its bottom-right corner to resize it proportionally. Flux checks for clipping when the assistant draws or edits.
-- Click a drawing to highlight its group. **Discard** removes the selected group. Click the canvas to deselect. **Discard all** clears all drafts on this level in the current scenario. Draft undo and clear apply to the current level and scenario. Closing the tab discards drafts. Ordinary BB snapshots omit them.
-- Ask to save specific drawings or choose **Save**, review the selection and confirm **Save to map**. Only this click writes the selected groups to the shared map. Use the map's undo and redo controls across tabs. Click a saved drawing and choose **Remove…** to review its removal.
+- Drag a note or illustration to reposition it. Select a sketch or illustration and drag its bottom-right corner to resize it proportionally. Flux checks for clipping when the assistant draws or edits.
+- Select a drawing to remove it. Select a temporary drawing and click **Keep** to put it on the shared map. Use the map's undo and redo controls across tabs.
 
 ### Tasks and memory
 
 Open **Tasks and memory** in the top bar. Watch an existing BB thread from this project, optionally linked to the selected node. The tray shows BB status, pending input and the current plan step when available. Open the thread for details. Unwatching leaves the thread running.
 
-**Memory** stores searchable, versioned materials per map in Flux storage. You can add or correct a source, link a node and draft a note quoting the saved text. Tasks and memory stay outside map history. Deleting a material removes its versions. Previously saved drawings keep their quoted text. Agents can use `bb flux remember` and `bb flux memory`.
+**Memory** stores searchable, versioned materials per map in Flux storage. You can add or correct a source, link a node and add a note quoting the saved text. Tasks and memory stay outside map history. Deleting a material removes its versions. Previously saved drawings keep their quoted text. Agents can use `bb flux remember` and `bb flux memory`.
 
 In both canvas modes, voice updates include task and material counts and a reference to the latest material. The assistant can request the complete list of linked tasks, statuses and result references and can search, read and save materials on the current map.
 
@@ -102,7 +99,7 @@ Choose **Canvas + BB** to let the voice assistant start, continue and stop BB ta
 
 Call audio travels directly between the Flux panel and OpenAI over WebRTC. Your device needs a network that permits WebRTC to OpenAI. The BB server creates the session and uses a separate WebSocket for tool calls, results and snapshots. GPT-Live also sends audio copies to the server on this connection. Flux ignores these copies.
 
-With canvas access the model can search local templates across threads, read their names and parameter descriptions, and insert copies into the visible draft. Sharing sends a summary of the current level, selection, pointer, active scenarios and presentation. Map tools can read geometry, labels, links, diagram text, visible drafts and saved drawings, including child levels. Snapshots are off by default. **Allow canvas snapshots** sends an image of the visible map, including drafts, when the assistant requests one or Flux detects a drawing issue. **Audio only** never sends snapshots and preserves your preference for the next canvas call. Web pages, form entries and BB chat are excluded. Only share diagrams you can send to OpenAI. End the call to stop sharing.
+With canvas access the model can search local templates across threads, read their names and parameter descriptions, and insert copies into the shared map. Sharing sends a summary of the current level, selection, pointer, active scenarios and presentation. Map tools can read geometry, labels, links, diagram text, shared maps and saved drawings, including child levels. Snapshots are off by default. **Allow canvas snapshots** sends an image of the visible map, including temporary marks, when the assistant requests one or Flux detects a drawing issue. **Audio only** never sends snapshots and preserves your preference for the next canvas call. Web pages, form entries and BB chat are excluded. Only share diagrams you can send to OpenAI. End the call to stop sharing.
 
 Flux does not save call audio or full transcripts. When you allow delegation, task instructions and follow-up messages become part of BB threads. Material saved during a call stays on this map.
 

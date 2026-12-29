@@ -16,7 +16,7 @@ import {
 import type { rpcContract } from "../server";
 import type { BoardState, HistoryStep } from "../server/history";
 import { captureContract } from "../shared/capture";
-import { type Patch, type Scene } from "../shared/scene";
+import { apply, type Patch, scene as sceneSchema } from "../shared/scene";
 import { renderFrame } from "./canvas/snapshot";
 
 type SceneOptions = {
@@ -110,7 +110,10 @@ export function useScene({
   }, [canCapture, tickets, threadId, svg, rpc, report]);
   // Chain rapid shortcuts to the result of our previous edit. Keep the
   // original revision of a drag so it cannot overwrite a concurrent change.
-  function send(edit: Patch | HistoryStep["direction"], expected?: Scene) {
+  function send(
+    edit: Patch | HistoryStep["direction"],
+    actor: "voice" | "user" = "user",
+  ) {
     const previous = pending.current;
     const request = (async () => {
       const current = previous ? await previous : scene;
@@ -124,30 +127,27 @@ export function useScene({
               threadId,
               edit: { rev: current.rev, direction: edit },
             })
-          : await rpc.call("patch", { threadId, edit });
+          : await rpc.call("patch", { threadId, edit, actor });
       accept(next);
       return next;
     })()
       .catch(async (e) => {
         const current = await read().catch(report);
-        // A lost acknowledgement must not cause another draft commit.
-        if (
-          expected &&
-          current?.rev === expected.rev + 1 &&
-          JSON.stringify(current.nodes) === JSON.stringify(expected.nodes) &&
-          JSON.stringify(current.links) === JSON.stringify(expected.links)
-        )
-          return current;
-        // The write may have succeeded even if the response was lost.
+        // Confirm a lost reply only if the entire requested change is visible.
         if (
           typeof edit !== "string" &&
+          scene &&
           current &&
-          edit.addAnnotations?.length &&
-          edit.addAnnotations.every((a) =>
-            current.annotations?.some((saved) => saved.id === a.id),
+          current.rev === edit.rev + 1 &&
+          scene.rev === edit.rev
+        ) {
+          const expected = apply(scene, edit);
+          if (
+            JSON.stringify(expected) ===
+            JSON.stringify(sceneSchema.strip().parse(current))
           )
-        )
-          return current;
+            return current;
+        }
         report(e);
         return undefined;
       })

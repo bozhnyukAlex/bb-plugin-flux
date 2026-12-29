@@ -8,24 +8,13 @@ import {
   type Part,
   scenarioDefinition,
 } from "../../shared/annotations";
-import {
-  type DrawingBook as Book,
-  drawingGroup,
-  withoutSaved,
-} from "../../shared/drawing-draft";
-import type { Scene } from "../../shared/scene";
+import { planDrawings } from "../../shared/drawings";
+import { apply, type Patch, type Scene } from "../../shared/scene";
 import type { Point } from "../canvas/geometry";
 import type { CanvasChannel } from "../live/channel";
-import type { MapDraft } from "../live/use-map-draft";
+import type { MapData } from "../live/view";
 import type { useScene } from "../use-scene";
 import { positionArt, type Viewport } from "./layout";
-type Panel = {
-  scope: string;
-  focus?: string;
-  preview?: { rev: number; ids: string[]; remove?: string };
-};
-const empty: Book = { drafts: [], past: [] };
-
 // A legal SVG path can consist of a move alone. Check new commands in the
 // browser that will animate them, without invalidating older saved scenes.
 function checkMotion(parts: Part[]) {
@@ -55,14 +44,16 @@ function checkMotion(parts: Part[]) {
 export function useAnnotations(
   scene: Scene,
   level: string,
-  draft: MapDraft,
+  view: MapData,
   channel: CanvasChannel | undefined,
   send: ReturnType<typeof useScene>["send"],
 ) {
-  const { view } = draft;
-  const [books, store] = useState(new Map<string, Book>());
-  const [open, show] = useState<Panel>();
-  const [busy, setBusy] = useState(false);
+  const [ink, store] = useState<{
+    owner?: CanvasChannel;
+    scope: string;
+    items: Annotation[];
+  }>();
+  const [open, show] = useState<{ scope: string; focus: string }>();
   const cases = view.cases.flatMap((c) =>
     c.active ? [{ widget: c.id, label: c.active }] : [],
   );
@@ -73,8 +64,13 @@ export function useAnnotations(
       return [c.id, c.active, w?.kind === "widget" && scenarioDefinition(w)];
     }),
   ]);
-  const book = books.get(scope) ?? empty;
-  const { drafts, past } = book;
+  const active =
+    ink && ink.owner === channel && ink.scope === scope ? ink : undefined;
+  if (ink && !active) store(undefined);
+  const temporary =
+    active?.items.filter(
+      (a) => !scene.annotations?.some((b) => b.id === a.id),
+    ) ?? [];
   const panel = open?.scope === scope ? open : undefined;
   if (open && !panel) show(undefined);
   const problem = (a: Annotation) =>
@@ -84,212 +80,115 @@ export function useAnnotations(
   const saved = (scene.annotations ?? []).filter(
     (a) => describesCase(a, level, cases) && !problem(a),
   );
-  const original = draft.patch
-    ? (draft.base.annotations ?? []).filter(
-        (a) =>
-          describesCase(
-            a,
-            level,
-            draft.source.cases.flatMap((c) =>
-              c.active ? [{ widget: c.id, label: c.active }] : [],
-            ),
-          ) && !annotationError(a, draft.source.nodes, draft.source.links),
-      )
-    : saved;
-  const visible = [...saved, ...drafts.filter((a) => !problem(a))];
-  const manual = () => channel?.invalidate();
 
-  function replace(next: Book) {
-    store((previous) => new Map(previous).set(scope, next));
+  const visible = [...saved, ...temporary.filter((a) => !problem(a))];
+  const manual = () => channel?.invalidate();
+  function replace(items: Annotation[]) {
+    store({ owner: channel, scope, items });
     show(undefined);
   }
-  function change(next: Annotation[]) {
-    replace({ drafts: next, past: [...past, drafts] });
-  }
-  // Prepare every mark against one projection. Publish only after the
-  // entire set (including any accompanying graph change) has validated.
-  function prepare(
+  async function commit(
     commands: DrawingCommand[],
     viewport?: Viewport,
+    graph?: Patch,
     material?: { id: string; body: string },
   ) {
-    if (busy || draft.busy) throw Error("Saving drawings.");
     if (view.cases.some((c) => c.ambiguous))
       throw Error("Choose an unambiguous scenario.");
-    const groups: Annotation[] = [];
-    const next = new Map(drafts.map((d) => [d.id, d]));
-    for (const command of commands) {
-      if (command.action === "remove") {
-        if (
-          command.parts.length ||
-          command.changes ||
-          command.title ||
-          !command.groups.length
-        )
-          throw Error("Provide only drawing IDs to remove.");
-        for (const id of command.groups)
-          if (!next.delete(id)) throw Error("Unknown draft " + id);
-        continue;
-      }
-      const group = drawingGroup(command, {
-        view,
-        drafts,
-        saved,
-        level,
-        cases,
-        canQuote: (source, quote) => !!channel?.canQuote(source, quote),
-        material,
-      });
-      checkMotion(group.parts);
-      if (viewport) positionArt(group, [...visible, ...groups], view, viewport);
-      groups.push(group);
-    }
-    for (const group of groups) next.set(group.id, group);
-    const after = [...next.values()];
-    return {
-      groups,
-      apply: () => change(after),
-      undo: () => {
-        // A newer independent markup step owns its own history.
-        store((current) =>
-          current.get(scope)?.drafts === after
-            ? new Map(current).set(scope, book)
-            : current,
-        );
+    const result = planDrawings(commands, {
+      view,
+      saved,
+      temporary,
+      level,
+      cases,
+      material,
+      canQuote: (source, quote) => !!channel?.canQuote(source, quote),
+      position(a, others) {
+        checkMotion(a.parts);
+        if (viewport) positionArt(a, others, view, viewport);
       },
-    };
-  }
-  function run(
-    command: DrawingCommand,
-    viewport?: Viewport,
-    material?: { id: string; body: string },
-  ) {
-    const { action, groups, parts, changes, title } = command;
-    if (busy || draft.busy) throw Error("Saving drawings.");
-    if (action === "preview_save" && draft.patch)
-      throw Error("Accept or discard the map draft before saving drawings.");
-    if (action === "put" || action === "edit" || action === "remove") {
-      const batch = prepare([command], viewport, material);
-      batch.apply();
-      return batch.groups[0];
+    });
+    const patch =
+      graph || result.patch
+        ? {
+            rev: scene.rev,
+            ...graph,
+            ...result.patch,
+            removeAnnotations: [
+              ...new Set([
+                ...(graph?.removeAnnotations ?? []),
+                ...(result.patch?.removeAnnotations ?? []),
+              ]),
+            ],
+          }
+        : undefined;
+    if (patch) {
+      apply(scene, patch);
+      if (!(await send(patch, material ? "user" : "voice")))
+        throw Error("Map edit failed. Inspect the current map.");
     }
-    if (title || changes)
-      throw Error("Only put or edit can name or modify drawings.");
-    if (parts.length || groups.some((key) => !drafts.some((a) => a.id === key)))
-      throw Error("Expected existing draft IDs and no parts.");
-    if (action === "preview_save") {
-      const ids = groups.length ? groups : drafts.map((a) => a.id);
-      if (!ids.length) throw Error("No drafts to save.");
-      show({ scope, preview: { rev: scene.rev, ids } });
-      return;
-    }
-    if (groups.length) throw Error("Expected no draft IDs.");
-    if (action === "undo") {
-      if (!past.length) throw Error("No draft action to undo.");
-      replace({ drafts: past.at(-1)!, past: past.slice(0, -1) });
-    } else if (drafts.length) change([]);
-    else replace(book);
+    if (commands.length) replace(result.temporary);
+    return result.groups;
   }
-
   function move(a: Annotation, index: number, offset: Point, scale: number) {
-    if (busy || !drafts.includes(a)) return;
     manual();
     const part = a.parts[index];
-    if (part.kind === "vector" || part.kind === "diagram") {
-      const parts = a.parts.map((p, i) =>
-        i === index ? { ...part, ...offset, scale } : p,
-      );
-      change(drafts.map((d) => (d === a ? { ...d, parts } : d)));
-      return;
-    }
-    const offsets = [
-      ...(a.offsets ?? []).filter((o) => o.index !== index),
-      { index, ...offset },
-    ];
-    change(drafts.map((d) => (d === a ? { ...d, offsets } : d)));
-  }
-  function select(focus: string) {
-    if (busy || draft.patch) return;
-    manual();
-    show({ scope, focus });
-  }
-  function action(action: DrawingCommand["action"], groups: string[] = []) {
-    manual();
-    run({ action, groups, parts: [] });
-  }
-
-  const preview = panel?.preview;
-  const picked = drafts.filter((a) => preview?.ids.includes(a.id));
-  const stale = preview && preview.rev !== scene.rev;
-  const canSave =
-    preview &&
-    !draft.patch &&
-    !busy &&
-    !stale &&
-    (preview.remove
-      ? saved.some((a) => a.id === preview.remove)
-      : picked.length > 0 && !picked.some(problem));
-  async function confirm() {
-    if (!canSave || !preview) return;
-    manual();
-    setBusy(true);
-    const { rev, remove } = preview;
-    const next = await send(
-      remove
-        ? { rev, removeAnnotations: [remove] }
+    const changed =
+      part.kind === "vector" || part.kind === "diagram"
+        ? {
+            ...a,
+            parts: a.parts.map((p, i) =>
+              i === index ? { ...part, ...offset, scale } : p,
+            ),
+          }
         : {
-            rev,
-            addAnnotations: picked.map((a) => ({
-              ...a,
-              id: crypto.randomUUID(),
-            })),
-          },
-    );
-    setBusy(false);
-    if (!next) return;
-    if (remove) show(undefined);
-    else {
-      // Remove only the saved groups from local history. Undo can still
-      // revert edits to remaining drafts without duplicating saved copies.
-      replace(withoutSaved(book, preview.ids));
-    }
+            ...a,
+            offsets: [
+              ...(a.offsets ?? []).filter((o) => o.index !== index),
+              { index, ...offset },
+            ],
+          };
+    if (saved.includes(a))
+      void send({
+        rev: scene.rev,
+        removeAnnotations: [a.id],
+        addAnnotations: [changed],
+      });
+    else replace(temporary.map((t) => (t === a ? changed : t)));
   }
   return {
-    draft,
-    visible,
-    original,
-    saved,
-    drafts,
-    canUndo: !!past.length,
     view,
-    problem,
-    run,
-    prepare,
-    move,
-    manual,
-    select,
+    visible,
+    saved,
+    temporary,
     panel,
-    action,
-    busy,
-    preview,
-    canSave,
-    stale,
-    confirm,
+    manual,
+    move,
+    commit,
+    run: (
+      command: DrawingCommand,
+      viewport?: Viewport,
+      material?: { id: string; body: string },
+    ) => commit([command], viewport, undefined, material),
+    select(focus: string) {
+      manual();
+      show({ scope, focus });
+    },
     close() {
       manual();
       show(undefined);
     },
-    toggle(id: string) {
-      if (!preview) return;
+    async pin(a: Annotation) {
       manual();
-      const ids = preview.ids.includes(id)
-        ? preview.ids.filter((k) => k !== id)
-        : [...preview.ids, id];
-      show({ scope, preview: { ...preview, ids } });
+      if (await send({ rev: scene.rev, addAnnotations: [a] }))
+        replace(temporary.filter((t) => t !== a));
     },
-    remove(id: string) {
+    remove(id?: string) {
       manual();
-      show({ scope, preview: { rev: scene.rev, ids: [], remove: id } });
+      if (id && saved.some((a) => a.id === id)) {
+        void send({ rev: scene.rev, removeAnnotations: [id] });
+        show(undefined);
+      } else replace(id ? temporary.filter((t) => t.id !== id) : []);
     },
   };
 }

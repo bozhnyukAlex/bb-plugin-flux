@@ -88,6 +88,14 @@ export function sceneStore(storage: BbPluginApi["storage"]) {
        PRIMARY KEY(thread, stack, rev)
      )`,
     ...workMigrations,
+    // Preserve the migration sequence already installed by feat/session-tracing.
+    "CREATE TABLE recordings (id TEXT PRIMARY KEY, board TEXT NOT NULL, started INTEGER NOT NULL, ended INTEGER, reason TEXT, bytes INTEGER NOT NULL DEFAULT 0, events INTEGER NOT NULL DEFAULT 0)",
+    "CREATE INDEX recordings_board ON recordings(board,started)",
+    "CREATE TABLE trace_events (session TEXT NOT NULL, seq INTEGER NOT NULL, at INTEGER NOT NULL, name TEXT NOT NULL, level TEXT NOT NULL, summary TEXT NOT NULL, worker TEXT, image INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(session,seq))",
+    `CREATE TABLE changes (
+      thread TEXT NOT NULL, rev INTEGER NOT NULL, actor TEXT NOT NULL, at INTEGER NOT NULL,
+      inverse TEXT NOT NULL, PRIMARY KEY(thread,rev)
+    )`,
   ]);
   const get = db.prepare<[string], { body: string }>(
     "SELECT body FROM scenes WHERE thread=?",
@@ -114,6 +122,7 @@ export function sceneStore(storage: BbPluginApi["storage"]) {
     "DELETE FROM history WHERE thread=? AND stack='redo'",
   );
   const remove = db.transaction((threadId: string) => {
+    db.prepare("DELETE FROM changes WHERE thread=?").run(threadId);
     db.prepare("DELETE FROM history WHERE thread=?").run(threadId);
     db.prepare("DELETE FROM scenes WHERE thread=?").run(threadId);
   });
@@ -126,8 +135,11 @@ export function sceneStore(storage: BbPluginApi["storage"]) {
     const flags = available.get({ thread: threadId })!;
     return { ...s, canUndo: !!flags.canUndo, canRedo: !!flags.canRedo };
   }
+  const record = db.prepare(
+    "INSERT INTO changes(thread,rev,actor,at,inverse) VALUES (?,?,?,?,?)",
+  );
   const commit = db.transaction(
-    (threadId: string, edit: Patch | HistoryStep) => {
+    (threadId: string, edit: Patch | HistoryStep, actor = "user") => {
       const current = read(threadId);
       let next: Scene;
       if ("direction" in edit) {
@@ -153,6 +165,13 @@ export function sceneStore(storage: BbPluginApi["storage"]) {
           push.run(threadId, "undo", current.rev, remember(current, next));
         }
       }
+      record.run(
+        threadId,
+        next.rev,
+        actor,
+        Date.now(),
+        remember(current, next),
+      );
       save.run(threadId, JSON.stringify(next));
       return state(threadId, next);
     },

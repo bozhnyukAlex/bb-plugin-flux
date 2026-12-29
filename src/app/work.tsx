@@ -551,7 +551,7 @@ function Memory({
                     throw Error("Save edits before drawing.");
                   const text = body.trim();
                   ink.manual();
-                  ink.run(
+                  await ink.run(
                     {
                       action: "put",
                       groups: [crypto.randomUUID()],
@@ -573,7 +573,7 @@ function Memory({
                 })
               }
             >
-              Draft on {target}
+              Add note to {target}
             </button>
           )}
           <button className="work-end" disabled={busy || !valid} type="submit">

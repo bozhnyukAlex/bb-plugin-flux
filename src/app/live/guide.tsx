@@ -1,7 +1,11 @@
+import { useRpc } from "@get-bb/plugin-sdk/app";
 import { type RefObject, useLayoutEffect, useRef, useState } from "react";
 
+import type { rpcContract } from "../../server";
 import { type Part, presets } from "../../shared/annotations";
 import type { Command } from "../../shared/conversation";
+import { planEdit } from "../../shared/edit";
+import { layoutPlan } from "../../shared/layout/plan";
 import type { Routes } from "../../shared/layout/routing";
 import type { Item, Scene } from "../../shared/scene";
 import { diagramLayout } from "../annotations/layout";
@@ -13,7 +17,7 @@ import type { Level, useCamera } from "../canvas/use-camera";
 import { Tool } from "../components/tool";
 import type { useWidgets } from "../widgets/use-widgets";
 import type { CanvasChannel } from "./channel";
-import { reviewLayout, reviewRendered } from "./map-draft";
+import { reviewLayout, reviewRendered } from "./review";
 import { type MapData, mapView } from "./view";
 
 function artGeometry(part: Extract<Part, { kind: "vector" | "diagram" }>) {
@@ -94,10 +98,11 @@ export function useGuide({
 }: Options) {
   const [last, show] = useState<Presentation>();
   const frames = useRef<number | null>(null);
-  const latestDraft = useRef(ink.draft);
+  const rpc = useRpc<typeof rpcContract>();
+  const latest = useRef(ink.view);
   useLayoutEffect(() => {
-    latestDraft.current = ink.draft;
-  }, [ink.draft]);
+    latest.current = ink.view;
+  }, [ink.view]);
   const data = channel && !covered ? ink.view : undefined;
   const guide =
     last && last.owner === channel && last.key === data?.key ? last : undefined;
@@ -155,7 +160,7 @@ export function useGuide({
     const { nodes, links, children, path, cases } = data;
     const selection = selected && nodes.has(selected) ? selected : undefined;
     channel.bind({
-      key: ink.draft.source.key,
+      key: data.key,
       title: (id) =>
         nodes.get(id)?.title ?? ink.visible.find((a) => a.id === id)?.title,
       context: {
@@ -170,25 +175,12 @@ export function useGuide({
           active,
           ambiguous,
         })),
-        draftVersion: ink.draft.version,
-        draft: ink.draft.stale ? "stale" : !!ink.draft.patch,
+        sceneRevision: scene.rev,
         levelTitle: path.at(-1),
         selectedTitle: selection ? nodes.get(selection)?.title : undefined,
       },
       details: () => ({
         ...data.describe(selection),
-        mapDraft: ink.draft.stale
-          ? "stale"
-          : ink.draft.patch
-            ? {
-                changed: [...ink.draft.changed],
-                removed: ink.draft.patch.drop?.filter(
-                  (id) =>
-                    ink.draft.source.nodes.has(id) ||
-                    ink.draft.source.links.has(id),
-                ),
-              }
-            : null,
         viewport: {
           center: [
             (camera.size.width / 2 - camera.cam.x) / camera.cam.k,
@@ -242,74 +234,58 @@ export function useGuide({
           show({ ...guide, step: guide.step + 1 });
         }
       },
-      place: ink.draft.place,
+      place(edit) {
+        if (!edit.nodes?.length && !edit.move?.length) return;
+        const plan = layoutPlan(data, edit);
+        if (plan.nodes.some((n) => !n.at || "relativeTo" in n.at))
+          return rpc.call("layout", plan);
+      },
       run(command, positions) {
         const map = () => {
           if (!svg.current) throw Error("Map unavailable.");
           return svg.current;
         };
         const image = () => renderFrame(map(), true);
-        if (command.action === "graph") {
-          if (ink.busy) throw Error("Saving drawings.");
-          const marks = command.marks && ink.prepare(command.marks, camera);
-          ink.draft.run(command.edit, positions, marks);
-          const changed = command.edit.action === "update";
-          show(undefined);
-          if (!changed) channel.invalidate();
-          return {
-            commit: true,
-            navigate: !changed,
-            ...(changed
-              ? {
-                  review: () => {
-                    const { view, patch } = latestDraft.current;
-                    const warnings = patch
-                      ? [...reviewLayout(view, patch), ...reviewRendered(map())]
-                      : [];
-                    return [
-                      ...warnings,
-                      ...(marks?.groups.flatMap((g) =>
-                        reviewDrawing(map(), g),
-                      ) ?? []),
-                    ];
-                  },
-                  image,
-                }
-              : {}),
-          };
-        }
-        if (command.action === "marks") {
-          if (command.more) {
-            const batch = ink.prepare([command.edit, ...command.more], camera);
-            batch.apply();
+        if (command.action === "graph" || command.action === "marks") {
+          const patch =
+            command.action === "graph"
+              ? planEdit(scene, data, level.id, command.edit, positions).patch
+              : undefined;
+          const marks =
+            command.action === "graph"
+              ? (command.marks ?? [])
+              : [command.edit, ...(command.more ?? [])];
+          return ink.commit(marks, camera, patch).then((groups) => {
+            show(undefined);
+            if (
+              !patch &&
+              marks.some(
+                (m) => m.action === "clear" || m.action === "remove",
+              ) &&
+              marks.every(
+                (m) =>
+                  m.action === "clear" ||
+                  m.groups.every((id) =>
+                    ink.temporary.some((a) => a.id === id),
+                  ),
+              )
+            )
+              channel.invalidate();
             return {
               commit: true,
-              review: () =>
-                batch.groups.flatMap((g) => reviewDrawing(map(), g)),
+              navigate: true,
+              review: () => [
+                ...(patch
+                  ? [
+                      ...reviewLayout(latest.current, patch),
+                      ...reviewRendered(map(), patch),
+                    ]
+                  : []),
+                ...groups.flatMap((g) => reviewDrawing(map(), g)),
+              ],
               image,
             };
-          }
-          const drawn = ink.run(command.edit, camera);
-          if (command.edit.action === "clear") show(undefined);
-          // Late packets from the erased explanation cannot re-create it.
-          const erased = ["remove", "undo", "clear"].includes(
-            command.edit.action,
-          );
-          if (erased) channel.invalidate();
-          return {
-            commit: true,
-            navigate: erased,
-            ...(drawn
-              ? {
-                  review: () => reviewDrawing(map(), drawn),
-                  image,
-                }
-              : {}),
-            info:
-              command.edit.action === "preview_save"
-                ? { pending: "User must confirm Save to map." }
-                : undefined,
-          };
+          });
         }
         const { action, targets, option } = command;
         const id = targets[0],

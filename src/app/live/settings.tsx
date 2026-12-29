@@ -16,7 +16,7 @@ const descriptions = {
   audio:
     "OpenAI receives call audio only. Flux keeps the canvas, memory and BB tasks private.",
   canvas:
-    "Share the map, memory and linked task status with OpenAI. The assistant can navigate, draw drafts and save notes. It cannot run BB agents.",
+    "Share the map, memory and linked task status with OpenAI. The assistant can navigate, edit the shared map and save notes. It cannot run BB agents.",
   agents:
     "Share the map, memory and linked task status with OpenAI. The assistant can draw, save notes and start, message or stop BB agents. Agents have project access and can keep working after you hang up.",
 };

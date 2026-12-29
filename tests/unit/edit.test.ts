@@ -2,12 +2,12 @@ import { expect, test } from "vitest";
 
 import { mapView } from "../../src/app/live/view";
 import { presentation } from "../../src/app/widgets/state";
-import { advance, initialDraft, propose } from "../../src/shared/draft";
+import { planEdit } from "../../src/shared/edit";
 import { demo } from "../../src/shared/examples/demo";
 import {
   apply,
-  draftCommand,
   empty,
+  graphEdit,
   type Scene,
   type WidgetNode,
 } from "../../src/shared/scene";
@@ -22,14 +22,13 @@ function projection(current: Scene) {
     update: () => {},
   });
 }
-function update(current: Scene, changes: object, origin = base) {
+function update(current: Scene, changes: object) {
   const view = projection(current);
-  return propose(
-    origin,
+  return planEdit(
     current,
     view,
     undefined,
-    draftCommand.parse({ action: "update", ...changes }),
+    graphEdit.parse({ action: "update", ...changes }),
   );
 }
 const extra = {
@@ -40,7 +39,7 @@ const extra = {
   x: 936,
   y: 310,
 } as const;
-test("an incremental draft has the same result as one accepted patch", () => {
+test("each graph operation commits the exact validated result", () => {
   const a = update(base, {
     nodes: [extra],
     links: [{ id: "miss", from: "gateway", to: "extra" }],
@@ -52,13 +51,17 @@ test("an incremental draft has the same result as one accepted patch", () => {
     ],
     links: [{ id: "other", from: "extra", to: "model" }],
   });
-  expect(apply(base, b.patch)).toEqual({ ...b.scene, rev: base.rev + 1 });
+  expect(apply(a.scene, b.patch)).toEqual(b.scene);
   expect(a.scene.nodes.at(-1)?.x).toBe(936);
   expect(base.nodes).toHaveLength(5);
-  expect(() => apply({ ...base, rev: 2 }, b.patch)).toThrow(/changed/);
-  expect(update(b.scene, { drop: ["extra"] }).patch.drop).toEqual(["miss"]);
+  expect(() => apply(base, b.patch)).toThrow(/changed/);
+  expect(update(b.scene, { drop: ["extra"] }).patch.drop).toEqual([
+    "extra",
+    "miss",
+    "other",
+  ]);
 });
-test("draft operations are limited to editable visible objects", () => {
+test("graph operations are limited to editable visible objects", () => {
   expect(() => update(base, { nodes: [{ ...extra, id: "api" }] })).toThrow(
     /visible/,
   );
@@ -69,7 +72,7 @@ test("draft operations are limited to editable visible objects", () => {
   expect(() =>
     update(base, { links: [{ id: "x", from: "client", to: "unknown" }] }),
   ).toThrow(/visible/);
-  expect(() => draftCommand.parse({ action: "accept" })).toThrow();
+  expect(() => graphEdit.parse({ action: "accept" })).toThrow();
   expect(() =>
     update(base, { nodes: [{ ...extra, parent: "model" }] }),
   ).toThrow();
@@ -94,15 +97,11 @@ test("one proposal can redirect a bound edge and remove the old branch without l
       },
     ],
   });
-  const result = update(
-    origin,
-    {
-      nodes: [extra],
-      links: [{ id: "call", from: "request", to: "extra" }],
-      drop: ["api"],
-    },
-    origin,
-  );
+  const result = update(origin, {
+    nodes: [extra],
+    links: [{ id: "call", from: "request", to: "extra" }],
+    drop: ["api"],
+  });
   expect(result.impact).toMatchObject({
     added: ["extra"],
     removed: ["api"],
@@ -126,63 +125,7 @@ test("one proposal can redirect a bound edge and remove the old branch without l
     }),
   ).toEqual(accepted);
 });
-test("changes compound against the same revision, undo one batch, cancel net-zero drafts and retain stale steps", () => {
-  const change = (fields: object) =>
-    draftCommand.parse({ action: "update", ...fields });
-  const a = advance(
-    initialDraft,
-    base,
-    projection(base),
-    undefined,
-    change({ nodes: [extra] }),
-  );
-  const b = advance(
-    a,
-    base,
-    projection(a.steps[0].scene),
-    undefined,
-    change({ drop: ["extra"] }),
-  );
-  expect(b).toEqual({ version: 2, steps: [] });
-  const c = advance(
-    b,
-    base,
-    projection(base),
-    undefined,
-    change({
-      updates: [{ id: "gateway", title: "New" }],
-      move: [{ id: "model", x: 1, y: 2 }],
-    }),
-  );
-  expect(c.steps[0].scene.nodes[1]).toEqual({ ...base.nodes[1], title: "New" });
-  const d = advance(
-    c,
-    base,
-    projection(c.steps[0].scene),
-    undefined,
-    change({ drop: ["model"] }),
-  );
-  expect(d.steps[1].patch.move).toEqual([]);
-  expect(d.steps[1].patch.drop).toEqual(["model", "miss"]);
-  expect(
-    advance(d, base, projection(d.steps[1].scene), undefined, {
-      action: "undo",
-    }),
-  ).toEqual({ ...c, version: 5 });
-  expect(() =>
-    advance(
-      c,
-      { ...base, rev: 2 },
-      projection(base),
-      undefined,
-      change({ nodes: [extra] }),
-    ),
-  ).toThrow(/stale/);
-  expect(
-    advance(c, { ...base, rev: 2 }, projection(base), undefined, {
-      action: "discard",
-    }).steps,
-  ).toEqual([]);
+test("invalid references reject the whole operation", () => {
   expect(() =>
     update(base, {
       drop: ["model"],
@@ -207,16 +150,16 @@ test("private nodes and hidden dependents cannot be reached through visible pare
       },
     ],
   });
-  expect(() => update(origin, { drop: ["cache"] }, origin)).toThrow(/private/);
-  expect(() => update(origin, { nodes: [extra] }, origin)).toThrow(/visible/);
+  expect(() => update(origin, { drop: ["cache"] })).toThrow(/private/);
+  expect(() => update(origin, { nodes: [extra] })).toThrow(/visible/);
   const view = projection(base);
   view.hidden.add("hit");
   view.links.delete("hit");
   expect(() =>
-    propose(base, base, view, undefined, { action: "update", drop: ["cache"] }),
+    planEdit(base, view, undefined, { action: "update", drop: ["cache"] }),
   ).toThrow(/hidden/);
   expect(() =>
-    propose(base, base, view, undefined, {
+    planEdit(base, view, undefined, {
       action: "update",
       links: [{ id: "hit", from: "client", to: "model" }],
     }),

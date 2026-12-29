@@ -102,8 +102,7 @@ export const link = z.strictObject({
 });
 const revision = z.number().int().nonnegative();
 export const position = base.pick({ id: true, x: true, y: true });
-// Voice can propose visuals and connections on the active level. The host
-// supplies the parent and revision. There is no model-callable apply action.
+// The host supplies the editable level and revision.
 const point = z.strictObject({ x: coord, y: coord });
 export const placement = z.union([
   point,
@@ -118,20 +117,20 @@ const destination = z.strictObject({
   y: coord.optional(),
   placement: placement.optional(),
 });
-const draftBase = base
+const graphBase = base
   .omit({ parent: true, inside: true })
   .extend(destination.shape);
-export const draftCommand = z
+export const graphEdit = z
   .strictObject({
-    action: z.enum(["update", "undo", "discard"]),
+    action: z.literal("update"),
     nodes: z
       .array(
         z.discriminatedUnion("kind", [
-          draftBase.extend({ kind: symbolNode.shape.kind }),
-          draftBase.extend(vectorFields),
-          draftBase.extend(tableFields),
-          draftBase.extend(chartFields),
-          draftBase.extend(widgetFields),
+          graphBase.extend({ kind: symbolNode.shape.kind }),
+          graphBase.extend(vectorFields),
+          graphBase.extend(tableFields),
+          graphBase.extend(chartFields),
+          graphBase.extend(widgetFields),
         ]),
       )
       .optional(),
@@ -179,7 +178,7 @@ export const draftCommand = z
           });
       });
   });
-export type DraftCommand = z.infer<typeof draftCommand> & {
+export type GraphEdit = z.infer<typeof graphEdit> & {
   groups?: z.infer<typeof position>[][];
 };
 

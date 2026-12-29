@@ -1,5 +1,5 @@
 import type { DrawingCommand } from "./annotations";
-import type { DraftCommand } from "./scene";
+import type { GraphEdit } from "./scene";
 import type { MemoryCommand, Rights, TaskCommand } from "./work";
 
 export const models = ["gpt-realtime-2.1", "gpt-live-1.2"] as const;
@@ -105,7 +105,7 @@ export type CanvasRequest = {
     | { action: "tasks"; edit: TaskCommand; request: string }
     | { action: "memory"; edit: MemoryCommand }
     | { action: "marks"; edit: DrawingCommand; more?: DrawingCommand[] }
-    | { action: "graph"; edit: DraftCommand; marks?: DrawingCommand[] };
+    | { action: "graph"; edit: GraphEdit; marks?: DrawingCommand[] };
 };
 export type FromCanvas =
   | { type: "view"; version: number; text: string }

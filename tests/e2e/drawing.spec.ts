@@ -15,7 +15,6 @@ import type {
 } from "../../src/shared/annotations";
 import { demo } from "../../src/shared/examples/demo";
 import { traffic } from "../../src/shared/examples/traffic";
-import { empty } from "../../src/shared/scene";
 import {
   defaultPreferences,
   type VoicePreferences,
@@ -76,7 +75,7 @@ const art: Part = {
   ],
 };
 
-async function call(page: Page) {
+async function call(page: Page, temporary = false) {
   const root = page.locator(".flux-root");
   await page.evaluate(() => {
     const ctx = new AudioContext(),
@@ -133,7 +132,11 @@ async function call(page: Page) {
       groups: string[] = [],
       parts: DrawingCommand["parts"] = [],
       rev = version,
-    ) => command({ action: "marks", edit: { action, groups, parts } }, rev),
+    ) =>
+      command(
+        { action: "marks", edit: { action, groups, parts, temporary } },
+        rev,
+      ),
   };
 }
 
@@ -282,10 +285,10 @@ async function openPair(
   }
 }
 
-test("draw, edit, interrupt, save selectively and synchronize shared history across two tabs", async ({
+test("draw, edit, interrupt, save immediately and synchronize shared history across two tabs", async ({
   page,
 }) => {
-  const { root, peer, read, loseReply, dispose } = await openPair(page);
+  const { root, peer, read, dispose } = await openPair(page);
   try {
     const voice = await call(page);
     const { draw } = voice;
@@ -429,62 +432,43 @@ test("draw, edit, interrupt, save selectively and synchronize shared history acr
     voice.interrupt();
     await expect.poll(voice.version).toBeGreaterThan(old);
     expect((await draw("clear", [], [], old)).ok).toBe(false);
-    await expect(root.locator("[data-drawing][data-draft]")).toHaveCount(3);
-    await card.click();
-    await controls.getByText("Discard", { exact: true }).click();
-    await expect(card).toHaveCount(0);
-    await expect(root.locator("[data-drawing]")).toHaveCount(2);
-    await controls.getByLabel("Undo drawing").click();
-    await expect(card).toBeVisible();
-    await card.click();
-    await root.locator(".flux-map").click({ position: { x: 12, y: 12 } });
-    await expect(root.locator("[data-selected]")).toHaveCount(0);
-    await expect(controls.getByText("Discard all")).toBeVisible();
-    const beforeErase = voice.version();
-    expect((await draw("remove", ["plan"])).ok).toBe(true);
-    expect((await draw("put", ["plan"], [sketch], beforeErase)).ok).toBe(false);
-    await expect(root.locator("[data-block]")).toHaveCount(0);
-    await root.getByLabel("Undo drawing").click();
-    await expect(root.locator("[data-block]")).toHaveCount(4);
-    expect((await draw("preview_save", ["gpu"])).ok).toBe(true);
-    await expect(root.getByLabel("Save Model")).toBeChecked();
-    await expect(root.getByLabel("Save Cache lookup")).not.toBeChecked();
-    await root.getByLabel("Save Cache lookup").check();
-    await expect(peer.locator("[data-drawing]")).toHaveCount(0);
-    expect((await read()).rev).toBe(1);
-    loseReply();
-    await root.getByText("Save to map", { exact: true }).click();
-    await expect(root.locator("[data-drawing][data-draft]")).toHaveCount(1);
-    await expect(peer.locator("[data-drawing]")).toHaveCount(2);
+    await expect(peer.locator("[data-drawing]")).toHaveCount(3);
+    const saved = await read();
+    expect(saved.annotations).toHaveLength(3);
+    expect(
+      saved.annotations!.find((a) => a.id === "gpu")?.offsets,
+    ).toHaveLength(1);
     await expect(peer.locator(outline)).toHaveCSS("stroke", "rgb(255, 0, 0)");
     await expect(
       peer.locator("[data-card=vector] [data-layer=satellite] path"),
     ).toHaveCSS("fill", "rgb(255, 204, 0)");
-    const saved = await read();
-    expect(saved.rev).toBe(2);
-    expect(saved.annotations).toHaveLength(2);
-    expect(saved.annotations![0].offsets).toHaveLength(1);
-    expect(saved.links).toHaveLength(demo.links!.length);
-    await root.getByLabel("End conversation").click();
-    await expect(root.locator("[data-drawing][data-draft]")).toHaveCount(1);
-    await root.getByRole("button", { name: "Save", exact: true }).click();
-    await peer.getByLabel(/^Undo ·/).click();
-    await expect(root.locator("[data-drawing]")).toHaveCount(1);
-    await expect(root.getByRole("alert")).toContainText("Map changed");
-    await expect(root.getByText("Save to map", { exact: true })).toBeDisabled();
-    await root.getByText("Cancel", { exact: true }).click();
-    await peer.getByLabel(/^Redo ·/).click();
-    await expect(root.locator("[data-drawing]")).toHaveCount(3);
-    await root.getByLabel("Undo drawing").click();
-    await expect(root.locator("[data-drawing][data-draft]")).toHaveCount(0);
-    await expect(root.locator("[data-drawing]")).toHaveCount(2);
     await card.click();
-    await expect(controls.getByText("Saved")).toBeVisible();
-    await controls.getByText("Remove…").click();
-    await root.getByText("Remove from map", { exact: true }).click();
-    await expect(peer.locator("[data-drawing]")).toHaveCount(1);
+    await controls.getByText("Remove", { exact: true }).click();
+    await expect(peer.locator("[data-drawing]")).toHaveCount(2);
+    await peer.getByLabel(/^Undo ·/).click();
+    await expect(card).toBeVisible();
     await expect(peer.locator("[data-block]")).toHaveCount(4);
-    expect((await read()).rev).toBe(5);
+    expect((await read()).rev).toBe(saved.rev + 2);
+    const rev = (await read()).rev;
+    expect(
+      (
+        await voice.command({
+          action: "marks",
+          edit: {
+            action: "put",
+            temporary: true,
+            groups: ["explain"],
+            parts: [ring],
+          },
+        })
+      ).ok,
+    ).toBe(true);
+    await expect(root.locator("[data-drawing][data-temporary]")).toHaveCount(1);
+    await expect(peer.locator("[data-drawing]")).toHaveCount(3);
+    expect((await read()).rev).toBe(rev);
+    await root.getByLabel("End conversation").click();
+    await expect(root.locator("[data-temporary]")).toHaveCount(0);
+    await expect(root.locator("[data-drawing]")).toHaveCount(3);
   } finally {
     await dispose();
   }
@@ -494,7 +478,10 @@ async function openEmptyMap(page: Page, snapshots = false) {
   const { BB_SERVER_URL: base, BB_THREAD_ID: threadId } = process.env;
   if (!base || !threadId)
     throw Error("Run in a BB thread with Flux installed.");
-  await page.route("**/plugins/flux/rpc/**", (route) => {
+  const { bb, harness } = createFakePluginHost({ pluginId: "flux" });
+  plugin(bb);
+  page.on("close", () => void harness.lifecycle.dispose());
+  await page.route("**/plugins/flux/rpc/**", async (route) => {
     const method = new URL(route.request().url()).pathname.split("/").pop();
     if (method === "layout") return route.continue();
     if (method === "voiceSettings")
@@ -509,10 +496,13 @@ async function openEmptyMap(page: Page, snapshots = false) {
       });
     if (method === "captureQueue")
       return route.fulfill({ json: { ok: true, result: [] } });
-    if (method !== "read") return route.abort();
-    return route.fulfill({
-      json: { ok: true, result: { ...empty, canUndo: false, canRedo: false } },
-    });
+    if (!method || !["read", "patch", "history"].includes(method))
+      return route.abort();
+    const result = await harness.behavior.callRpc(
+      method,
+      route.request().postDataJSON(),
+    );
+    return route.fulfill({ json: { ok: true, result } });
   });
   await page.goto(new URL("/threads/" + threadId, base).href, {
     waitUntil: "domcontentloaded",
@@ -527,7 +517,7 @@ test("an empty map accepts a standalone sketch and ordinary snapshots stay priva
   page,
 }) => {
   const root = await openEmptyMap(page);
-  const { draw, command } = await call(page);
+  const { draw, command } = await call(page, true);
   const map = root.locator(".flux-map");
   const frame = await map.evaluate(renderFrame);
   expect((await draw("put", ["orbit"], [art])).ok).toBe(true);
@@ -573,7 +563,7 @@ test("an empty map accepts a standalone sketch and ordinary snapshots stay priva
     "stop-color",
     "rgb(170, 68, 255)",
   );
-  expect((await draw("undo")).ok).toBe(true);
+  expect((await edit([{ path, value: "#FFCC00" }])).ok).toBe(true);
   await expect(sprite).toHaveCSS("fill", "rgb(255, 204, 0)");
   expect(
     (
@@ -652,8 +642,6 @@ test("an empty map accepts a standalone sketch and ordinary snapshots stay priva
   await expect(tracks.locator("animateMotion")).toHaveCount(7);
   expect(await map.evaluate(renderFrame)).toBe(frame);
   await root.getByLabel("End conversation").click();
-  await expect(root.locator(".flux-start")).toHaveCount(0);
-  await root.getByRole("button", { name: "Discard", exact: true }).click();
   await expect(root.locator(".flux-start")).toBeVisible();
 });
 
@@ -730,7 +718,7 @@ test("map artwork scales as a whole by voice, pointer and camera, and reports cl
   await expect
     .poll(async () => (await client.boundingBox())!.width / before.width)
     .toBeCloseTo(0.75, 1);
-  await root.getByLabel("Undo drawing").click();
+  await root.getByLabel(/^Undo ·/).click();
   await expect
     .poll(async () => (await client.boundingBox())!.width)
     .toBeCloseTo(before.width, 1);
@@ -778,7 +766,7 @@ test("clean drawings only send a snapshot when explicitly requested", async ({
   await root.getByLabel("End conversation").click();
 });
 
-test("map draft reroutes an existing path locally, persists once, and rejects stale acceptance", async ({
+test("voice reroutes immediately, handles lost acknowledgements and rejects invalid batches", async ({
   page,
 }) => {
   const { root, peer, read, loseReply, dispose } = await openPair(page, {
@@ -805,7 +793,6 @@ test("map draft reroutes an existing path locally, persists once, and rejects st
       ],
       drop: ["miss"],
     };
-    const draft = root.getByRole("complementary", { name: "Map draft" });
     const added = "[data-node=buffer]";
     const original = "[data-link=miss]";
     const map = root.locator(".flux-map");
@@ -816,10 +803,10 @@ test("map draft reroutes an existing path locally, persists once, and rejects st
     expect(result.image).toMatch(/^iVBOR/);
     await expect(root.locator(original)).toHaveCount(0);
     await expect(root.locator(added)).toBeVisible();
-    await expect(peer.locator(added)).toHaveCount(0);
-    expect((await map.evaluate(renderFrame)) === shared).toBe(true);
-    await expect(peer.locator(original)).toBeVisible();
-    expect((await read()).rev).toBe(1);
+    await expect(peer.locator(added)).toBeVisible();
+    expect(await map.evaluate(renderFrame)).not.toBe(shared);
+    await expect(peer.locator(original)).toHaveCount(0);
+    expect((await read()).rev).toBe(2);
     const moved = await change({
       action: "update",
       move: [{ id: "buffer", x: 899, y: 335 }],
@@ -834,37 +821,27 @@ test("map draft reroutes an existing path locally, persists once, and rejects st
         links: [{ id: "enqueue" }, { id: "work" }],
       },
     });
-    await draft.getByLabel("Undo draft change").click();
+    await root.getByLabel(/^Undo ·/).click();
     await expect(root.locator(added)).toHaveAttribute(
       "transform",
       "translate(626 103)",
     );
-    await draft.getByText("Discard").click();
-    await expect(root.locator(added)).toHaveCount(0);
-    await expect(root.locator(original)).toBeVisible();
-    expect((await read()).rev).toBe(1);
-    await change(insert);
-    await change({
-      action: "update",
-      move: [{ id: "buffer", x: 899, y: 335 }],
-    });
-    loseReply();
-    await draft.getByText("Accept").click();
-    await expect(draft).toHaveCount(0);
-    await expect(root.getByRole("alert")).toHaveCount(0);
-    await expect(peer.locator(added)).toBeVisible();
-    await expect(peer.locator(original)).toHaveCount(0);
-    expect((await read()).rev).toBe(2);
     await root.getByLabel(/^Undo ·/).click();
     await expect(peer.locator(original)).toBeVisible();
     await expect(root.locator(added)).toHaveCount(0);
-    await change(insert);
-    await expect(draft).toBeVisible();
-    await peer.getByLabel(/^Redo ·/).click();
-    await expect(draft.getByRole("alert")).toContainText("Map changed");
-    await expect(draft.getByText("Accept")).toHaveCount(0);
-    await draft.getByText("Discard").click();
-    expect((await read()).rev).toBe(4);
+    loseReply();
+    expect((await change(insert)).ok).toBe(true);
+    await expect(root.getByRole("alert")).toHaveCount(0);
+    await expect(peer.locator(added)).toBeVisible();
+    expect((await read()).rev).toBe(6);
+    const invalid = await change({
+      action: "update",
+      drop: ["cache"],
+      links: [{ id: "bad", from: "buffer", to: "missing" }],
+    });
+    expect(invalid.ok).toBe(false);
+    expect((await read()).rev).toBe(6);
+    await expect(peer.locator("[data-node=cache]")).toBeVisible();
   } finally {
     await dispose();
   }
@@ -946,10 +923,6 @@ test("watch a Recovery thread and reuse sourced memory from another tab in a new
     const result = await draw("put", ["price"], [note]);
     expect(result.ok).toBe(true);
     expect(result.warnings?.join(" ")).not.toContain("overlaps label");
-    expect((await draw("preview_save", ["price"])).ok).toBe(true);
-    await root
-      .getByRole("button", { name: "Save to map", exact: true })
-      .click();
     await expect.poll(async () => (await read()).rev).toBe(before.rev + 1);
     await expect(peer.locator('[data-card="note"]')).toContainText("2 из 4");
   } finally {
@@ -1049,7 +1022,7 @@ test("settings in another window apply after hangup and leave an active call unc
   }
 });
 
-test("saved edits and cascading deletes are local until accepted together, including normal snapshots", async ({
+test("saved edits and cascading deletes appear together on the peer and in snapshots", async ({
   page,
 }) => {
   const { root, peer, read, dispose } = await openPair(page);
@@ -1067,20 +1040,12 @@ test("saved edits and cascading deletes are local until accepted together, inclu
       });
     const map = root.locator(".flux-map");
     const before = await map.evaluate(renderFrame);
-    const draft = root.getByRole("complementary", { name: "Map draft" });
     expect((await update()).ok).toBe(true);
-    await expect(draft).toContainText("Remove links (3)");
-    await expect(draft).toContainText("gateway");
     await expect(root.locator("[data-node=gateway]")).toHaveCount(0);
-    await expect(peer.locator("[data-node=gateway]")).toBeVisible();
+    await expect(peer.locator("[data-node=gateway]")).toHaveCount(0);
     await expect(root.locator("[data-node=cache]")).toContainText("New cache");
     const after = await map.evaluate(renderFrame);
-    expect(after === before).toBe(true);
-    await draft.getByLabel("Undo draft change").click();
-    await expect(draft).toHaveCount(0);
-    expect((await read()).rev).toBe(1);
-    expect((await update()).ok).toBe(true);
-    await draft.getByText("Accept").click();
+    expect(after).not.toBe(before);
     await expect(peer.locator("[data-node=gateway]")).toHaveCount(0);
     expect(await read()).toMatchObject({
       rev: 2,
@@ -1101,7 +1066,7 @@ test("booking layout uses the built BB ranker, keeps four independent nodes and 
   page,
 }) => {
   const root = await openEmptyMap(page);
-  const { command } = await call(page);
+  const { command, context } = await call(page);
   const map = root.locator(".flux-map");
   const before = await map.evaluate(renderFrame);
   const result = await command({ action: "graph", edit: booking });
@@ -1153,7 +1118,7 @@ test("booking layout uses the built BB ranker, keeps four independent nodes and 
     await map.screenshot({
       path: process.env.BB_THREAD_STORAGE + "/flux-layout-booking.png",
     });
-  expect((await map.evaluate(renderFrame)) === before).toBe(true);
+  expect(await map.evaluate(renderFrame)).not.toBe(before);
   const agent = map.locator("[data-node=agent]");
   const guest = map.locator("[data-node=guest]");
   const at = await agent.getAttribute("transform"),
@@ -1171,6 +1136,7 @@ test("booking layout uses the built BB ranker, keeps four independent nodes and 
   await expect(agent).not.toHaveAttribute("transform", at!);
   await expect(guest).toHaveAttribute("transform", fixed!);
   expect(await path("search")).not.toBe(original);
+  await expect.poll(() => context().sceneRevision).toBe(2);
   const moved = await agent.getAttribute("transform");
   const add = await command({
     action: "graph",
@@ -1192,7 +1158,7 @@ test("booking layout uses the built BB ranker, keeps four independent nodes and 
   expect(add.ok).toBe(true);
   await expect(map.locator("[data-node=pay]")).toBeVisible();
   await expect(agent).toHaveAttribute("transform", moved!);
-  await root.getByLabel("Undo draft change").click();
+  await root.getByLabel(/^Undo ·/).click();
   await expect(map.locator("[data-node=pay]")).toHaveCount(0);
   // Resize the panel itself. BB switches to the mobile shell and unmounts
   // desktop plugins when the entire browser is this narrow.
@@ -1217,7 +1183,8 @@ test("booking layout uses the built BB ranker, keeps four independent nodes and 
     await map.screenshot({
       path: process.env.BB_THREAD_STORAGE + "/flux-layout-narrow.png",
     });
-  await root.getByText("Discard", { exact: true }).click();
+  await root.getByLabel(/^Undo ·/).click();
+  await root.getByLabel(/^Undo ·/).click();
   await expect(map.locator("[data-node]")).toHaveCount(0);
 });
 test("voice tools expand a fragment and apply two free placements in one undo", async ({
@@ -1247,7 +1214,7 @@ test("voice tools expand a fragment and apply two free placements in one undo", 
   expect(result.error).toBeUndefined();
   expect(result.warnings).toEqual([]);
   await expect(map.locator("[data-node]")).toHaveCount(6);
-  expect((await command(prepare("draft", { action: "undo" }))).ok).toBe(true);
+  await root.getByLabel(/^Undo ·/).click();
   await expect(map.locator("[data-node]")).toHaveCount(4);
   const target = await map
     .locator("[data-node]")
@@ -1264,9 +1231,7 @@ test("voice tools expand a fragment and apply two free placements in one undo", 
   });
   expect((await command(mergeChanges(marks))).ok).toBe(true);
   await expect(map.locator("[data-drawing]")).toHaveCount(2);
-  expect((await command(prepare("draft", { action: "undo_marks" }))).ok).toBe(
-    true,
-  );
+  await root.getByLabel(/^Undo ·/).click();
   await expect(map.locator("[data-drawing]")).toHaveCount(0);
   const slider = prepare("edit_graph", {
     nodes: [{ id: "v", template: "slider" }],
@@ -1276,13 +1241,13 @@ test("voice tools expand a fragment and apply two free placements in one undo", 
   await expect(control).toHaveValue("50");
   await control.press("ArrowRight");
   await expect(control).toHaveValue("51");
-  expect((await command(prepare("draft", { action: "undo" }))).ok).toBe(true);
+  await root.getByLabel(/^Undo ·/).click();
   await expect(control).toHaveCount(0);
   const joint = mergeChanges([changes[0], marks[0]]);
   expect((await command(joint)).ok).toBe(true);
   await expect(map.locator("[data-node]")).toHaveCount(5);
   await expect(map.locator("[data-drawing]")).toHaveCount(1);
-  await root.getByLabel("Undo draft change").click();
+  await root.getByLabel(/^Undo ·/).click();
   await expect(map.locator("[data-node]")).toHaveCount(4);
   await expect(map.locator("[data-drawing]")).toHaveCount(0);
 });

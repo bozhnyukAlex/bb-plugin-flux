@@ -1,6 +1,6 @@
-import type { Projection } from "../draft";
+import type { Projection } from "../edit";
 import {
-  type DraftCommand,
+  type GraphEdit,
   type Item,
   type Link,
   node,
@@ -13,10 +13,7 @@ import {
   type Template,
 } from "./catalog";
 
-type Update = Omit<
-  NonNullable<DraftCommand["updates"]>[number],
-  "id" | "layers"
->;
+type Update = Omit<NonNullable<GraphEdit["updates"]>[number], "id" | "layers">;
 export function configure(t: Template, fields: Update) {
   const original = t.nodes[0];
   for (const key of Object.keys(fields))
@@ -105,8 +102,8 @@ export function instantiate(
   t: Template,
   id: string,
   fields: Update = {},
-  placement?: NonNullable<DraftCommand["move"]>[number]["placement"],
-): DraftCommand {
+  placement?: NonNullable<GraphEdit["move"]>[number]["placement"],
+): GraphEdit {
   const first = configure(t, fields);
   const fragment = t.nodes.length > 1;
   if (fragment && placement)

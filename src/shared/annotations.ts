@@ -135,7 +135,8 @@ export const part = z.discriminatedUnion("kind", [
 ]);
 
 export const drawingCommand = z.strictObject({
-  action: z.enum(["put", "edit", "remove", "undo", "clear", "preview_save"]),
+  temporary: z.boolean().optional(),
+  action: z.enum(["put", "edit", "remove", "clear"]),
   groups: z.array(id),
   title: line.optional(),
   parts: z.array(part),

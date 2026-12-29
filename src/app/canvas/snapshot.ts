@@ -37,35 +37,12 @@ export async function renderFrame(svg: SVGSVGElement, voice = false) {
     .forEach((el) => el.remove());
   clone.querySelectorAll("[data-decoration]").forEach((el) => el.remove());
   if (voice) {
-    clone
-      .querySelectorAll("[data-private], [data-original]")
-      .forEach((el) => el.remove());
+    clone.querySelectorAll("[data-private]").forEach((el) => el.remove());
     clone.querySelector("[data-backdrop]")?.setAttribute("fill", "#0e1723");
   } else {
-    const grid = clone.querySelector("[data-saved-grid]");
-    if (grid) {
-      const { x, y, k } = JSON.parse(grid.getAttribute("data-saved-grid")!);
-      const pitch = 28 * k * Math.max(1, Math.ceil(0.5 / k));
-      for (const [field, value] of Object.entries({
-        x,
-        y,
-        width: pitch,
-        height: pitch,
-      }))
-        grid.setAttribute(field, String(value));
-    }
-    clone.querySelectorAll("[data-draft]").forEach((el) => el.remove());
     clone
-      .querySelectorAll("[data-original]")
-      .forEach((el) => el.removeAttribute("display"));
-    clone
-      .querySelectorAll("[data-original-position]")
-      .forEach((el) =>
-        el.setAttribute(
-          "transform",
-          el.getAttribute("data-original-position")!,
-        ),
-      );
+      .querySelectorAll("[data-temporary],.flux-guide-overlay")
+      .forEach((el) => el.remove());
   }
   const { width, height } = svg.getBoundingClientRect();
   if (!width || !height) throw Error("Cannot capture a hidden map.");

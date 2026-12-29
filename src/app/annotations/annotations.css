@@ -11,15 +11,13 @@
   color: #d5e6f4;
   font-size: 12px;
 }
-.flux-ink-bar,
-.flux-ink-panel {
+.flux-ink-bar {
   border-radius: 14px;
   background: #0f1b28fa;
   border: 1px solid #33525e;
   box-shadow: 0 10px 24px #02071157;
 }
-.flux-ink-bar,
-.flux-ink-panel footer {
+.flux-ink-bar {
   display: flex;
   align-items: center;
   gap: 4px;
@@ -57,51 +55,6 @@
   border-radius: 50%;
   box-shadow: 0 0 8px #67ebd6a8;
 }
-.flux-root .flux-ink-save {
-  background: #75efd3;
-  color: #0b2625;
-  font-weight: 650;
-}
-.flux-root .flux-ink-save:hover {
-  background: #a2ffe8;
-}
-.flux-ink-panel {
-  box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-  min-height: 0;
-  width: 248px;
-  max-width: 100%;
-  padding: 9px 10px;
-  overflow-wrap: anywhere;
-}
-.flux-ink-panel footer {
-  justify-content: flex-end;
-}
-.flux-ink-panel p {
-  margin: 0;
-  color: #a6bdd1;
-  font-size: 12px;
-}
-.flux-ink-panel [role="alert"] {
-  color: #ffb6ba;
-}
-.flux-ink-list {
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-.flux-ink-list label {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  cursor: pointer;
-  padding: 5px 0;
-}
-.flux-ink-list input {
-  flex-shrink: 0;
-  accent-color: #75efd3;
-}
 .flux-map [data-selected] > [data-mark] {
   filter: drop-shadow(0 0 4px #73f5df99);
 }
@@ -118,15 +71,4 @@
   to {
     stroke-dashoffset: 0;
   }
-}
-.flux-change-list {
-  display: block;
-  width: fit-content;
-  max-width: min(100%, 300px);
-}
-.flux-change-list summary {
-  cursor: pointer;
-}
-.flux-change-list p {
-  margin-top: 6px;
 }

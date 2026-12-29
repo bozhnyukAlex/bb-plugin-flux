@@ -1,7 +1,7 @@
-import { draftCommand } from "../src/shared/scene";
+import { graphEdit } from "../src/shared/scene";
 
 // Captions and directions from the original voice request.
-export const booking = draftCommand.parse({
+export const booking = graphEdit.parse({
   action: "update",
   nodes: [
     { id: "guest", title: "Гость", color: "ice", kind: "client" },

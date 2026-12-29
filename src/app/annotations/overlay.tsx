@@ -222,7 +222,7 @@ export function AnnotationLayer({
       });
     }
   }
-  // Paint every leader behind every card, including cards from other drafts.
+  // Paint every leader behind every card, including cards from other groups.
   const leaders: ReactNode[] = [];
   function appearance(p: Part) {
     const inkColor = accent(p);
@@ -314,7 +314,7 @@ export function AnnotationLayer({
       leaders.push(
         <g
           key={a.id + ":" + index}
-          data-draft={!saved || undefined}
+          data-temporary={!saved || undefined}
           pointerEvents="none"
           {...appearance(p)}
         >
@@ -333,10 +333,10 @@ export function AnnotationLayer({
       <g
         transform={translate({ x, y })}
         data-card={p.kind}
-        style={{ cursor: saved ? "pointer" : active ? "grabbing" : "grab" }}
+        style={{ cursor: active ? "grabbing" : "grab" }}
         onPointerDown={(e) => {
           e.stopPropagation();
-          if (ink.busy || e.button !== 0 || saved) return;
+          if (e.button !== 0) return;
           ink.manual();
           e.currentTarget.setPointerCapture(e.pointerId);
           setDrag({
@@ -433,7 +433,7 @@ export function AnnotationLayer({
               rx={6}
               pointerEvents="none"
             />
-            {!saved && art && (
+            {art && (
               <rect
                 data-resize=""
                 x={width - 5}
@@ -523,7 +523,7 @@ export function AnnotationLayer({
       key={a.id}
       data-drawing={a.id}
       data-selected={ink.panel?.focus === a.id || undefined}
-      data-draft={ink.drafts.includes(a) || undefined}
+      data-temporary={ink.temporary.includes(a) || undefined}
       style={{ cursor: "pointer" }}
       onPointerDown={(e) => e.stopPropagation()}
       onPointerUp={() => ink.select(a.id)}

@@ -32,7 +32,11 @@ export const rpcContract = defineRpcContract({
   layout: { input: plan, output: positions },
   read: { input: thread, output: board },
   patch: {
-    input: z.strictObject({ threadId: thread, edit: patch }),
+    input: z.strictObject({
+      threadId: thread,
+      edit: patch,
+      actor: z.enum(["voice", "user"]).optional(),
+    }),
     output: board,
   },
   history: {
@@ -65,7 +69,7 @@ export default function plugin(bb: BbPluginApi) {
   }
   const voice = registerConversation(bb, library);
 
-  function write(threadId: string, edit: Patch | HistoryStep) {
+  function write(threadId: string, edit: Patch | HistoryStep, actor = "user") {
     if ("addAnnotations" in edit)
       for (const group of edit.addAnnotations ?? [])
         for (const p of group.parts) {
@@ -76,7 +80,7 @@ export default function plugin(bb: BbPluginApi) {
           )
             throw Error("Quote does not match the saved material.");
         }
-    const next = commit(threadId, edit);
+    const next = commit(threadId, edit, actor);
     if (next.rev === edit.rev) return next;
     bb.realtime.publish("change:" + threadId, {
       rev: next.rev,
@@ -129,7 +133,7 @@ export default function plugin(bb: BbPluginApi) {
     layout: async (input) => place(input),
     read: async (threadId) => state(threadId),
     history: async ({ threadId, edit }) => write(threadId, edit),
-    patch: async ({ threadId, edit }) => write(threadId, edit),
+    patch: async ({ threadId, edit, actor }) => write(threadId, edit, actor),
     captureQueue: async (threadId) => [...(panels.get(threadId)?.keys() ?? [])],
     frame: async ({ threadId, ticket, png }) => {
       const finish = panels.get(threadId)?.get(ticket);
@@ -236,7 +240,11 @@ export default function plugin(bb: BbPluginApi) {
       if (cmd === "read" && argv.length === 1)
         return { exitCode: 0, stdout: JSON.stringify(read(threadId)) };
       if (cmd === "patch" && argv.length === 2) {
-        const s = write(threadId, patch.parse(JSON.parse(arg)));
+        const s = write(
+          threadId,
+          patch.parse(JSON.parse(arg)),
+          "bb:" + threadId,
+        );
         return {
           exitCode: 0,
           stdout: JSON.stringify({

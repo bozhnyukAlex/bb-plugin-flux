@@ -1,7 +1,7 @@
 import { z } from "zod";
 
-import type { Projection } from "../draft";
-import { type DraftCommand, type Item, placement, position } from "../scene";
+import type { Projection } from "../edit";
+import { type GraphEdit, type Item, placement, position } from "../scene";
 import { drawingId as id } from "../vector";
 import { bounds, type Box, labelSize } from "./geometry";
 
@@ -23,7 +23,7 @@ export const positions = z.array(position);
 export type Plan = z.infer<typeof plan>;
 export type Positions = z.infer<typeof positions>;
 
-type Destination = NonNullable<DraftCommand["move"]>[number];
+type Destination = NonNullable<GraphEdit["move"]>[number];
 export function destination(n: Destination) {
   if (n.x !== undefined && n.y !== undefined && !n.placement)
     return { x: n.x, y: n.y };
@@ -36,7 +36,7 @@ export function destination(n: Destination) {
 // values, browser URLs or drawing sources are needed for ranking.
 export function layoutPlan(
   view: Projection & { obstacles: Box[] },
-  edit: DraftCommand,
+  edit: GraphEdit,
 ): Plan {
   const nodes = new Map(view.nodes);
   const at = new Map<string, z.infer<typeof placement>>();
