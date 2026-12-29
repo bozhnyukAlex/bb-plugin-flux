@@ -1,3 +1,4 @@
+import { destination, type Positions } from "./layout/plan";
 import {
   apply,
   checkRevision,
@@ -81,6 +82,7 @@ export function propose(
   view: Projection,
   parent: string | undefined,
   edit: DraftCommand,
+  positions: Positions = [],
 ) {
   checkRevision(current, base.rev);
   const { nodes = [], links = [], move = [], drop = [], updates = [] } = edit;
@@ -124,12 +126,27 @@ export function propose(
       throw Error("Edit only visible map objects.");
     return old;
   };
+  const computed = new Map(positions.map((p) => [p.id, p]));
+  function locate(n: NonNullable<DraftCommand["move"]>[number]) {
+    const target = destination(n);
+    const point =
+      target && "x" in target
+        ? target
+        : !target && view.nodes.has(n.id)
+          ? view.nodes.get(n.id)
+          : computed.get(n.id);
+    if (!point) throw Error("Missing placement for " + n.id);
+    return { id: n.id, x: point.x, y: point.y };
+  }
   const put: Item[] = nodes.map((n) => {
     const old = reserved.has(n.id) ? editable(n.id) : undefined;
     if (old && ["table", "chart"].includes(old.kind))
       throw Error("Use updates to edit a table or chart.");
+    const node = { ...n };
+    delete node.placement;
     return {
-      ...n,
+      ...node,
+      ...locate(n),
       ...(parent ? { parent } : {}),
       ...(old?.inside ? { inside: old.inside } : {}),
     };
@@ -164,7 +181,7 @@ export function propose(
     rev: current.rev,
     nodes: put,
     links,
-    move,
+    move: move.map(locate),
     drop,
   });
   const retained = new Set([...next.nodes, ...next.links].map((o) => o.id));
@@ -195,6 +212,7 @@ export function advance(
   view: Projection,
   parent: string | undefined,
   edit: DraftCommand,
+  positions: Positions = [],
 ): DraftBook {
   const { steps, version } = book;
   const last = steps.at(-1);
@@ -208,7 +226,14 @@ export function advance(
     throw Error("Map changed. Discard the stale draft first.");
   if (edit.action === "undo")
     return { version: version + 1, steps: steps.slice(0, -1) };
-  const next = propose(base, last?.scene ?? base, view, parent, edit);
+  const next = propose(
+    base,
+    last?.scene ?? base,
+    view,
+    parent,
+    edit,
+    positions,
+  );
   const changed = Object.values(next.impact).some((v) => v.length);
   return { version: version + 1, steps: changed ? [...steps, next] : [] };
 }

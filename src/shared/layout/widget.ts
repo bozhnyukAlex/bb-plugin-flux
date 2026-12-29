@@ -1,5 +1,5 @@
-import type { WidgetNode } from "../../shared/scene";
-import type { Control } from "../../shared/widget";
+import type { WidgetNode } from "../scene";
+import type { Control } from "../widget";
 
 export const barHeight = 44;
 export const gap = 12;

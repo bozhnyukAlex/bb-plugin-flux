@@ -53,9 +53,11 @@ With either canvas mode, try “Show the path from the client to the cache”, �
 
 ### Try a change to the map
 
-With map sharing enabled, ask “Insert a new step between these two objects and show me the new path.” The assistant can add symbols, vector nodes and connections on the current level, reroute or remove links and move objects. You can drag nodes in the preview, ask for more changes, undo a step or discard the draft. Existing nodes and saved drawings are protected from deletion.
+With map sharing enabled, try “Draw the booking process, then put payment below the reservation.” Each step can be moved independently. Flux places new groups automatically, keeps existing positions and can place a step relative to another one or at an exact center. Drag a step to adjust it. Connected lines, direction arrows and labels follow the edit.
 
-The preview stays in this tab, including after the call. **Accept** applies all the changes in one shared undo step. If another edit changed the underlying map, discard the stale preview before proposing another change. Voice tools have no accept action.
+In voice mode, ask Flux to change a saved object, reroute a connection or remove a branch. The local map draft lists affected objects, nested levels, links, saved drawings and widget bindings. Undo reverts one proposal. Discard cancels the draft. Accept publishes all steps together, so one shared Undo restores the previous map. If another tab changes the map first, the list stays visible but Accept is disabled.
+
+Temporary drawings are separate. You can clear them or save selected groups after reviewing the map. Regular BB snapshots always use the saved map.
 
 ### Draw during a call
 
@@ -106,12 +108,6 @@ The examples use sample data. For your own system, give the agent access to the 
 
 > [!IMPORTANT]
 > Browser windows require Google Chrome on the BB server. All Flux threads on that server share one dedicated Chrome profile. Sign in through the embedded window. Flux saves the URL with the map, so keep secrets out of links.
-
-## Reviewing changes
-
-In voice mode, ask Flux to change a saved object, reroute a connection or remove a branch. The local map draft lists affected objects, nested levels, links, saved drawings and widget bindings. Undo reverts one proposal. Discard cancels the draft. Accept publishes all steps together, so one shared Undo restores the previous map. If another tab changes the map first, the list stays visible but Accept is disabled.
-
-Temporary drawings are separate. You can clear them or save selected groups after reviewing the map. Regular BB snapshots always use the saved map.
 
 ## Development
 

@@ -6,6 +6,7 @@ import {
   hypothetical,
   type Part,
 } from "../../shared/annotations";
+import type { Routes } from "../../shared/layout/routing";
 import type { Item } from "../../shared/scene";
 import { Drawing } from "../canvas/drawing";
 import {
@@ -16,7 +17,6 @@ import {
   route,
   type Size,
 } from "../canvas/geometry";
-import { wireLabel } from "../canvas/labels";
 import { type Box, diagramLayout, leader, place } from "./layout";
 import { Block, dash, Outline } from "./marks";
 import type { Ink } from "./use-annotations";
@@ -156,6 +156,7 @@ function Sketch({
 }
 
 type LayerProps = {
+  routes: Routes;
   play: boolean;
   ink: Ink;
   nodes: Map<string, Item>;
@@ -163,7 +164,14 @@ type LayerProps = {
   size: Size;
 };
 type Drag = { part: Part; start: Point; delta: Point; resize: boolean };
-export function AnnotationLayer({ ink, nodes, cam, size, play }: LayerProps) {
+export function AnnotationLayer({
+  ink,
+  nodes,
+  cam,
+  size,
+  play,
+  routes,
+}: LayerProps) {
   const key = useId();
   const [drag, setDrag] = useState<Drag>();
   if (!ink.visible.length || !size.width) return null;
@@ -185,10 +193,7 @@ export function AnnotationLayer({ ink, nodes, cam, size, play }: LayerProps) {
       h = halfHeight(n) * k;
     return { x: at.x - w, y: at.y - h, width: w * 2, height: h * 2 };
   }
-  const routeFor = (id: string) => {
-    const l = ink.view.links.get(id)!;
-    return route(nodes.get(l.from)!, nodes.get(l.to)!, l);
-  };
+  const routeFor = (id: string) => routes.get(id)!;
   const arrowRoute = (p: Extract<Part, { kind: "arrow" | "proposal" }>) =>
     p.kind === "arrow"
       ? routeFor(p.target)
@@ -196,8 +201,8 @@ export function AnnotationLayer({ ink, nodes, cam, size, play }: LayerProps) {
   const obstacles = [...nodes.values()].map(bounds);
   const occupied: Box[] = [...obstacles];
   for (const l of ink.view.links.values()) {
-    if (!l.label) continue;
-    const label = wireLabel(routeFor(l.id), l.label);
+    const label = routeFor(l.id).label;
+    if (!label) continue;
     const at = screen(label),
       width = label.width * k + 8,
       height = label.height * k + 8;

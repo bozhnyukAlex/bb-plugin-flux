@@ -1,10 +1,10 @@
 import { presets, vectorText } from "../../shared/annotations";
+import { routeGraph } from "../../shared/layout/routing";
 import type { Item, Scene, WidgetNode } from "../../shared/scene";
 import {
   type Camera,
   halfHeight,
   halfWidth,
-  route,
   type Size,
 } from "../canvas/geometry";
 import type { useWidgets } from "../widgets/use-widgets";
@@ -84,8 +84,18 @@ export function mapView(
     detail: privateText.has(n.id) ? undefined : widgets.render(n).detail,
     enter: children.has(n.id) || undefined,
   }));
+  const network = routeGraph(
+    new Map(
+      scene.nodes
+        .filter((n) => n.parent === parent && !widgets.hidden.has(n.id))
+        .map((n) => [n.id, widgets.render(n)]),
+    ),
+    scene.links
+      .filter((l) => !widgets.hidden.has(l.id))
+      .map((l) => widgets.render(l)),
+  );
   const edges = [...links.values()].map((l) => {
-    const { x, y } = route(nodes.get(l.from)!, nodes.get(l.to)!, l);
+    const { x, y } = network.routes.get(l.id)!;
     return {
       id: l.id,
       from: l.from,
@@ -106,6 +116,11 @@ export function mapView(
   ]);
   return {
     key,
+    network,
+    // Occupied geometry stays opaque to voice and cannot be targeted by ID.
+    obstacles: network.boxes
+      .filter((b) => !nodes.has(b.id))
+      .map(({ x, y, width, height }) => ({ x, y, width, height })),
     hidden: widgets.hidden,
     nodes,
     links,

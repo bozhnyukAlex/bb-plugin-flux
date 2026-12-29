@@ -1,9 +1,10 @@
-import { useId } from "react";
+import { memo, useId } from "react";
 
+import { caption } from "../../../shared/layout/geometry";
 import type { Item } from "../../../shared/scene";
 import { Drawing } from "../drawing";
 import { halfHeight, halfWidth } from "../geometry";
-import { mono, shorten } from "../labels";
+import { mono } from "../labels";
 import { colors, ink } from "../palette";
 import { Chart } from "./chart";
 import { SymbolArt } from "./symbol-art";
@@ -61,7 +62,7 @@ export function InsideBadge({ item, count }: { item: Item; count: number }) {
   );
 }
 
-export function Tile({
+export const Tile = memo(function Tile({
   item: n,
   active,
   play,
@@ -116,6 +117,7 @@ export function Tile({
       </g>
     );
   if (n.kind === "table") return <TableCard n={n} active={active} />;
+  const lines = caption(n);
   return (
     <g color={colors[n.color]}>
       <title>{[n.title, n.detail].filter(Boolean).join(" · ")}</title>
@@ -162,7 +164,11 @@ export function Tile({
             fill={ink}
             fontSize="20"
           >
-            {shorten(n.title, 17)}
+            {lines.title.map((line, i) => (
+              <tspan key={i} x="0" y={69 + i * 23}>
+                {line}
+              </tspan>
+            ))}
           </text>
           <text
             data-detail=""
@@ -172,7 +178,15 @@ export function Tile({
             fontSize="14"
             fill="currentColor"
           >
-            {shorten(n.detail ?? "", 23)}
+            {lines.detail.map((line, i) => (
+              <tspan
+                key={i}
+                x="0"
+                y={89 + (lines.title.length - 1) * 23 + i * 18}
+              >
+                {line}
+              </tspan>
+            ))}
           </text>
         </>
       )}
@@ -200,4 +214,4 @@ export function Tile({
       )}
     </g>
   );
-}
+});

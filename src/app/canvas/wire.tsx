@@ -1,8 +1,8 @@
-import { useId } from "react";
+import { memo, useId } from "react";
 
+import type { Route } from "../../shared/layout/routing";
 import type { Item, Link } from "../../shared/scene";
-import { route } from "./geometry";
-import { mono, wireLabel } from "./labels";
+import { mono } from "./labels";
 import { colors } from "./palette";
 
 // One path drives the fixed track and every moving packet. A paused vector
@@ -51,24 +51,23 @@ export function Flow({
   );
 }
 
-export function Wire({
-  a,
+export const Wire = memo(function Wire({
+  edge,
   b,
   link,
   play,
 }: {
-  a: Item;
+  edge: Route;
   b: Item;
   link: Link;
   play: boolean;
 }) {
-  const { path, x, y } = route(a, b, link);
-  const color = colors[b.color],
+  const { path, label } = edge;
+  const color = edge.warning ? "#ffbf77" : colors[b.color],
     id = useId();
-  const still = link.motion === "still",
-    label = wireLabel({ x, y }, link.label ?? "");
+  const still = link.motion === "still";
   return (
-    <g fill="none" stroke={color} pointerEvents="none">
+    <g fill="none" stroke={color} strokeLinejoin="round" pointerEvents="none">
       <defs>
         <marker
           id={id}
@@ -82,19 +81,35 @@ export function Wire({
           <path d="M1 1L9 5L1 9" fill="none" strokeWidth="1.5" />
         </marker>
       </defs>
-      <Flow
-        path={path}
-        color={color}
-        marker={"url(#" + id + ")"}
-        duration={link.motion === "fast" ? 1.65 : 3.3}
-        count={!still && play ? 2 : 0}
-        still={still}
-      />
-      {link.label && (
+      {edge.warning ? (
+        <title>{edge.warning}</title>
+      ) : (
+        <Flow
+          path={path}
+          color={color}
+          marker={"url(#" + id + ")"}
+          duration={link.motion === "fast" ? 1.65 : 3.3}
+          count={!still && play ? 2 : 0}
+          still={still}
+        />
+      )}
+      {label && (
         <g
           data-label=""
           transform={"translate(" + label.x + " " + label.y + ")"}
         >
+          {!edge.warning &&
+            (Math.abs(edge.x - label.x) > label.width / 2 ||
+              Math.abs(edge.y - label.y) > label.height / 2) && (
+              <line
+                opacity=".48"
+                strokeDasharray="3 3"
+                x1={edge.x - label.x}
+                y1={edge.y - label.y}
+                x2="0"
+                y2="0"
+              />
+            )}
           <rect
             x={-label.width / 2}
             y={-label.height / 2}
@@ -112,10 +127,18 @@ export function Wire({
             fontSize="14"
             fontFamily={mono}
           >
-            {link.label}
+            {label.lines.map((line, i) => (
+              <tspan
+                key={i}
+                x="0"
+                y={5 + (i - (label.lines.length - 1) / 2) * 18}
+              >
+                {line}
+              </tspan>
+            ))}
           </text>
         </g>
       )}
     </g>
   );
-}
+});

@@ -4,6 +4,8 @@ import {
   type Choice,
   type FromCanvas,
 } from "../../shared/conversation";
+import type { Positions } from "../../shared/layout/plan";
+import type { DraftCommand } from "../../shared/scene";
 import { memorySource, type Rights, type Workspace } from "../../shared/work";
 
 type WorkCommand = Extract<
@@ -15,7 +17,11 @@ type View = {
   context: { selected?: string | null; [key: string]: unknown };
   title?: (id: string) => string | undefined;
   details: () => object;
-  run: (command: Exclude<CanvasRequest["command"], WorkCommand>) => {
+  place?: (edit: DraftCommand) => Promise<Positions> | undefined;
+  run: (
+    command: Exclude<CanvasRequest["command"], WorkCommand>,
+    positions?: Positions,
+  ) => {
     info?: object;
     image?: () => Promise<string>;
     review?: () => string[];
@@ -225,7 +231,20 @@ export class CanvasChannel {
       if (command.action === "snapshot" && !this.images)
         throw Error("Snapshots disabled.");
       if (this.pendingCommit) throw Error("Canvas is updating.");
-      const result = this.view.run(command);
+      const draftVersion = this.view.context.draftVersion;
+      const placement =
+        command.action === "draft_map"
+          ? this.view.place?.(command.edit)
+          : undefined;
+      const positions = placement ? await placement : undefined;
+      if (this.closed) return;
+      if (
+        version !== this.version ||
+        draftVersion !== this.view.context.draftVersion ||
+        this.pendingCommit
+      )
+        throw Error("Stale layout. Inspect the new view.");
+      const result = this.view.run(command, positions);
       if (result.commit) {
         const committed = await new Promise<boolean>((finish) => {
           this.pendingCommit = { id, finish };

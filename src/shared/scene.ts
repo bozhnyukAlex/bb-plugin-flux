@@ -98,34 +98,70 @@ const revision = z.number().int().nonnegative();
 export const position = base.pick({ id: true, x: true, y: true });
 // Voice can propose visuals and connections on the active level. The host
 // supplies the parent and revision. There is no model-callable apply action.
-const draftBase = base.omit({ parent: true, inside: true });
-export const draftCommand = z.strictObject({
-  action: z.enum(["update", "undo", "discard"]),
-  nodes: z
-    .array(
-      z.discriminatedUnion("kind", [
-        draftBase.extend({ kind: symbolNode.shape.kind }),
-        draftBase.extend(vectorFields),
-      ]),
-    )
-    .optional(),
-  links: z.array(link.omit({ fromColumn: true, toColumn: true })).optional(),
-  updates: z
-    .array(
-      z.strictObject({
-        id,
-        title: title.optional(),
-        detail: base.shape.detail,
-        color: color.optional(),
-        width: vectorFields.width.optional(),
-        height: vectorFields.height.optional(),
-        layers: vectorFields.layers.optional(),
-      }),
-    )
-    .optional(),
-  move: z.array(position).optional(),
-  drop: z.array(id).optional(),
+const point = z.strictObject({ x: coord, y: coord });
+export const placement = z.union([
+  point,
+  z.strictObject({
+    relativeTo: id,
+    side: z.enum(["left", "right", "above", "below"]),
+  }),
+]);
+const destination = z.strictObject({
+  id,
+  x: coord.optional(),
+  y: coord.optional(),
+  placement: placement.optional(),
 });
+const draftBase = base
+  .omit({ parent: true, inside: true })
+  .extend(destination.shape);
+export const draftCommand = z
+  .strictObject({
+    action: z.enum(["update", "undo", "discard"]),
+    nodes: z
+      .array(
+        z.discriminatedUnion("kind", [
+          draftBase.extend({ kind: symbolNode.shape.kind }),
+          draftBase.extend(vectorFields),
+        ]),
+      )
+      .optional(),
+    links: z.array(link.omit({ fromColumn: true, toColumn: true })).optional(),
+    updates: z
+      .array(
+        z.strictObject({
+          id,
+          title: title.optional(),
+          detail: base.shape.detail,
+          color: color.optional(),
+          width: vectorFields.width.optional(),
+          height: vectorFields.height.optional(),
+          layers: vectorFields.layers.optional(),
+        }),
+      )
+      .optional(),
+    move: z.array(destination).optional(),
+    drop: z.array(id).optional(),
+  })
+  .superRefine(({ nodes = [], move = [] }, ctx) => {
+    for (const [name, items] of [
+      ["nodes", nodes],
+      ["move", move],
+    ] as const)
+      items.forEach((v, i) => {
+        if (
+          (v.x === undefined) !== (v.y === undefined) ||
+          (v.x !== undefined && v.placement) ||
+          (name === "move" && v.x === undefined && !v.placement)
+        )
+          ctx.addIssue({
+            code: "custom",
+            message:
+              "Use a complete x,y pair or a single placement. Only nodes can omit both.",
+            path: [name, i],
+          });
+      });
+  });
 export type DraftCommand = z.infer<typeof draftCommand>;
 
 export const scene = z

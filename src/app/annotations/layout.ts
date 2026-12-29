@@ -5,7 +5,6 @@ import {
   halfHeight,
   halfWidth,
   type Point,
-  route,
   type Size,
 } from "../canvas/geometry";
 import type { MapData } from "../live/view";
@@ -178,9 +177,7 @@ type Artwork = Extract<Part, { kind: "vector" | "diagram" }>;
 export type Viewport = { cam: Camera; size: Size };
 
 function target(view: MapData, id: string): Point {
-  const edge = view.links.get(id);
-  if (edge)
-    return route(view.nodes.get(edge.from)!, view.nodes.get(edge.to)!, edge);
+  if (view.links.has(id)) return view.network.routes.get(id)!;
   return view.nodes.get(id) ?? { x: 0, y: 0 };
 }
 

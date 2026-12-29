@@ -119,3 +119,14 @@
     stroke-dashoffset: 0;
   }
 }
+.flux-change-list {
+  display: block;
+  width: fit-content;
+  max-width: min(100%, 300px);
+}
+.flux-change-list summary {
+  cursor: pointer;
+}
+.flux-change-list p {
+  margin-top: 6px;
+}

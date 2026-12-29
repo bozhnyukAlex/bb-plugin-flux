@@ -1,10 +1,15 @@
+import {
+  barHeight,
+  gap,
+  rowHeight,
+  widgetHeight,
+} from "../../shared/layout/widget";
 import type { WidgetNode } from "../../shared/scene";
 import type { Control, Values } from "../../shared/widget";
 import { shorten } from "../canvas/labels";
 import { colors, ink } from "../canvas/palette";
 import { Tool } from "../components/tool";
 import { Button } from "../components/ui/button";
-import { barHeight, gap, rowHeight, widgetHeight } from "./layout";
 import { display } from "./state";
 
 type Props = {

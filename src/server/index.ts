@@ -5,6 +5,8 @@ import { z } from "zod";
 
 import { captureContract, captureTags } from "../shared/capture";
 import { vectors } from "../shared/examples/vectors";
+import { place } from "../shared/layout/place";
+import { plan, positions } from "../shared/layout/plan";
 import { type Patch, patch } from "../shared/scene";
 import { voicePreferences } from "../shared/voice-settings";
 import { material, memoryCommand, thread } from "../shared/work";
@@ -23,6 +25,7 @@ export const rpcContract = defineRpcContract({
     }),
   },
   saveVoiceSettings: { input: voicePreferences, output: z.null() },
+  layout: { input: plan, output: positions },
   read: { input: thread, output: board },
   patch: {
     input: z.strictObject({ threadId: thread, edit: patch }),
@@ -97,6 +100,7 @@ export default function plugin(bb: BbPluginApi) {
   bb.rpc.register(rpcContract, {
     ...work.rpc,
     ...voice,
+    layout: async (input) => place(input),
     read: async (threadId) => state(threadId),
     history: async ({ threadId, edit }) => write(threadId, edit),
     patch: async ({ threadId, edit }) => write(threadId, edit),

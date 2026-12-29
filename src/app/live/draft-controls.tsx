@@ -5,6 +5,9 @@ export function DraftControls({ draft }: { draft: MapDraft }) {
   const effects = Object.entries(draft.impact ?? {}).filter(
     ([, ids]) => ids.length,
   );
+  const destructive = effects.some(
+    ([kind]) => kind !== "added" && kind !== "edited",
+  );
   return (
     <aside className="flux-ink" aria-label="Map draft">
       <div className="flux-ink-bar">
@@ -40,10 +43,15 @@ export function DraftControls({ draft }: { draft: MapDraft }) {
         )}
       </div>
       {effects.length > 0 && (
-        <div
-          className="flux-ink-panel flux-ink-list"
+        <details
+          open={destructive || draft.stale}
+          className="flux-ink-panel flux-ink-list flux-change-list"
           aria-label="Proposed changes"
         >
+          <summary>
+            Proposed changes ·{" "}
+            {effects.reduce((n, [, ids]) => n + ids.length, 0)}
+          </summary>
           {effects.map(([kind, ids]) => (
             <p key={kind}>
               <strong>
@@ -63,7 +71,7 @@ export function DraftControls({ draft }: { draft: MapDraft }) {
               {ids.join(", ")}
             </p>
           ))}
-        </div>
+        </details>
       )}
     </aside>
   );

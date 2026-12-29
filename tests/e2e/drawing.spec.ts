@@ -19,6 +19,7 @@ import {
   defaultPreferences,
   type VoicePreferences,
 } from "../../src/shared/voice-settings";
+import { booking } from "../booking";
 import { voicePeer } from "./peer";
 
 test.use({
@@ -494,6 +495,7 @@ async function openEmptyMap(page: Page, snapshots = false) {
     throw Error("Run in a BB thread with Flux installed.");
   await page.route("**/plugins/flux/rpc/**", (route) => {
     const method = new URL(route.request().url()).pathname.split("/").pop();
+    if (method === "layout") return route.continue();
     if (method === "voiceSettings")
       return route.fulfill({
         json: {
@@ -1092,4 +1094,128 @@ test("saved edits and cascading deletes are local until accepted together, inclu
   } finally {
     await dispose();
   }
+});
+
+test("booking layout uses the built BB ranker, keeps four independent nodes and follows a drag", async ({
+  page,
+}) => {
+  const root = await openEmptyMap(page);
+  const { command } = await call(page);
+  const map = root.locator(".flux-map");
+  const before = await map.evaluate(renderFrame);
+  const result = await command({ action: "draft_map", edit: booking });
+  expect(result.error).toBeUndefined();
+  expect(result.ok).toBe(true);
+  expect(result.warnings).toEqual([]);
+  await expect(map.locator("[data-node]")).toHaveCount(4);
+  await expect(map.locator("[data-link]")).toHaveCount(4);
+  const path = (id: string) =>
+    map.locator(`[data-link=${id}] path[marker-end]`).getAttribute("d");
+  expect(await path("search")).not.toBe(await path("prices"));
+  const check = async () => {
+    const boxes = await map.evaluate((svg) => {
+      const frame = svg.getBoundingClientRect();
+      return Array.from(
+        svg.querySelectorAll(
+          "[data-link] [data-label], [data-node] [data-decoration]",
+        ),
+      ).map((el) => {
+        const b = el.getBoundingClientRect();
+        return {
+          text: el.textContent,
+          x: b.left - frame.left,
+          y: b.top - frame.top,
+          w: b.width,
+          h: b.height,
+          right: frame.right - b.right,
+          bottom: frame.bottom - b.bottom,
+        };
+      });
+    });
+    expect(boxes).toHaveLength(8);
+    for (const l of booking.links!)
+      expect(boxes.some((b) => b.text === l.label)).toBe(true);
+    for (const a of boxes) {
+      expect(Math.min(a.x, a.y, a.right, a.bottom)).toBeGreaterThanOrEqual(0);
+      for (const b of boxes)
+        if (a !== b)
+          expect(
+            a.x < b.x + b.w &&
+              a.x + a.w > b.x &&
+              a.y < b.y + b.h &&
+              a.y + a.h > b.y,
+          ).toBe(false);
+    }
+  };
+  await check();
+  if (process.env.BB_THREAD_STORAGE)
+    await map.screenshot({
+      path: process.env.BB_THREAD_STORAGE + "/flux-layout-booking.png",
+    });
+  expect((await map.evaluate(renderFrame)) === before).toBe(true);
+  const agent = map.locator("[data-node=agent]");
+  const guest = map.locator("[data-node=guest]");
+  const at = await agent.getAttribute("transform"),
+    fixed = await guest.getAttribute("transform");
+  const rect = (await agent.locator("ellipse").first().boundingBox())!;
+  const original = await path("search");
+  await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(
+    rect.x + rect.width / 2 + 40,
+    rect.y + rect.height / 2 + 40,
+    { steps: 5 },
+  );
+  await page.mouse.up();
+  await expect(agent).not.toHaveAttribute("transform", at!);
+  await expect(guest).toHaveAttribute("transform", fixed!);
+  expect(await path("search")).not.toBe(original);
+  const moved = await agent.getAttribute("transform");
+  const add = await command({
+    action: "draft_map",
+    edit: {
+      action: "update",
+      nodes: [
+        {
+          id: "pay",
+          kind: "service",
+          color: "ice",
+          title: "Оплата",
+          placement: { relativeTo: "booking", side: "below" },
+        },
+      ],
+      links: [{ id: "payment", from: "booking", to: "pay", label: "оплатить" }],
+    },
+  });
+  expect(add.error).toBeUndefined();
+  expect(add.ok).toBe(true);
+  await expect(map.locator("[data-node=pay]")).toBeVisible();
+  await expect(agent).toHaveAttribute("transform", moved!);
+  await root.getByLabel("Undo draft change").click();
+  await expect(map.locator("[data-node=pay]")).toHaveCount(0);
+  // Resize the panel itself. BB switches to the mobile shell and unmounts
+  // desktop plugins when the entire browser is this narrow.
+  await root.getByLabel("Toggle full screen / Esc").click();
+  await expect
+    .poll(() => map.evaluate((el) => el.clientWidth))
+    .toBeLessThan(900);
+  await root.locator(".flux-stage").evaluate((el) => {
+    el.style.width = "390px";
+    el.style.flexShrink = "0";
+    el.style.maxWidth = "390px";
+  });
+  await expect.poll(() => map.evaluate((el) => el.clientWidth)).toBe(390);
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+  await check();
+  if (process.env.BB_THREAD_STORAGE)
+    await map.screenshot({
+      path: process.env.BB_THREAD_STORAGE + "/flux-layout-narrow.png",
+    });
+  await root.getByText("Discard", { exact: true }).click();
+  await expect(map.locator("[data-node]")).toHaveCount(0);
 });

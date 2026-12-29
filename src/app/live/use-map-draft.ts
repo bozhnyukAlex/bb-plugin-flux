@@ -1,12 +1,14 @@
-import { useState } from "react";
+import { useRpc } from "@get-bb/plugin-sdk/app";
+import { useMemo, useState } from "react";
 
+import type { rpcContract } from "../../server";
 import { advance, type DraftBook, initialDraft } from "../../shared/draft";
+import { layoutPlan, type Positions } from "../../shared/layout/plan";
 import type { DraftCommand, Patch, Scene } from "../../shared/scene";
 import type { useScene } from "../use-scene";
 import { presentation } from "../widgets/state";
 import type { useWidgets } from "../widgets/use-widgets";
 import type { CanvasChannel } from "./channel";
-import { reviewLayout } from "./map-draft";
 import { mapView } from "./view";
 
 export function useMapDraft(
@@ -16,7 +18,11 @@ export function useMapDraft(
   channel: CanvasChannel | undefined,
   send: ReturnType<typeof useScene>["send"],
 ) {
-  const source = mapView(base, parent, widgets);
+  const rpc = useRpc<typeof rpcContract>();
+  const source = useMemo(
+    () => mapView(base, parent, widgets),
+    [base, parent, widgets],
+  );
   const scope = JSON.stringify([parent, source.cases]);
   const [books, store] = useState(new Map<string, DraftBook>());
   const [busy, saving] = useState(false);
@@ -26,12 +32,17 @@ export function useMapDraft(
   const stale = !!last && last.patch.rev !== base.rev;
   const active = stale ? undefined : last;
   const scene = active?.scene ?? base;
-  const display = (target: Scene) => ({
-    ...widgets,
-    ...presentation(target.nodes, widgets.values),
-  });
-  const preview = active ? display(scene) : widgets;
-  const view = active ? mapView(scene, parent, preview) : source;
+  const preview = useMemo(
+    () =>
+      scene === base
+        ? widgets
+        : { ...widgets, ...presentation(scene.nodes, widgets.values) },
+    [scene, base, widgets],
+  );
+  const view = useMemo(
+    () => (scene === base ? source : mapView(scene, parent, preview)),
+    [scene, base, source, parent, preview],
+  );
   const patch = active?.patch;
   const changed = new Set(
     [
@@ -43,23 +54,19 @@ export function useMapDraft(
   function replace(next: DraftBook) {
     store((old) => new Map(old).set(scope, next));
   }
-  function run(edit: DraftCommand) {
+  function place(edit: DraftCommand) {
+    if (edit.action !== "update" || (!edit.nodes?.length && !edit.move?.length))
+      return;
+    const plan = layoutPlan(view, edit);
+    if (plan.nodes.some((n) => !n.at || "relativeTo" in n.at))
+      return rpc.call("layout", plan);
+  }
+  function run(edit: DraftCommand, positions?: Positions) {
     if (busy) throw Error("Saving the map draft.");
     if (edit.action === "update" && source.cases.some((c) => c.ambiguous))
       throw Error("Choose a single scenario first.");
-    const next = advance(book, base, view, parent, edit);
-    const change = next.steps.at(-1);
-    const warnings =
-      edit.action === "update"
-        ? change
-          ? reviewLayout(
-              mapView(change.scene, parent, display(change.scene)),
-              change.patch,
-            )
-          : []
-        : undefined;
+    const next = advance(book, base, view, parent, edit, positions);
     replace(next);
-    return warnings;
   }
   function manual(edit: DraftCommand) {
     channel?.invalidate();
@@ -94,6 +101,7 @@ export function useMapDraft(
     stale,
     busy,
     run,
+    place,
     manual,
     accept,
     drag,

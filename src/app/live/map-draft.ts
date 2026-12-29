@@ -1,6 +1,5 @@
+import { overlaps } from "../../shared/layout/geometry";
 import type { Patch } from "../../shared/scene";
-import { overlap } from "../annotations/layout";
-import { halfHeight, halfWidth } from "../canvas/geometry";
 import type { MapData } from "./view";
 
 export function reviewLayout(view: MapData, patch: Patch) {
@@ -8,15 +7,17 @@ export function reviewLayout(view: MapData, patch: Patch) {
     [...(patch.move ?? []), ...(patch.nodes ?? [])].map((n) => n.id),
   );
   const warnings: string[] = [];
-  const boxes = Array.from(view.nodes.values(), (n) => {
-    const w = halfWidth(n),
-      h = halfHeight(n);
-    return { id: n.id, x: n.x - w, y: n.y - h, width: w * 2, height: h * 2 };
-  });
+  const boxes = view.network.boxes.filter((n) => view.nodes.has(n.id));
   for (const a of boxes) {
     if (!changes.has(a.id)) continue;
+    if (view.obstacles.some((b) => overlaps(a, b)))
+      warnings.push(a.id + " overlaps an occupied area.");
     for (const b of boxes) {
-      if (a.id === b.id || (changes.has(b.id) && a.id > b.id) || !overlap(a, b))
+      if (
+        a.id === b.id ||
+        (changes.has(b.id) && a.id > b.id) ||
+        !overlaps(a, b)
+      )
         continue;
       warnings.push(
         a.id +
@@ -30,5 +31,44 @@ export function reviewLayout(view: MapData, patch: Patch) {
       );
     }
   }
+  for (const id of view.links.keys()) {
+    const warning = view.network.routes.get(id)?.warning;
+    if (warning) warnings.push(warning);
+  }
   return warnings;
+}
+
+// Browser font substitution and wide glyphs can exceed the server metrics.
+// Report object IDs only, never text or bound form values.
+export function reviewRendered(map: SVGSVGElement) {
+  const warnings = new Set<string>();
+  for (const owner of Array.from(
+    map.querySelectorAll<SVGGElement>(
+      "[data-node][data-draft]:not([data-private],[data-bound-text]),[data-link]:not([data-private],[data-bound-text]) [data-label]",
+    ),
+  )) {
+    const rect = owner
+      .querySelector(owner.dataset.node ? "[data-decoration]" : "rect")
+      ?.getBoundingClientRect();
+    if (!rect) continue;
+    const id =
+      owner.dataset.node ??
+      owner.closest<SVGGElement>("[data-link]")!.dataset.link;
+    for (const text of Array.from(owner.querySelectorAll("text"))) {
+      const box = text.getBoundingClientRect();
+      if (
+        box.width &&
+        (box.left < rect.left - 1 ||
+          box.right > rect.right + 1 ||
+          box.top < rect.top - 1 ||
+          box.bottom > rect.bottom + 1)
+      )
+        warnings.add(
+          "Text exceeds the bounds of " +
+            id +
+            ". Shorten the caption or resize the object.",
+        );
+    }
+  }
+  return [...warnings];
 }

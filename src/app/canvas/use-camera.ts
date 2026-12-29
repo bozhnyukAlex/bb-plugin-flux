@@ -6,6 +6,7 @@ import {
   useState,
 } from "react";
 
+import type { Routes } from "../../shared/layout/routing";
 import type { Item } from "../../shared/scene";
 import { type Camera, fit, type Point, zoom } from "./geometry";
 
@@ -25,6 +26,8 @@ type CameraOptions = {
   fitRequest: number;
   visible: Item[];
   counts: ReadonlyMap<string, number>;
+  routes: Routes;
+  draft: boolean;
   roomForNotes: boolean;
 };
 
@@ -35,6 +38,8 @@ export function useCamera({
   fitRequest,
   visible,
   counts,
+  routes,
+  draft,
   roomForNotes,
 }: CameraOptions) {
   const [size, resize] = useState({ width: 1, height: 1 });
@@ -59,18 +64,27 @@ export function useCamera({
   useEffect(() => cancelCamera, [cancelCamera, fitRequest]);
   // In the overview leave room for a sketch to the right, or above
   // the graph in a tall side panel. Never refit a manually placed camera.
-  function overview(visible: Item[], roomForNotes: boolean) {
+  function overview(
+    visible: Item[],
+    routes: Routes,
+    roomForNotes: boolean,
+    header = 0,
+  ) {
     const right = roomForNotes && usable.width >= 840 ? 358 : 0;
     const stack = roomForNotes && !right && usable.height > usable.width;
     const top = stack ? Math.min(262, usable.height * 0.37) : 0;
-    const fitted = fit(visible, {
-      width: usable.width - right,
-      height: usable.height - top * 1.5,
-    });
-    fitted.y += top;
+    const fitted = fit(
+      visible,
+      {
+        width: usable.width - right,
+        height: Math.max(1, usable.height - top * 1.5 - header),
+      },
+      routes,
+    );
+    fitted.y += top + header;
     return fitted;
   }
-  const fitted = overview(visible, roomForNotes);
+  const fitted = overview(visible, routes, roomForNotes, draft ? 54 : 0);
   const cam = view ?? fitted;
 
   useEffect(() => {
@@ -168,7 +182,8 @@ export function useCamera({
 
   return {
     cam,
-    overview: (nodes: Item[], notes: boolean) => view ?? overview(nodes, notes),
+    overview: (nodes: Item[], routes: Routes, notes: boolean) =>
+      view ?? overview(nodes, routes, notes),
     size,
     frame,
     cancelCamera,

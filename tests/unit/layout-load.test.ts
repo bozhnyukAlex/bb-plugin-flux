@@ -1,0 +1,80 @@
+import { expect, test } from "vitest";
+
+import { labelSize } from "../../src/shared/layout/geometry";
+import { place } from "../../src/shared/layout/place";
+import { routeGraph } from "../../src/shared/layout/routing";
+import type { Item, Link } from "../../src/shared/scene";
+test.each([24, 80])(
+  "reroutes a leaf and a busy junction through obstacles on a %i-node graph",
+  (count) => {
+    const nodes = Array.from({ length: count }, (_, i) => ({
+      id: "n" + i,
+      width: [136, 198, 170, 170][i % 4],
+      height: [74, 98, 78, 78][i % 4],
+    }));
+    const links: Link[] = [];
+    const link = (i: number, j: number) =>
+      links.push({
+        id: "l" + links.length,
+        from: "n" + i,
+        to: "n" + j,
+        label: "этап " + i,
+      });
+    for (let i = 1; i < count; i++) {
+      link(Math.floor((i - 1) / 2), i);
+      if (i % 7 === 0) link(i, Math.floor((i - 1) / 2));
+      if (i % 5 === 0) link(i - 2, i);
+    }
+
+    const positions = place({
+      nodes,
+      links: links.map((l) => ({ ...l, ...labelSize(l.label!) })),
+    });
+    const byId = new Map<string, Item>(
+      positions.map((p, i) => [
+        p.id,
+        {
+          ...nodes[i],
+          ...p,
+          kind: "vector",
+          title: "test",
+          color: "ice",
+          layers: [{ id: "mark", shapes: [{ type: "circle", r: 20 }] }],
+        },
+      ]),
+    );
+
+    const initial = routeGraph(byId, links);
+    expect(initial.routes.size).toBe(count === 80 ? 105 : 30);
+    expect([...initial.routes.values()].some((r) => r.warning)).toBe(false);
+    const degrees = nodes
+      .map(
+        (n) =>
+          [
+            n.id,
+            links.filter((l) => l.to === n.id || l.from === n.id).length,
+          ] as const,
+      )
+      .sort((a, b) => a[1] - b[1]);
+    for (const [id, degree] of [degrees[0], degrees.at(-1)!]) {
+      const n = byId.get(id)!;
+      // At 165–175 units the moved junction blocks another edge's port.
+      // This sweep catches repeated expansion of the same visibility rows.
+      for (let offset = 5; offset <= 175; offset += 5) {
+        byId.set(id, { ...n, x: n.x + offset, y: n.y + offset });
+        const next = routeGraph(byId, links, initial);
+        const changed = links.filter(
+          (l) => initial.routes.get(l.id) !== next.routes.get(l.id),
+        );
+        expect(changed.length).toBeGreaterThanOrEqual(degree);
+        expect(changed.length).toBeLessThan(links.length);
+        for (const l of changed) {
+          const route = next.routes.get(l.id)!;
+          if (route.warning) expect(route.path).toBe("");
+          else expect(route.path).toMatch(/^M/);
+        }
+      }
+      byId.set(id, n);
+    }
+  },
+);

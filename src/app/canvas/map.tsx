@@ -1,5 +1,6 @@
 import { type RefObject, useId, useState } from "react";
 
+import { routeGraph } from "../../shared/layout/routing";
 import type { Patch, Scene } from "../../shared/scene";
 import { AnnotationControls } from "../annotations/controls";
 import { AnnotationLayer } from "../annotations/overlay";
@@ -69,6 +70,8 @@ export function MapView({
     fitRequest,
     visible,
     counts,
+    routes: ink.view.network.routes,
+    draft: !!draft.patch,
     roomForNotes: ink.visible.some((a) =>
       a.parts.some((p) => p.kind === "note" && p.target),
     ),
@@ -84,6 +87,15 @@ export function MapView({
     select,
     send,
   });
+  const network = preview
+    ? routeGraph(
+        new Map(nodes.map((n) => [n.id, widgets.render(n)])),
+        s.links
+          .filter((l) => !widgets.hidden.has(l.id))
+          .map((l) => widgets.render(l)),
+        ink.view.network,
+      )
+    : ink.view.network;
   const guide = useGuide({
     ink,
     channel,
@@ -146,7 +158,7 @@ export function MapView({
           }
         >
           <Wire
-            a={a}
+            edge={(original ? draft.source.network : network).routes.get(l.id)!}
             b={widgets.render(b)}
             link={widgets.render(l)}
             play={play && !original}
@@ -158,6 +170,7 @@ export function MapView({
   const saved = draft.patch
     ? camera.overview(
         originals,
+        draft.source.network.routes,
         ink.original.some((a) =>
           a.parts.some((p) => p.kind === "note" && p.target),
         ),
@@ -352,7 +365,7 @@ export function MapView({
                 </g>
               );
             })}
-            {guideOverlay(guide, byId, s, cam.k, play)}
+            {guideOverlay(guide, byId, s, network.routes, cam.k, play)}
           </g>
         </g>
         {draft.patch && ink.original.length > 0 && (
@@ -368,6 +381,7 @@ export function MapView({
               }}
               cam={saved!}
               size={camera.size}
+              routes={draft.source.network.routes}
               nodes={draft.source.nodes}
             />
           </g>
@@ -378,6 +392,7 @@ export function MapView({
             ink={ink}
             cam={cam}
             size={camera.size}
+            routes={network.routes}
             nodes={byId}
           />
         </g>

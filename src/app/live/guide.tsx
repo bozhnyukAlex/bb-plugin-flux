@@ -2,16 +2,18 @@ import { type RefObject, useLayoutEffect, useRef, useState } from "react";
 
 import { type Part, presets } from "../../shared/annotations";
 import type { Command } from "../../shared/conversation";
+import type { Routes } from "../../shared/layout/routing";
 import type { Item, Scene } from "../../shared/scene";
 import { diagramLayout } from "../annotations/layout";
 import { reviewDrawing } from "../annotations/review";
 import type { Ink } from "../annotations/use-annotations";
-import { halfHeight, halfWidth, route } from "../canvas/geometry";
+import { halfHeight, halfWidth } from "../canvas/geometry";
 import { renderFrame } from "../canvas/snapshot";
 import type { Level, useCamera } from "../canvas/use-camera";
 import { Tool } from "../components/tool";
 import type { useWidgets } from "../widgets/use-widgets";
 import type { CanvasChannel } from "./channel";
+import { reviewLayout, reviewRendered } from "./map-draft";
 import { type MapData, mapView } from "./view";
 
 function artGeometry(part: Extract<Part, { kind: "vector" | "diagram" }>) {
@@ -92,6 +94,10 @@ export function useGuide({
 }: Options) {
   const [last, show] = useState<Presentation>();
   const frames = useRef<number | null>(null);
+  const latestDraft = useRef(ink.draft);
+  useLayoutEffect(() => {
+    latestDraft.current = ink.draft;
+  }, [ink.draft]);
   const data = channel && !covered ? ink.view : undefined;
   const guide =
     last && last.owner === channel && last.key === data?.key ? last : undefined;
@@ -236,7 +242,8 @@ export function useGuide({
           show({ ...guide, step: guide.step + 1 });
         }
       },
-      run(command) {
+      place: ink.draft.place,
+      run(command, positions) {
         const map = () => {
           if (!svg.current) throw Error("Map unavailable.");
           return svg.current;
@@ -244,13 +251,24 @@ export function useGuide({
         const image = () => renderFrame(map(), true);
         if (command.action === "draft_map") {
           if (ink.busy) throw Error("Saving drawings.");
-          const warnings = ink.draft.run(command.edit);
+          ink.draft.run(command.edit, positions);
+          const changed = command.edit.action === "update";
           show(undefined);
-          if (!warnings) channel.invalidate();
+          if (!changed) channel.invalidate();
           return {
             commit: true,
-            navigate: !warnings,
-            ...(warnings ? { review: () => warnings, image } : {}),
+            navigate: !changed,
+            ...(changed
+              ? {
+                  review: () => {
+                    const { view, patch } = latestDraft.current;
+                    return patch
+                      ? [...reviewLayout(view, patch), ...reviewRendered(map())]
+                      : [];
+                  },
+                  image,
+                }
+              : {}),
           };
         }
         if (command.action === "draw") {
@@ -420,6 +438,7 @@ export function guideOverlay(
   { guide, active, current }: ReturnType<typeof useGuide>,
   nodes: Map<string, Item>,
   scene: Scene,
+  routes: Routes,
   scale: number,
   play: boolean,
 ) {
@@ -442,7 +461,7 @@ export function guideOverlay(
           const a = nodes.get(l.from),
             b = nodes.get(l.to);
           if (!a || !b) return null;
-          const { path } = route(a, b, l);
+          const { path } = routes.get(l.id)!;
           const live = !current || current.id === l.id;
           return (
             <g

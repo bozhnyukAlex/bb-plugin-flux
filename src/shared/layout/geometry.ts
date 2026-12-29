@@ -1,0 +1,73 @@
+import type { Item, Table } from "../scene";
+import { widgetHeight } from "./widget";
+export type Point = { x: number; y: number };
+export type Size = { width: number; height: number };
+
+export const rowHeight = 25;
+export const tableWidth = 398;
+export function tableHeight(n: Table) {
+  return 68 + rowHeight * n.columns.length;
+}
+export function rowY(n: Table, i: number) {
+  return -tableHeight(n) / 2 + 60 + (i + 0.5) * rowHeight;
+}
+export function halfWidth(n: Item) {
+  if ("width" in n) return n.width / 2;
+  return n.kind === "table" ? tableWidth / 2 : n.kind === "chart" ? 152 : 106;
+}
+export function halfHeight(n: Item) {
+  if (n.kind === "widget") return widgetHeight(n) / 2;
+  if ("height" in n) return n.height / 2;
+  if (n.kind === "table") return tableHeight(n) / 2;
+  if (n.kind === "chart") return 106;
+  const lines = caption(n);
+  return (
+    106 +
+    (lines.title.length - 1) * 23 +
+    Math.max(0, lines.detail.length - 1) * 18
+  );
+}
+
+// Fixed metrics in world units. Wrap at word boundaries, splitting long IDs
+// by code point. The SVG renderer uses the same lines as the router.
+function wrap(text: string, limit: number) {
+  const lines: string[] = [];
+  for (const raw of text.split("\n")) {
+    let rest = Array.from(raw);
+    while (rest.length > limit) {
+      const space = rest.slice(0, limit + 1).lastIndexOf(" ");
+      const end = space > limit / 2 ? space : limit;
+      lines.push(rest.slice(0, end).join(""));
+      rest = rest.slice(end + Number(end === space));
+    }
+    lines.push(rest.join(""));
+  }
+  return lines;
+}
+export function caption(n: Pick<Item, "title" | "detail">) {
+  return {
+    title: wrap(n.title, 16),
+    detail: n.detail ? wrap(n.detail, 22) : [],
+  };
+}
+export function labelSize(text: string) {
+  const lines = wrap(text, 26);
+  return {
+    lines,
+    width: Math.ceil(
+      lines.reduce((w, line) => Math.max(w, Array.from(line).length), 0) * 8.8 +
+        22,
+    ),
+    height: lines.length * 18 + 8,
+  };
+}
+export type Box = Point & Size;
+export function bounds(n: Item): Box {
+  return { x: n.x, y: n.y, width: 2 * halfWidth(n), height: 2 * halfHeight(n) };
+}
+export function overlaps(a: Box, b: Box, pad = 0) {
+  return (
+    Math.abs(a.x - b.x) < (a.width + b.width) / 2 + pad &&
+    Math.abs(a.y - b.y) < (a.height + b.height) / 2 + pad
+  );
+}

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
 import type { Item, WidgetNode } from "../../shared/scene";
 import type { Values } from "../../shared/widget";
@@ -10,31 +10,39 @@ export function useWidgets(nodes: Item[]) {
   const [edits, setEdits] = useState(new Map<string, Session>());
   // A scene read creates fresh objects even for an unrelated move. Keep input
   // across those reads, but never resurrect it after deletion or a form edit.
-  const current = new Map<string, Session>();
-  for (const n of nodes) {
-    if (n.kind !== "widget") continue;
-    const edit = edits.get(n.id);
-    if (edit && (edit.node === n || definition(edit.node) === definition(n)))
-      current.set(n.id, edit);
-  }
+  const current = useMemo(() => {
+    const current = new Map<string, Session>();
+    for (const n of nodes) {
+      if (n.kind !== "widget") continue;
+      const edit = edits.get(n.id);
+      if (edit && (edit.node === n || definition(edit.node) === definition(n)))
+        current.set(n.id, edit);
+    }
+    return current;
+  }, [edits, nodes]);
   if (current.size !== edits.size) setEdits(current);
-  const values = (n: WidgetNode) => current.get(n.id)?.values ?? n.initial;
-  return {
-    ...presentation(nodes, values),
-    values,
-    update(n: WidgetNode, change?: Values) {
-      setEdits((previous) => {
-        const next = new Map(previous);
-        if (change)
-          next.set(n.id, {
-            node: n,
-            values: { ...(previous.get(n.id)?.values ?? n.initial), ...change },
-          });
-        else next.delete(n.id);
-        return next;
-      });
-    },
-  };
+  return useMemo(() => {
+    const values = (n: WidgetNode) => current.get(n.id)?.values ?? n.initial;
+    return {
+      ...presentation(nodes, values),
+      values,
+      update(n: WidgetNode, change?: Values) {
+        setEdits((previous) => {
+          const next = new Map(previous);
+          if (change)
+            next.set(n.id, {
+              node: n,
+              values: {
+                ...(previous.get(n.id)?.values ?? n.initial),
+                ...change,
+              },
+            });
+          else next.delete(n.id);
+          return next;
+        });
+      },
+    };
+  }, [nodes, current]);
 }
 
 function definition(n: WidgetNode) {
