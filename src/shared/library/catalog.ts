@@ -112,7 +112,7 @@ const icons = Object.entries(glyphs).flatMap(([category, items]) =>
         frame: "card",
         width: 208,
         height: 96,
-        layers: [{ id: "icon", x: -40, y: -28, shapes: art.flat() }],
+        layers: [{ id: "icon", x: -40, y: -28, shapes: art }],
       },
       tags,
     ),
@@ -167,6 +167,7 @@ const data: Template[] = [
 function widget(
   id: string,
   title: string,
+  color: WidgetNode["color"],
   initial: WidgetNode["initial"],
   ...rows: WidgetNode["rows"]
 ) {
@@ -178,36 +179,37 @@ function widget(
     width: 284,
     initial,
     rows,
-    color: "violet",
+    color,
   });
 }
 const controls = [
-  widget("slider", "Ползунок", { v: "50" }, [
+  widget("slider", "Ползунок", "violet", { v: "50" }, [
     { type: "slider", label: "Уровень", bind: "v", min: 0, max: 100 },
   ]),
-  widget("toggle", "Переключатель", { v: "on" }, [
+  widget("toggle", "Переключатель", "mint", { v: "on" }, [
     { type: "toggle", label: "Включено", bind: "v", on: "on", off: "off" },
   ]),
-  widget("select", "Выбор", { v: "A" }, [
+  widget("select", "Выбор", "ice", { v: "A" }, [
     { type: "select", label: "Вариант", bind: "v", options: ["A", "B", "C"] },
   ]),
-  widget("counter", "Счётчик", { v: "0" }, [
+  widget("counter", "Счётчик", "gold", { v: "0" }, [
     { type: "number", label: "Количество", bind: "v" },
     { type: "button", label: "Сбросить", set: { v: "0" } },
   ]),
-  widget("number", "Число", { v: "0" }, [
+  widget("number", "Число", "ice", { v: "0" }, [
     { type: "number", label: "Значение", bind: "v" },
   ]),
-  widget("input", "Поле ввода", { v: "" }, [
+  widget("input", "Поле ввода", "mint", { v: "" }, [
     { type: "text", label: "Текст", bind: "v" },
   ]),
-  widget("button", "Кнопка", { v: "—" }, [
+  widget("button", "Кнопка", "rose", { v: "—" }, [
     { type: "button", label: "Старт", set: { v: "Готово" } },
     { type: "output", label: "Статус", bind: "v" },
   ]),
   widget(
     "calc",
     "Калькулятор",
+    "violet",
     { n: "3", price: "500", sum: ["*", "n", "price"] },
     [
       { type: "number", label: "Ночей", bind: "n" },

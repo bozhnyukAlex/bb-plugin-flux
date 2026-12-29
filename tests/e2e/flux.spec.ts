@@ -772,3 +772,69 @@ test("library inserts independent booking nodes, saves an editable copy and undo
   await gallery.getByRole("button", { name: "Confirm deletion" }).click();
   await expect(gallery.getByRole("button", { name: "Visitor" })).toHaveCount(0);
 });
+
+test("gallery widget controls set initial values and canvas input stays local", async ({
+  page,
+  flux,
+}) => {
+  const { BB_SERVER_URL: base, BB_THREAD_ID: id } = process.env;
+  if (!base || !id) throw Error("Run in BB with Flux");
+  await page.goto(new URL("/threads/" + id, base).href, {
+    waitUntil: "domcontentloaded",
+  });
+  await page.getByRole("button", { name: "Flux", exact: true }).click();
+  const root = page.locator(".flux-root");
+  const gallery = root.locator(".flux-gallery");
+  await root.getByLabel("Node gallery").click();
+  await gallery.getByLabel("Library section").selectOption("Управление");
+  const edit = gallery.locator(".flux-editor");
+  const select = async (name: string) => {
+    await gallery.getByRole("button", { name, exact: true }).click();
+    await expect(edit.locator(".flux-widget")).toBeVisible();
+  };
+  await expect(
+    gallery.locator(".flux-thumbs svg[viewBox='0 0 144 84']"),
+  ).toHaveCount(8);
+  await expect(
+    gallery.locator(".flux-thumbs :is(button,input,select)"),
+  ).toHaveCount(0);
+  await select("Число");
+  await edit.getByLabel("Значение").fill("3,5");
+  await select("Поле ввода");
+  await edit.getByLabel("Текст").fill("Гость");
+  await select("Калькулятор");
+  await edit.getByLabel("Ночей").fill("4");
+  await expect(edit.locator("output")).toHaveText("2000");
+  await select("Счётчик");
+  await edit.getByLabel("Количество").fill("4");
+  await edit.getByRole("button", { name: "Сбросить" }).click();
+  await expect(edit.getByLabel("Количество")).toHaveValue("0");
+  await select("Кнопка");
+  await edit.getByRole("button", { name: "Старт" }).click();
+  await expect(edit.locator("output")).toHaveText("Готово");
+  await select("Переключатель");
+  await edit.getByRole("checkbox").uncheck();
+  await select("Выбор");
+  await edit.getByLabel("Вариант").selectOption("B");
+  await select("Ползунок");
+  const slider = edit.getByRole("slider", { name: "Уровень" });
+  await slider.press("End");
+  await expect(slider).toHaveValue("100");
+  await edit.getByLabel("Reset widget").click();
+  await expect(slider).toHaveValue("50");
+  await slider.press("ArrowRight");
+  await expect(slider).toHaveValue("51");
+  expect(flux.current.nodes).toHaveLength(0);
+  await edit.getByRole("button", { name: "Add to map" }).click();
+  const live = root.locator(".flux-map").getByRole("slider");
+  await expect(live).toHaveValue("51");
+  expect(flux.current.nodes).toMatchObject([
+    { kind: "widget", initial: { v: "51" } },
+  ]);
+  const before = flux.current;
+  await live.press("ArrowRight");
+  await expect(live).toHaveValue("52");
+  expect(flux.current).toEqual(before);
+  await root.getByLabel(undoLabel).click();
+  await expect(live).toHaveCount(0);
+});

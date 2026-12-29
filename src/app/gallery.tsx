@@ -13,15 +13,18 @@ import {
 import { captureTemplate } from "../shared/library/instantiate";
 import { color, type Item } from "../shared/scene";
 import { Drawing } from "./canvas/drawing";
+import { Chart } from "./canvas/nodes/chart";
 import { Tile } from "./canvas/nodes/tile";
 import { colors } from "./canvas/palette";
 import { Button } from "./components/ui/button";
 import { FragmentPreview } from "./fragment-preview";
 import type { MapDraft } from "./live/use-map-draft";
+import { WidgetDefaults, WidgetThumbnail } from "./widgets/preview";
 
 function Thumbnail({ entry, play }: { entry: Template; play: boolean }) {
   const item = entry.nodes[0];
   if (entry.nodes.length > 1) return <FragmentPreview entry={entry} />;
+  if (item.kind === "chart") return <Chart n={item} thumbnail />;
   if (item.kind === "vector" && item.frame)
     return (
       <svg viewBox="-45 -36 90 72" aria-hidden="true">
@@ -39,6 +42,7 @@ const featured = [
   "agent",
   "hotel",
   "decision",
+  "mail",
   "queue",
   "note",
   "molecule",
@@ -52,35 +56,14 @@ const ordered = [...builtins].sort(
   (a, b) => Number(featured.includes(b.id)) - Number(featured.includes(a.id)),
 );
 function Preview({ item, play }: { item: Item; play: boolean }) {
+  if (item.kind === "widget") return <WidgetThumbnail node={item} />;
   const { width: w, height: h } = bounds(item);
   return (
     <svg
       aria-hidden="true"
       viewBox={[-w / 2 - 6, -h / 2 - 6, w + 12, h + 12].join(" ")}
     >
-      {item.kind === "widget" ? (
-        <g textAnchor="middle" fill={colors[item.color]}>
-          <rect
-            x={-w / 2}
-            y={-h / 2}
-            width={w}
-            height={h}
-            fill="#101c29"
-            stroke="currentColor"
-            rx={12}
-          />
-          <text y={-h / 2 + 30} fontSize={20}>
-            {item.title}
-          </text>
-          {item.rows.map((row, i) => (
-            <text key={i} fontSize={16} y={-h / 2 + 60 + i * 38}>
-              {row.map((control) => control.label).join(" · ")}
-            </text>
-          ))}
-        </g>
-      ) : (
-        <Tile item={item} active={false} play={play} />
-      )}
+      <Tile item={item} active={false} play={play} />
     </svg>
   );
 }
@@ -309,22 +292,13 @@ function Edit({
           </Button>
         </>
       )}
-      {n.kind === "widget" &&
-        enabled.includes("initial") &&
-        Object.entries(n.initial).map(
-          ([k, v]) =>
-            typeof v === "string" && (
-              <label key={k}>
-                Initial {k}
-                <input
-                  value={v}
-                  onChange={(e) =>
-                    change({ initial: { ...n.initial, [k]: e.target.value } })
-                  }
-                />
-              </label>
-            ),
-        )}
+      {n.kind === "widget" && enabled.includes("initial") && (
+        <WidgetDefaults
+          key={entry.id}
+          node={n}
+          change={(initial) => change({ initial })}
+        />
+      )}
       {authoring && (
         <div className="flux-property">
           Editable{" "}

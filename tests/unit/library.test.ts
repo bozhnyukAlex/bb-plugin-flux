@@ -35,8 +35,8 @@ function insert(s: Scene, command: DraftCommand) {
   return apply(s, next.patch);
 }
 test("every builtin is unique, valid and editable through a single draft", () => {
-  expect(builtins).toHaveLength(106);
-  expect(new Set(builtins.map((t) => t.id)).size).toBe(106);
+  expect(builtins).toHaveLength(107);
+  expect(new Set(builtins.map((t) => t.id)).size).toBe(builtins.length);
   for (const entry of builtins) {
     const t = template.parse(entry);
     const instance = insert(empty, instantiate(t, "test"));

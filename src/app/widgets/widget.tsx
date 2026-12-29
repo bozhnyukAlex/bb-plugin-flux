@@ -1,3 +1,5 @@
+import type { CSSProperties } from "react";
+
 import {
   barHeight,
   gap,
@@ -18,6 +20,30 @@ type Props = {
   values: Values;
   update: (change?: Values) => void;
 };
+
+export function FieldIcon({ type }: { type: "number" | "select" }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="24"
+      height="24"
+      aria-hidden="true"
+      fill="none"
+      stroke="currentColor"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      strokeWidth="2.3"
+    >
+      <path
+        d={
+          type === "number"
+            ? "M10 3L6 21M18 3L14 21M4 9H21M3 15H20"
+            : "M5 9L12 16L19 9"
+        }
+      />
+    </svg>
+  );
+}
 
 function Field({
   control: c,
@@ -63,26 +89,35 @@ function Field({
   if (c.type === "toggle")
     return (
       <label className="flux-widget-toggle">
+        <span>{c.label}</span>
         <input
           type="checkbox"
           checked={value === c.on}
           onChange={(e) => change(e.currentTarget.checked ? c.on : c.off)}
         />
-        <span>{c.label}</span>
       </label>
     );
   return (
-    <label>
+    <label data-control={c.type}>
       <span>
         {c.label}
-        {c.type === "slider" && " · " + value}
+        {c.type === "slider" && <b aria-hidden="true">{value}</b>}
       </span>
+      {(c.type === "number" || c.type === "select") && (
+        <FieldIcon type={c.type} />
+      )}
       {c.type === "slider" ? (
         <input
           type="range"
           min={c.min}
           max={c.max}
           value={value}
+          style={
+            {
+              "--position":
+                ((Number(value) - c.min) / (c.max - c.min)) * 100 + "%",
+            } as CSSProperties
+          }
           aria-label={c.label}
           onChange={(e) => change(e.currentTarget.value)}
         />
@@ -98,11 +133,57 @@ function Field({
           inputMode={c.type === "number" ? "decimal" : "text"}
           autoComplete="off"
           spellCheck={false}
+          placeholder={c.type === "text" ? "Aa" : undefined}
           value={value}
           onChange={(e) => change(e.currentTarget.value)}
         />
       )}
     </label>
+  );
+}
+
+export function WidgetPanel({
+  node,
+  values,
+  update,
+  editing = false,
+}: Omit<Props, "active"> & { editing?: boolean }) {
+  const accent = colors[node.color];
+  return (
+    <div
+      className="flux-widget"
+      style={{ "--accent": accent } as CSSProperties}
+    >
+      <div className="flux-widget-bar" style={{ height: barHeight }}>
+        {!editing && (
+          <svg width="12" height="18" aria-hidden="true" fill="currentColor">
+            {[4, 9, 14].map((y) => (
+              <g key={y}>
+                <circle cx="3" cy={y} r="1.3" />
+                <circle cx="8" cy={y} r="1.3" />
+              </g>
+            ))}
+          </svg>
+        )}
+        <strong title={node.title}>
+          {editing ? "Initial values" : node.title}
+        </strong>
+        <Tool icon="Reload" title="Reset widget" action={() => update()} />
+      </div>
+      <div className="flux-widget-body" style={{ padding: gap, gap }}>
+        {node.rows.map((row, i) => (
+          <div
+            className="flux-widget-row"
+            key={i}
+            style={{ height: rowHeight(row), gap }}
+          >
+            {row.map((c, j) => (
+              <Field key={j} control={c} values={values} update={update} />
+            ))}
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -142,26 +223,7 @@ export function Widget({ node: n, active, values, update }: Props) {
         ))}
       </g>
       <foreignObject width={width} height={height}>
-        <div className="flux-widget" style={{ color: accent }}>
-          <div className="flux-widget-bar" style={{ height: barHeight }}>
-            <span aria-hidden="true">⠿</span>
-            <strong title={n.title}>{n.title}</strong>
-            <Tool icon="Reload" title="Reset widget" action={() => update()} />
-          </div>
-          <div className="flux-widget-body" style={{ padding: gap, gap }}>
-            {n.rows.map((row, i) => (
-              <div
-                className="flux-widget-row"
-                key={i}
-                style={{ height: rowHeight(row), gap }}
-              >
-                {row.map((c, j) => (
-                  <Field key={j} control={c} values={values} update={update} />
-                ))}
-              </div>
-            ))}
-          </div>
-        </div>
+        <WidgetPanel node={n} values={values} update={update} />
       </foreignObject>
     </g>
   );

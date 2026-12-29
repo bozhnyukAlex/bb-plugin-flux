@@ -20,7 +20,13 @@ export function chartPoints(values: number[]) {
   }));
 }
 
-export function Chart({ n }: { n: Extract<Item, { kind: "chart" }> }) {
+export function Chart({
+  n,
+  thumbnail = false,
+}: {
+  n: Extract<Item, { kind: "chart" }>;
+  thumbnail?: boolean;
+}) {
   const id = useId(),
     [hover, setHover] = useState<number | null>(null);
   const pts = chartPoints(n.values);
@@ -37,7 +43,7 @@ export function Chart({ n }: { n: Extract<Item, { kind: "chart" }> }) {
   const offsets: number[] = [0];
   for (const v of n.values) offsets.push(offsets.at(-1)! + v / max);
 
-  return (
+  const plot = (
     <g>
       <defs>
         <linearGradient id={id} x2="0" y2="1">
@@ -45,19 +51,8 @@ export function Chart({ n }: { n: Extract<Item, { kind: "chart" }> }) {
           <stop offset="1" stopColor="currentColor" stopOpacity=".02" />
         </linearGradient>
       </defs>
-      <rect
-        x="-146"
-        y="-89"
-        width="292"
-        height="178"
-        rx="18"
-        fill="#0d1a24"
-        stroke="currentColor"
-        strokeOpacity=".45"
-      />
       {mode === "line" && (
         <>
-          {" "}
           <path
             d="M-126 2H126 M-126 26H126 M-126 50H126"
             stroke="currentColor"
@@ -69,7 +64,7 @@ export function Chart({ n }: { n: Extract<Item, { kind: "chart" }> }) {
             d={line}
             fill="none"
             stroke="currentColor"
-            strokeWidth="2.6"
+            strokeWidth={thumbnail ? 5 : 2.6}
             strokeLinejoin="round"
           />
           {hover !== null && (
@@ -169,6 +164,47 @@ export function Chart({ n }: { n: Extract<Item, { kind: "chart" }> }) {
           Δ {Number((value - n.values[0]).toPrecision(5))} {n.unit}
         </text>
       )}
+    </g>
+  );
+  if (thumbnail) {
+    // At thumbnail scale keep the plot, leave the labels to the full preview.
+    const transform =
+      mode === "donut"
+        ? "translate(0 -23)"
+        : mode === "dial"
+          ? "translate(0 -24)"
+          : "scale(.38 .86) translate(0 -26)";
+    return (
+      <svg viewBox="-61 -38 122 76" aria-hidden="true">
+        {mode === "metric" ? (
+          <text
+            textAnchor="middle"
+            fill="currentColor"
+            y={8}
+            fontSize={20}
+            fontWeight={600}
+          >
+            {shorten(value + n.unit, 8)}
+          </text>
+        ) : (
+          <g transform={transform}>{plot}</g>
+        )}
+      </svg>
+    );
+  }
+  return (
+    <g>
+      <rect
+        x="-146"
+        y="-89"
+        width="292"
+        height="178"
+        rx="18"
+        fill="#0d1a24"
+        stroke="currentColor"
+        strokeOpacity=".45"
+      />
+      {plot}
       <text x="-126" y="-60" fill={ink} fontSize="17" fontWeight="550">
         {shorten(n.title, 26)}
       </text>
