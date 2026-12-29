@@ -1,5 +1,4 @@
-import { experimental_useTabVisible } from "@get-bb/plugin-sdk/app";
-import { useRpc } from "@get-bb/plugin-sdk/app";
+import { experimental_useTabVisible, useRpc } from "@get-bb/plugin-sdk/app";
 import { useCallback, useRef, useState } from "react";
 
 import type { rpcContract } from "../server";
@@ -74,6 +73,8 @@ function Board({ threadId }: { threadId: string }) {
     (n) => n.id === selected && n.parent === level.id,
   );
   const work = useWork({
+    rev: base.rev,
+    revert: (rev) => send("undo", "user", rev),
     board: threadId,
     visible,
     channel: call.canvas,

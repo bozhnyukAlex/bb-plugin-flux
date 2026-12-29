@@ -11,7 +11,7 @@ import type { CanvasChannel } from "../live/channel";
 import { guideOverlay, useGuide } from "../live/guide";
 import type { useWidgets } from "../widgets/use-widgets";
 import { Widget } from "../widgets/widget";
-import { halfWidth, halfHeight } from "./geometry";
+import { halfHeight, halfWidth } from "./geometry";
 import { InsideBadge, Tile } from "./nodes/tile";
 import { type Level, useCamera } from "./use-camera";
 import { interactiveTarget, useGestures } from "./use-gestures";

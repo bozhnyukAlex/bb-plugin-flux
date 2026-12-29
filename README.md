@@ -71,6 +71,8 @@ With map sharing enabled, try “Draw the booking process, then put payment belo
 
 Map edits and drawings are saved immediately in shared history. A single undo restores removed branches, links, annotations and bindings. Invalid edits leave the map unchanged. Ask for temporary markup during an explanation to keep it out of history and ordinary BB snapshots.
 
+In **Tasks and memory → History**, select a revision to see the affected objects. **Undo this** applies the inverse of that step on top of current work. Independent changes survive. Conflicts, including new connections to a node about to be removed, leave the map unchanged. The ordinary Undo shortcut reverses the latest change, including a selective undo.
+
 ### Draw during a call
 
 With map sharing on, try “Draw a thick red outline around the gateway and put Redis in a blue box”. Point to a mark and ask “Make just this one dotted”. Interrupting stops pending steps. Shared drawings remain on the map. Temporary drawings disappear when the call ends.

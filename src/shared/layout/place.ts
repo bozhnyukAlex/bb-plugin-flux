@@ -24,7 +24,12 @@ function adjacent(a: Box, b: Box, side: Side, labelWidth: number) {
 
 // Treat a new connected component as a rigid group when fitting it among
 // existing objects. Candidate centers are aligned to obstacle boundaries.
-function fitGroup(group: Placed[], fixed: Box[], target: Point, side?: Side) {
+export function fitGroup(
+  group: Placed[],
+  fixed: Box[],
+  target: Point,
+  side?: Side,
+) {
   const x = Math.min(...group.map((n) => n.x - n.width / 2)),
     y = Math.min(...group.map((n) => n.y - n.height / 2));
   const width = Math.max(...group.map((n) => n.x + n.width / 2)) - x;

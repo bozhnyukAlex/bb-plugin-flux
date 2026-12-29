@@ -113,19 +113,24 @@ export function useScene({
   function send(
     edit: Patch | HistoryStep["direction"],
     actor: "voice" | "user" = "user",
+    target?: number,
   ) {
     const previous = pending.current;
     const request = (async () => {
       const current = previous ? await previous : scene;
       if (!current) return;
-      if (edit === "undo" && !current.canUndo) return current;
+      if (edit === "undo" && !target && !current.canUndo) return current;
       if (edit === "redo" && !current.canRedo) return current;
       report("");
       const next =
         typeof edit === "string"
           ? await rpc.call("history", {
               threadId,
-              edit: { rev: current.rev, direction: edit },
+              edit: {
+                rev: current.rev,
+                direction: edit,
+                ...(target ? { target } : {}),
+              },
             })
           : await rpc.call("patch", { threadId, edit, actor });
       accept(next);

@@ -1251,3 +1251,49 @@ test("voice tools expand a fragment and apply two free placements in one undo", 
   await expect(map.locator("[data-node]")).toHaveCount(4);
   await expect(map.locator("[data-drawing]")).toHaveCount(0);
 });
+
+test("History reverses a voice rename while preserving the other tab's move", async ({
+  page,
+}) => {
+  const { root, peer, read, dispose } = await openPair(page);
+  try {
+    const { command } = await call(page);
+    const before = await read();
+    const cache = before.nodes.find((n) => n.id === "cache")!;
+    expect(
+      (
+        await command({
+          action: "graph",
+          edit: {
+            action: "update",
+            updates: [{ id: "cache", title: "New title" }],
+          },
+        })
+      ).ok,
+    ).toBe(true);
+    await expect(peer.locator("[data-node=cache]")).toContainText("New title");
+    const box = (await peer.locator("[data-node=cache]").boundingBox())!;
+    const mouse = peer.page().mouse;
+    await mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await mouse.down();
+    await mouse.move(box.x + box.width / 2 + 50, box.y + box.height / 2, {
+      steps: 4,
+    });
+    await mouse.up();
+    await expect.poll(async () => (await read()).rev).toBe(3);
+    const moved = (await read()).nodes.find((n) => n.id === "cache")!;
+    expect(moved.x).not.toBe(cache.x);
+    await root.getByLabel("Tasks and memory").click();
+    await root.getByRole("button", { name: "History" }).click();
+    await expect(root.locator(".flux-work")).toContainText("#2 · voice");
+    await root.getByLabel("Undo change 2").click();
+    await expect(peer.locator("[data-node=cache]")).toContainText(cache.title);
+    expect((await read()).nodes.find((n) => n.id === "cache")).toEqual({
+      ...cache,
+      x: moved.x,
+      y: moved.y,
+    });
+  } finally {
+    await dispose();
+  }
+});

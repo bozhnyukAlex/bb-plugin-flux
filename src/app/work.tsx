@@ -7,6 +7,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { rpcContract } from "../server";
+import type { ChangeRow } from "../server/history";
 import {
   type Activity,
   type Heading,
@@ -20,6 +21,8 @@ import type { CanvasChannel } from "./live/channel";
 
 type Props = {
   board: string;
+  rev: number;
+  revert: (rev: number) => Promise<unknown>;
   visible: boolean;
   channel?: CanvasChannel;
   focus?: string;
@@ -38,6 +41,8 @@ const time = (at: number) =>
 
 export function useWork({
   board,
+  rev,
+  revert,
   visible,
   channel,
   focus,
@@ -116,7 +121,7 @@ export function useWork({
     ),
     tray: open && (
       <Tray
-        {...{ board, data, focus, nodes, select, ink, error }}
+        {...{ board, rev, revert, data, focus, nodes, select, ink, error }}
         close={() => toggle(false)}
         refresh={refresh}
       />
@@ -134,7 +139,7 @@ function Tray(props: TrayProps) {
   const { data, board, close, select, nodes, focus, refresh } = props;
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useBbNavigate();
-  const [tab, show] = useState<"Tasks" | "Memory">("Tasks");
+  const [tab, show] = useState<"Tasks" | "Memory" | "History">("Tasks");
   const [compose, write] = useState<{
     run?: string;
     request: string;
@@ -161,7 +166,7 @@ function Tray(props: TrayProps) {
   return (
     <section aria-label="Map workspace" className="flux-work">
       <header>
-        {(["Tasks", "Memory"] as const).map((t) => (
+        {(["Tasks", "Memory", "History"] as const).map((t) => (
           <button
             key={t}
             aria-pressed={tab === t}
@@ -171,7 +176,12 @@ function Tray(props: TrayProps) {
               show(t);
             }}
           >
-            {t} {t === "Tasks" ? data.tasks.length : data.materials.length}
+            {t}{" "}
+            {t === "Tasks"
+              ? data.tasks.length
+              : t === "Memory"
+                ? data.materials.length
+                : null}
           </button>
         ))}
         <button
@@ -183,7 +193,9 @@ function Tray(props: TrayProps) {
         </button>
       </header>
       {(error || props.error) && <div role="alert">{error || props.error}</div>}
-      {tab === "Tasks" ? (
+      {tab === "History" ? (
+        <History {...props} />
+      ) : tab === "Tasks" ? (
         <>
           {compose ? (
             <form
@@ -381,6 +393,71 @@ function Tray(props: TrayProps) {
         </>
       )}
     </section>
+  );
+}
+
+function History({ board: threadId, rev, revert, nodes, select }: TrayProps) {
+  const rpc = useRpc<typeof rpcContract>();
+  const [rows, set] = useState<ChangeRow[]>([]);
+  const [before, page] = useState<number>();
+  const [error, fail] = useState("");
+  const [busy, working] = useState(false);
+  useEffect(() => {
+    let active = true;
+    rpc.call("changes", before ? { threadId, before } : { threadId }).then(
+      (data) => {
+        if (active) set(data);
+      },
+      (e) => {
+        if (active) fail(String(e));
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [rpc, threadId, rev, before]);
+  return (
+    <>
+      {error && <div role="alert">{error}</div>}
+      {before && <button onClick={() => page(undefined)}>Latest</button>}
+      {rows.map((r) => (
+        <div key={r.rev} className="work-row">
+          <strong>
+            #{r.rev} · {r.actor}
+          </strong>
+          <small>
+            {time(r.at)} · {r.operation}
+          </small>
+          <button
+            className="work-label"
+            onClick={() => {
+              const id = r.ids.find((id) => nodes.includes(id));
+              if (id) select(id);
+            }}
+          >
+            {r.ids.join(", ")}
+          </button>
+          <button
+            disabled={busy}
+            aria-label={"Undo change " + r.rev}
+            onClick={async () => {
+              working(true);
+              try {
+                await revert(r.rev);
+              } finally {
+                working(false);
+              }
+            }}
+          >
+            Undo this
+          </button>
+        </div>
+      ))}
+      {rows.length === 50 && (
+        <button onClick={() => page(rows.at(-1)?.rev)}>Older</button>
+      )}
+      {!rows.length && !error && <small>No changes on this page.</small>}
+    </>
   );
 }
 

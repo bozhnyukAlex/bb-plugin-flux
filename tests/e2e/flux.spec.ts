@@ -152,7 +152,7 @@ test("the BB panel supports gestures, selection, conflict handling and animation
   await drag(36);
   await expect.poll(() => flux.current.rev).toBe(2);
   expect(flux.current.nodes[1].x).toBeGreaterThan(370);
-  await flux.patch({ rev: 2, say: "Edit from another window" });
+  await flux.patch({ rev: 2, move: [{ id: "gateway", x: 380, y: 240 }] });
   await drag(-25);
   await expect(root.getByRole("alert")).toBeVisible();
   expect(flux.current.rev).toBe(3);

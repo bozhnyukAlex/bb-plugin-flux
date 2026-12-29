@@ -314,6 +314,7 @@ export const patch = z
     nodes: scene.shape.nodes.optional(),
     links: scene.shape.links.optional(),
     move: z.array(position).optional(),
+    automatic: z.array(id).optional(),
     drop: z.array(id).optional(),
     addAnnotations: z.array(annotation).optional(),
     removeAnnotations: z.array(id).optional(),

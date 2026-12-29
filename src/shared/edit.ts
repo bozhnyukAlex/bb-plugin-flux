@@ -209,5 +209,15 @@ export function planEdit(
     )
   )
     throw Error("Cannot remove private or hidden objects.");
-  return { scene: next, ...difference(current, next) };
+  const { patch, impact } = difference(current, next);
+  const automatic = nodes
+    .filter(
+      (n) =>
+        !reserved.has(n.id) &&
+        n.x === undefined &&
+        (!n.placement || "relativeTo" in n.placement),
+    )
+    .map((n) => n.id);
+  if (automatic.length) patch.automatic = automatic;
+  return { scene: next, patch, impact };
 }

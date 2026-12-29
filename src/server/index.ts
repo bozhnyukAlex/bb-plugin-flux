@@ -13,7 +13,14 @@ import { voicePreferences } from "../shared/voice-settings";
 import { material, memoryCommand, thread } from "../shared/work";
 import { registerBrowser } from "./browser";
 import { registerConversation } from "./conversation";
-import { board, type HistoryStep, historyStep, sceneStore } from "./history";
+import {
+  board,
+  changeRow,
+  type HistoryStep,
+  historyStep,
+  sceneStore,
+  type Writer,
+} from "./history";
 import { createWork, workContract } from "./work";
 export const rpcContract = defineRpcContract({
   ...workContract,
@@ -39,6 +46,13 @@ export const rpcContract = defineRpcContract({
     }),
     output: board,
   },
+  changes: {
+    input: z.strictObject({
+      threadId: thread,
+      before: z.number().int().positive().optional(),
+    }),
+    output: z.array(changeRow),
+  },
   history: {
     input: z.strictObject({ threadId: thread, edit: historyStep }),
     output: board,
@@ -54,7 +68,7 @@ export const rpcContract = defineRpcContract({
 });
 
 export default function plugin(bb: BbPluginApi) {
-  const { read, state, commit, remove } = sceneStore(bb.storage);
+  const { read, state, commit, remove, changes } = sceneStore(bb.storage);
   bb.events.on("thread.deleted", ({ thread }) => remove(thread.id));
   const work = createWork(bb);
   registerBrowser(bb, read);
@@ -69,7 +83,11 @@ export default function plugin(bb: BbPluginApi) {
   }
   const voice = registerConversation(bb, library);
 
-  function write(threadId: string, edit: Patch | HistoryStep, actor = "user") {
+  function write(
+    threadId: string,
+    edit: Patch | HistoryStep,
+    writer: Writer = { actor: "user" },
+  ) {
     if ("addAnnotations" in edit)
       for (const group of edit.addAnnotations ?? [])
         for (const p of group.parts) {
@@ -80,7 +98,7 @@ export default function plugin(bb: BbPluginApi) {
           )
             throw Error("Quote does not match the saved material.");
         }
-    const next = commit(threadId, edit, actor);
+    const next = commit(threadId, edit, writer);
     if (next.rev === edit.rev) return next;
     bb.realtime.publish("change:" + threadId, {
       rev: next.rev,
@@ -132,8 +150,10 @@ export default function plugin(bb: BbPluginApi) {
     },
     layout: async (input) => place(input),
     read: async (threadId) => state(threadId),
+    changes: async ({ threadId, before }) => changes(threadId, before),
     history: async ({ threadId, edit }) => write(threadId, edit),
-    patch: async ({ threadId, edit, actor }) => write(threadId, edit, actor),
+    patch: async ({ threadId, edit, actor }) =>
+      write(threadId, edit, { actor: actor ?? "user" }),
     captureQueue: async (threadId) => [...(panels.get(threadId)?.keys() ?? [])],
     frame: async ({ threadId, ticket, png }) => {
       const finish = panels.get(threadId)?.get(ticket);
@@ -240,11 +260,9 @@ export default function plugin(bb: BbPluginApi) {
       if (cmd === "read" && argv.length === 1)
         return { exitCode: 0, stdout: JSON.stringify(read(threadId)) };
       if (cmd === "patch" && argv.length === 2) {
-        const s = write(
-          threadId,
-          patch.parse(JSON.parse(arg)),
-          "bb:" + threadId,
-        );
+        const s = write(threadId, patch.parse(JSON.parse(arg)), {
+          actor: "bb:" + threadId,
+        });
         return {
           exitCode: 0,
           stdout: JSON.stringify({

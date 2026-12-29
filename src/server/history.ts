@@ -13,12 +13,28 @@ import {
   type Scene,
   scene,
 } from "../shared/scene";
+import { changedIds, reconcile } from "./reconcile";
 import { workMigrations } from "./work";
 
 export const historyStep = z.strictObject({
   rev: scene.shape.rev,
   direction: z.enum(["undo", "redo"]),
+  target: z.number().int().positive().optional(),
 });
+export const changeRow = z.strictObject({
+  rev: scene.shape.rev,
+  actor: z.string(),
+  at: z.number(),
+  ids: z.array(z.string()),
+  operation: z.string(),
+});
+export type ChangeRow = z.infer<typeof changeRow>;
+export type Writer = {
+  actor: string;
+  run?: string;
+  worker?: string;
+  project?: string;
+};
 export type HistoryStep = z.infer<typeof historyStep>;
 export const board = scene.safeExtend({
   canUndo: z.boolean(),
@@ -29,16 +45,32 @@ export type BoardState = z.infer<typeof board>;
 // Preserve drawing order. A move of a large vector only needs its old coordinates.
 // A deleted/replaced object must carry its full definition on the opposite stack.
 const entry = z.strictObject({
+  metadata: z
+    .strictObject({
+      title: scene.shape.title,
+      source: scene.shape.source,
+      say: scene.shape.say,
+    })
+    .optional(),
   annotations: z.array(z.union([z.string(), annotation])).optional(),
   nodes: z.array(z.union([position, scene.shape.nodes.element])),
   links: z.array(z.union([z.string(), scene.shape.links.element])),
 });
 
-function remember(before: Scene, after: Scene) {
+function remember(before: Scene, after: Scene, audit = false) {
   const drawings = new Map(after.annotations?.map((a) => [a.id, a]));
   const nodes = new Map(after.nodes.map((n) => [n.id, n]));
   const links = new Map(after.links.map((l) => [l.id, l]));
   return JSON.stringify({
+    ...(audit
+      ? {
+          metadata: {
+            title: before.title,
+            source: before.source,
+            say: before.say,
+          },
+        }
+      : {}),
     annotations: before.annotations?.map((a) =>
       isDeepStrictEqual(a, drawings.get(a.id)) ? a.id : a,
     ),
@@ -64,6 +96,7 @@ function restore(current: Scene, body: string): Scene {
     title: current.title,
     source: current.source,
     say: current.say,
+    ...prior.metadata,
     rev: current.rev + 1,
     ...(prior.annotations
       ? {
@@ -96,6 +129,8 @@ export function sceneStore(storage: BbPluginApi["storage"]) {
       thread TEXT NOT NULL, rev INTEGER NOT NULL, actor TEXT NOT NULL, at INTEGER NOT NULL,
       inverse TEXT NOT NULL, PRIMARY KEY(thread,rev)
     )`,
+    "ALTER TABLE changes ADD COLUMN ids TEXT NOT NULL DEFAULT '[]'",
+    "ALTER TABLE changes ADD COLUMN operation TEXT NOT NULL DEFAULT 'edit'",
   ]);
   const get = db.prepare<[string], { body: string }>(
     "SELECT body FROM scenes WHERE thread=?",
@@ -135,14 +170,62 @@ export function sceneStore(storage: BbPluginApi["storage"]) {
     const flags = available.get({ thread: threadId })!;
     return { ...s, canUndo: !!flags.canUndo, canRedo: !!flags.canRedo };
   }
+
   const record = db.prepare(
-    "INSERT INTO changes(thread,rev,actor,at,inverse) VALUES (?,?,?,?,?)",
+    "INSERT INTO changes(thread,rev,actor,at,inverse,ids,operation) VALUES(?,?,?,?,?,?,?)",
   );
+  const list = db.prepare<
+    [string, number],
+    Omit<ChangeRow, "ids"> & { ids: string }
+  >(
+    "SELECT rev,actor,at,ids,operation FROM changes WHERE thread=? AND rev<? AND ids!='[]' ORDER BY rev DESC LIMIT 50",
+  );
+  function changes(thread: string, before = Number.MAX_SAFE_INTEGER) {
+    return list.all(thread, before).map((r) => ({
+      ...r,
+      ids: z.array(z.string()).parse(JSON.parse(r.ids)),
+    }));
+  }
+  const rewind = db.prepare<
+    [string, number, number],
+    { rev: number; inverse: string }
+  >(
+    "SELECT rev,inverse FROM changes WHERE thread=? AND rev>? AND rev<=? ORDER BY rev DESC",
+  );
+  function at(thread: string, rev: number, current = read(thread)) {
+    let snapshot = current;
+    if (rev !== current.rev)
+      for (const step of rewind.all(thread, rev, current.rev)) {
+        checkRevision(snapshot, step.rev);
+        snapshot = { ...restore(snapshot, step.inverse), rev: step.rev - 1 };
+      }
+    checkRevision(snapshot, rev);
+    return snapshot;
+  }
+  const active = db.prepare<
+    [string, string, string],
+    { id: string; state: string }
+  >(
+    "SELECT id,state FROM runs WHERE board=? AND worker=? AND project=? ORDER BY rowid DESC LIMIT 1",
+  );
+  function assertActive(threadId: string, writer: Writer) {
+    if (!writer.run) return;
+    const run = active.get(threadId, writer.worker!, writer.project!);
+    if (run?.id !== writer.run || !["running", "queued"].includes(run.state))
+      throw Error("This agent run is no longer active on this map.");
+  }
   const commit = db.transaction(
-    (threadId: string, edit: Patch | HistoryStep, actor = "user") => {
+    (
+      threadId: string,
+      edit: Patch | HistoryStep,
+      writer: Writer = { actor: "user" },
+    ) => {
+      assertActive(threadId, writer);
       const current = read(threadId);
+      let operation = "edit";
       let next: Scene;
-      if ("direction" in edit) {
+      if ("direction" in edit && edit.target === undefined) {
+        operation = edit.direction;
         checkRevision(current, edit.rev);
         const step = top.get(threadId, edit.direction);
         if (!step) return state(threadId, current);
@@ -155,7 +238,31 @@ export function sceneStore(storage: BbPluginApi["storage"]) {
           remember(current, next),
         );
       } else {
-        next = apply(current, edit);
+        if ("direction" in edit) {
+          checkRevision(current, edit.rev);
+          if (edit.direction !== "undo" || edit.target === undefined)
+            throw Error("Choose an edit to undo.");
+          const after = at(threadId, edit.target, current);
+          const before = at(threadId, edit.target - 1, after);
+          next = reconcile(
+            after,
+            {
+              ...before,
+              title: after.title,
+              say: after.say,
+              source: after.source,
+            },
+            current,
+          );
+          operation = "undo #" + edit.target;
+        } else {
+          const base = at(threadId, edit.rev, current);
+          const desired = apply(base, edit);
+          next =
+            base === current
+              ? desired
+              : reconcile(base, desired, current, edit.automatic);
+        }
         if (
           !isDeepStrictEqual(current.nodes, next.nodes) ||
           !isDeepStrictEqual(current.links, next.links) ||
@@ -168,13 +275,15 @@ export function sceneStore(storage: BbPluginApi["storage"]) {
       record.run(
         threadId,
         next.rev,
-        actor,
+        writer.actor,
         Date.now(),
-        remember(current, next),
+        remember(current, next, true),
+        JSON.stringify(changedIds(current, next)),
+        operation,
       );
       save.run(threadId, JSON.stringify(next));
       return state(threadId, next);
     },
   );
-  return { read, state, commit, remove };
+  return { read, state, commit, remove, changes, at, assertActive };
 }
