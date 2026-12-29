@@ -1,4 +1,5 @@
 import { presets, vectorText } from "../../shared/annotations";
+import { bounds } from "../../shared/layout/geometry";
 import { routeGraph } from "../../shared/layout/routing";
 import type { Item, Scene, WidgetNode } from "../../shared/scene";
 import {
@@ -45,7 +46,7 @@ export function mapView(
   widgets: Widgets,
 ) {
   const allowed = (n: Item) =>
-    n.kind !== "browser" && !widgets.hidden.has(n.id);
+    n.kind !== "browser" && !n.hidden && !widgets.hidden.has(n.id);
   const visible = scene.nodes.filter((n) => n.parent === parent && allowed(n));
   const privateText = new Set(
     scene.nodes.flatMap((n) =>
@@ -59,7 +60,10 @@ export function mapView(
     scene.links
       .filter(
         (l) =>
-          nodes.has(l.from) && nodes.has(l.to) && !widgets.hidden.has(l.id),
+          nodes.has(l.from) &&
+          nodes.has(l.to) &&
+          !l.hidden &&
+          !widgets.hidden.has(l.id),
       )
       .map((l) => [l.id, l]),
   );
@@ -79,6 +83,8 @@ export function mapView(
     id: n.id,
     title: n.title,
     kind: n.kind,
+    group: n.group,
+    component: n.component,
     x: n.x,
     y: n.y,
     width: 2 * halfWidth(n),
@@ -89,11 +95,13 @@ export function mapView(
   const network = routeGraph(
     new Map(
       scene.nodes
-        .filter((n) => n.parent === parent && !widgets.hidden.has(n.id))
+        .filter(
+          (n) => n.parent === parent && !n.hidden && !widgets.hidden.has(n.id),
+        )
         .map((n) => [n.id, widgets.render(n)]),
     ),
     scene.links
-      .filter((l) => !widgets.hidden.has(l.id))
+      .filter((l) => !l.hidden && !widgets.hidden.has(l.id))
       .map((l) => widgets.render(l)),
   );
   const edges = [...links.values()].map((l) => {
@@ -122,7 +130,10 @@ export function mapView(
     // Occupied geometry stays opaque to voice and cannot be targeted by ID.
     obstacles: network.boxes
       .filter((b) => !nodes.has(b.id))
-      .map(({ x, y, width, height }) => ({ x, y, width, height })),
+      .map(({ x, y, width, height }) => ({ x, y, width, height }))
+      .concat(
+        scene.nodes.filter((n) => n.parent === parent && n.hidden).map(bounds),
+      ),
     hidden: widgets.hidden,
     nodes,
     links,
@@ -130,7 +141,33 @@ export function mapView(
     path,
     cases,
     describe(selected?: string) {
-      const summary = { path, cases, nodes: descriptions, links: edges };
+      const hidden = scene.nodes
+        .filter(
+          (n) =>
+            n.parent === parent &&
+            n.kind !== "browser" &&
+            n.hidden &&
+            !widgets.hidden.has(n.id),
+        )
+        .map((n) => n.id)
+        .concat(
+          scene.links
+            .filter(
+              (l) =>
+                l.hidden &&
+                nodes.has(l.from) &&
+                nodes.has(l.to) &&
+                !widgets.hidden.has(l.id),
+            )
+            .map((l) => l.id),
+        );
+      const summary = {
+        path,
+        cases,
+        nodes: descriptions,
+        links: edges,
+        ...(hidden.length ? { hidden } : {}),
+      };
       const notes = visible.flatMap((n) =>
         n.kind === "vector" || n.id === selected
           ? [{ id: n.id, ...facts(n) }]

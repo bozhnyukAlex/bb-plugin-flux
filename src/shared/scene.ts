@@ -35,6 +35,9 @@ const pageUrl = z
 const base = z.strictObject({
   id,
   parent: id.optional(),
+  group: title.optional(),
+  component: id.optional(),
+  hidden: z.boolean().optional(),
   inside: z.string().trim().min(1).optional(),
   x: coord,
   y: coord,
@@ -92,6 +95,7 @@ export const node = z.discriminatedUnion("kind", [
   base.extend(chartFields),
 ]);
 export const link = z.strictObject({
+  hidden: z.boolean().optional(),
   id,
   from: id,
   to: id,
@@ -118,11 +122,20 @@ const destination = z.strictObject({
   placement: placement.optional(),
 });
 const graphBase = base
-  .omit({ parent: true, inside: true })
+  .omit({ parent: true, inside: true, hidden: true, component: true })
   .extend(destination.shape);
+export const organize = z.strictObject({
+  action: z.enum(["group", "ungroup", "reference", "merge", "hide", "show"]),
+  ids: z.array(id).min(1),
+  name: title.optional(),
+  newId: id.optional(),
+  sameComponent: z.boolean().optional(),
+});
+export type Organization = z.infer<typeof organize>;
 export const graphEdit = z
   .strictObject({
     action: z.literal("update"),
+    organize: z.array(organize).optional(),
     nodes: z
       .array(
         z.discriminatedUnion("kind", [
@@ -182,6 +195,52 @@ export type GraphEdit = z.infer<typeof graphEdit> & {
   groups?: z.infer<typeof position>[][];
 };
 
+// Position, label and group belong to a particular view of a component.
+// Definitions (including artwork and detail) are shared by all its views.
+function shared(n: Item) {
+  const fields = { ...n };
+  for (const key of [
+    "id",
+    "x",
+    "y",
+    "title",
+    "group",
+    "hidden",
+    "parent",
+    "inside",
+  ])
+    Reflect.deleteProperty(fields, key);
+  return fields;
+}
+function synchronize(nodes: Item[], old: Item[], put: Item[]) {
+  const changed = new Map<string, Item>();
+  for (const n of put) {
+    if (!n.component) continue;
+    const prev = old.find((o) => o.id === n.id);
+    if (prev && JSON.stringify(shared(prev)) === JSON.stringify(shared(n)))
+      continue;
+    const other = changed.get(n.component);
+    if (other && JSON.stringify(shared(other)) !== JSON.stringify(shared(n)))
+      throw Error("Conflicting edits to component " + n.component);
+    changed.set(n.component, n);
+  }
+  return nodes.map((n) => {
+    const source = n.component && changed.get(n.component);
+    if (!source) return n;
+    const { id, x, y, title, group, hidden, parent, inside } = n;
+    return {
+      ...shared(source),
+      id,
+      x,
+      y,
+      title,
+      ...(group ? { group } : {}),
+      ...(hidden ? { hidden } : {}),
+      ...(parent ? { parent } : {}),
+      ...(inside ? { inside } : {}),
+    };
+  });
+}
 export const scene = z
   .strictObject({
     rev: revision,
@@ -197,6 +256,21 @@ export const scene = z
     const edges = new Map(links.map((l) => [l.id, l]));
     const bound = new Set<string>();
     const drawingIds = new Set<string>();
+    const definitions = new Map<string, string>();
+    for (const n of nodes) {
+      if (!n.component) continue;
+      const key = JSON.stringify(shared(n));
+      if (
+        n.kind === "widget" ||
+        n.kind === "browser" ||
+        (definitions.has(n.component) && definitions.get(n.component) !== key)
+      )
+        ctx.addIssue({
+          code: "custom",
+          message: "Inconsistent component " + n.component,
+        });
+      definitions.set(n.component, key);
+    }
     for (const a of annotations) {
       const error = annotationError(a, index, edges);
       if (
@@ -380,15 +454,19 @@ export function apply(s: Scene, p: Patch): Scene {
   for (const link of s.links)
     if (!replaced.has(link.id) && (drops.has(link.from) || drops.has(link.to)))
       drops.add(link.id);
-  const nodes = upsert(
-    s.nodes
-      .filter((n) => !drops.has(n.id))
-      .map((n) =>
-        n.kind === "widget" && n.bindings && drops.size
-          ? { ...n, bindings: n.bindings.filter((b) => !drops.has(b.target)) }
-          : n,
-      ),
-    p.nodes,
+  const nodes = synchronize(
+    upsert(
+      s.nodes
+        .filter((n) => !drops.has(n.id))
+        .map((n) =>
+          n.kind === "widget" && n.bindings && drops.size
+            ? { ...n, bindings: n.bindings.filter((b) => !drops.has(b.target)) }
+            : n,
+        ),
+      p.nodes,
+    ),
+    s.nodes,
+    p.nodes ?? [],
   );
   for (const pos of p.move ?? []) {
     const index = nodes.findIndex((n) => n.id === pos.id);

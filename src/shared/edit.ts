@@ -1,4 +1,5 @@
 import { destination, type Positions } from "./layout/plan";
+import { organizePatch } from "./organize";
 import {
   apply,
   type GraphEdit,
@@ -35,7 +36,13 @@ function difference(base: Scene, next: Scene) {
       move.push({ id: n.id, x: n.x, y: n.y });
   }
   const links = next.links.filter((l) => !same(l, edges.get(l.id)));
-  const kept = new Set(next.annotations?.map((a) => a.id));
+  const unchanged = (a: NonNullable<Scene["annotations"]>[number]) =>
+    same(
+      a,
+      base.annotations?.find((b) => b.id === a.id),
+    );
+  const kept = new Set(next.annotations?.filter(unchanged).map((a) => a.id));
+  const addAnnotations = next.annotations?.filter((a) => !unchanged(a));
   const removeAnnotations =
     base.annotations?.filter((a) => !kept.has(a.id)).map((a) => a.id) ?? [];
   const patch: Patch = {
@@ -44,6 +51,7 @@ function difference(base: Scene, next: Scene) {
     move,
     links,
     drop,
+    ...(addAnnotations?.length ? { addAnnotations } : {}),
     ...(removeAnnotations.length ? { removeAnnotations } : {}),
   };
   const removed = new Set(drop);
@@ -91,6 +99,45 @@ export function planEdit(
   ]
     .map((n) => n.id)
     .concat(drop);
+  if (edit.organize?.length) {
+    const changes = edit.organize.map((op) =>
+      organizePatch(current, view, parent, op),
+    );
+    if (ids.length)
+      changes.push(
+        planEdit(
+          current,
+          view,
+          parent,
+          { ...edit, organize: undefined },
+          positions,
+        ).patch,
+      );
+    const patch: Patch = { rev: current.rev };
+    for (const key of [
+      "nodes",
+      "links",
+      "move",
+      "drop",
+      "automatic",
+      "removeAnnotations",
+      "addAnnotations",
+    ] as const) {
+      const values = changes.flatMap<unknown>((p) => p[key] ?? []);
+      if (values.length) Object.assign(patch, { [key]: values });
+    }
+    const touched = [
+      ...(patch.nodes ?? []),
+      ...(patch.links ?? []),
+      ...(patch.move ?? []),
+    ]
+      .map((n) => n.id)
+      .concat(patch.drop ?? []);
+    if (new Set(touched).size !== touched.length)
+      throw Error("Conflicting edits to grouped objects.");
+    const next = apply(current, patch);
+    return { scene: next, patch, impact: difference(current, next).impact };
+  }
   if (edit.action !== "update" || !ids.length)
     throw Error("Provide an update with nodes, updates, links, move or drop.");
   if (
@@ -142,6 +189,8 @@ export function planEdit(
       ...node,
       ...locate(n),
       ...(parent ? { parent } : {}),
+      ...(old?.component ? { component: old.component } : {}),
+      ...(old?.group ? { group: old.group } : {}),
       ...(old?.inside ? { inside: old.inside } : {}),
     };
   });

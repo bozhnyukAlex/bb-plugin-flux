@@ -41,6 +41,9 @@ function remap(nodes: Item[], links: Link[], make: (id: string) => string) {
     nodes: nodes.map((n) => {
       const out = { ...n, id: get(n.id) };
       delete out.parent;
+      delete out.component;
+      delete out.group;
+      delete out.hidden;
       delete out.inside;
       if (out.kind === "widget" && out.bindings)
         out.bindings = out.bindings.map((b) => ({

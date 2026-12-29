@@ -15,6 +15,7 @@ import {
   type GraphEdit,
   graphEdit,
   link,
+  organize,
   placement,
 } from "../shared/scene";
 import { cardFields, drawingId as id, vectorFields } from "../shared/vector";
@@ -54,6 +55,7 @@ const fields = {
   inputs: z.array(z.strictObject({ name: id, value: z.string() })).optional(),
 };
 export const editGraph = z.strictObject({
+  group: z.string().trim().min(1).optional(),
   nodes: z.array(z.strictObject({ ...fields, template: id })).optional(),
   fragments: z.array(z.strictObject({ id, template: id })).optional(),
   links: z.array(link).optional(),
@@ -67,6 +69,7 @@ export const editSchemas = {
   update_objects: updateObjects,
   draw_vector: vector,
   annotate,
+  organize,
 };
 export type Change = Extract<
   CanvasRequest["command"],
@@ -172,7 +175,9 @@ function graph(args: z.infer<typeof editGraph>, library: Template[]): Change {
     entries.push(instantiate(find(library, template, true), ref(id)));
   const edit = validate({
     action: "update",
-    nodes: entries.flatMap((e) => e.nodes ?? []),
+    nodes: entries
+      .flatMap((e) => e.nodes ?? [])
+      .map((n) => (args.group ? { ...n, group: args.group } : n)),
     groups: entries.flatMap((e) => e.groups ?? []),
     links: [
       ...entries.flatMap((e) => e.links ?? []),
@@ -194,6 +199,11 @@ export function prepare(
   library: Template[] = builtins,
 ): Command {
   switch (name) {
+    case "organize": {
+      const op = organize.parse(raw);
+      if (op.action === "reference") op.newId ??= "ref_" + randomUUID();
+      return { action: "graph", edit: { action: "update", organize: [op] } };
+    }
     case "edit_graph":
       return graph(editGraph.parse(raw), library);
     case "update_objects": {
@@ -255,6 +265,7 @@ export function mergeChanges(changes: Change[]): Change {
       continue;
     }
     const e = command.edit;
+    if (e.organize) (graph.organize ??= []).push(...e.organize);
 
     for (const n of [...(e.nodes ?? []), ...(e.links ?? [])]) {
       if (put.has(n.id)) conflict(n.id);

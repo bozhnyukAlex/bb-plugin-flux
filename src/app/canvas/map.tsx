@@ -1,6 +1,7 @@
 import { type RefObject, useId, useState } from "react";
 
 import { routeGraph } from "../../shared/layout/routing";
+import { frames } from "../../shared/organize";
 import type { Patch, Scene } from "../../shared/scene";
 import { AnnotationControls } from "../annotations/controls";
 import { AnnotationLayer } from "../annotations/overlay";
@@ -74,25 +75,26 @@ export function MapView({
     ),
   });
   const { cam } = camera;
-  const { nodes, byId, preview, handlers } = useGestures({
+  const { nodes, byId, preview, groupDrag, handlers } = useGestures({
     svg,
     camera,
     // Keep the camera stable when a control hides part of the diagram.
-    visible: visible.filter((n) => !widgets.hidden.has(n.id)),
+    visible: visible.filter((n) => !n.hidden && !widgets.hidden.has(n.id)),
     rev: s.rev,
     selected,
     select,
     send,
   });
-  const network = preview
-    ? routeGraph(
-        new Map(nodes.map((n) => [n.id, widgets.render(n)])),
-        s.links
-          .filter((l) => !widgets.hidden.has(l.id))
-          .map((l) => widgets.render(l)),
-        ink.view.network,
-      )
-    : ink.view.network;
+  const network =
+    preview || groupDrag
+      ? routeGraph(
+          new Map(nodes.map((n) => [n.id, widgets.render(n)])),
+          s.links
+            .filter((l) => !l.hidden && !widgets.hidden.has(l.id))
+            .map((l) => widgets.render(l)),
+          ink.view.network,
+        )
+      : ink.view.network;
   const guide = useGuide({
     ink,
     channel,
@@ -112,7 +114,7 @@ export function MapView({
     return links.map((l) => {
       const a = items.get(l.from),
         b = items.get(l.to);
-      if (!a || !b || widgets.hidden.has(l.id)) return null;
+      if (!a || !b || l.hidden || widgets.hidden.has(l.id)) return null;
       return (
         <g
           data-link={l.id}
@@ -210,6 +212,55 @@ export function MapView({
               "translate(" + cam.x + " " + cam.y + ") scale(" + cam.k + ")"
             }
           >
+            {frames(nodes).map(({ name, x, y, width, height, items }) => (
+              <g key={name} data-area={name}>
+                <rect
+                  x={x}
+                  y={y}
+                  width={width}
+                  height={height}
+                  rx={18}
+                  fill="#65dbea"
+                  fillOpacity=".035"
+                  stroke="#68bdd2"
+                  strokeOpacity=".53"
+                  strokeWidth="1.5"
+                  pointerEvents="none"
+                />
+                <g
+                  transform={"translate(" + x + " " + y + ")"}
+                  data-frame={name}
+                  style={{ cursor: "grab" }}
+                  tabIndex={0}
+                  role="button"
+                  aria-label={"Focus group " + name}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ")
+                      camera.frame(items, play);
+                  }}
+                >
+                  <title>{name} · Drag to move, click to focus</title>
+                  <rect fill="transparent" width={width} height={42} />
+                  <path
+                    d="M17 15v14m5-14v14"
+                    stroke="#75dfdd"
+                    strokeWidth={2}
+                    strokeDasharray="2 4"
+                  />
+                  <text
+                    x={34}
+                    y={28}
+                    fontSize={16}
+                    fontWeight={600}
+                    fill="#b9e8ef"
+                  >
+                    {name.length > Math.floor((width - 48) / 10)
+                      ? name.slice(0, Math.floor((width - 48) / 10) - 1) + "…"
+                      : name}
+                  </text>
+                </g>
+              </g>
+            ))}
             {routes(s.links, byId)}
             {nodes.map((n) => {
               const count = counts.get(n.id);
@@ -217,6 +268,7 @@ export function MapView({
                 <g
                   key={n.id}
                   data-node={n.id}
+                  data-component={n.component}
                   opacity={guide.opacity(n.id)}
                   data-private={n.kind === "browser" || undefined}
                   data-bound-text={widgets.hasText(n.id) || undefined}
@@ -269,7 +321,10 @@ export function MapView({
                   ) : (
                     <Tile
                       item={widgets.render(n)}
-                      active={selected === n.id}
+                      active={
+                        selected === n.id ||
+                        (!!n.component && n.component === focus?.component)
+                      }
                       play={play}
                     />
                   )}

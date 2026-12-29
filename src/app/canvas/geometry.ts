@@ -26,10 +26,11 @@ export function fit(nodes: Item[], size: Size, routes?: Routes): Camera {
   for (const n of nodes) {
     const w = halfWidth(n),
       h = halfHeight(n);
-    x1 = Math.min(x1, n.x - w);
-    x2 = Math.max(x2, n.x + w);
-    y1 = Math.min(y1, n.y - h);
-    y2 = Math.max(y2, n.y + h);
+    const margin = n.group ? 20 : 0;
+    x1 = Math.min(x1, n.x - w - margin);
+    x2 = Math.max(x2, n.x + w + margin);
+    y1 = Math.min(y1, n.y - h - (n.group ? 49 : 0));
+    y2 = Math.max(y2, n.y + h + margin);
   }
   if (routes)
     for (const edge of routes.values()) {

@@ -1,7 +1,7 @@
 import { isDeepStrictEqual as equal } from "node:util";
 
+import { fitGroup } from "../shared/layout/fit";
 import { bounds, overlaps } from "../shared/layout/geometry";
-import { fitGroup } from "../shared/layout/place";
 import { type Item, type Scene, scene } from "../shared/scene";
 
 type Entity = { id: string };

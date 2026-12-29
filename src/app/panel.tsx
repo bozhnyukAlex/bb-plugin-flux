@@ -70,10 +70,13 @@ function Board({ threadId }: { threadId: string }) {
   const tables =
     children.length > 0 && children.every((n) => n.kind === "table");
   const active = base.nodes.find(
-    (n) => n.id === selected && n.parent === level.id,
+    (n) => n.id === selected && !n.hidden && n.parent === level.id,
   );
   const work = useWork({
     rev: base.rev,
+    scene: base,
+    level: level.id,
+    send,
     revert: (rev) => send("undo", "user", rev),
     board: threadId,
     visible,
@@ -100,6 +103,8 @@ function Board({ threadId }: { threadId: string }) {
       ...item,
       x: active.x,
       y: active.y,
+      ...(active.group ? { group: active.group } : {}),
+      ...(active.component ? { component: active.component } : {}),
       ...(active.parent ? { parent: active.parent } : {}),
       ...(active.inside ? { inside: active.inside } : {}),
     };

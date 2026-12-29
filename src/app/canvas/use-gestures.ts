@@ -18,6 +18,7 @@ import type { useCamera } from "./use-camera";
 type Drag = {
   pointer: number;
   badge: boolean;
+  group?: Item[];
   start: Point;
   cam: Camera;
   node?: Point & { id: string };
@@ -73,9 +74,12 @@ export function useGestures({
   const { cam, setView } = camera;
   const [preview, setPreview] = useState<Drag["node"] | BrowserNode>();
   const drag = useRef<Drag | null>(null);
-  const nodes = preview
-    ? visible.map((n) => (n.id === preview.id ? { ...n, ...preview } : n))
-    : visible;
+  const [offsets, shift] = useState<Map<string, Point>>();
+  const nodes = offsets
+    ? visible.map((n) => ({ ...n, ...offsets.get(n.id) }))
+    : preview
+      ? visible.map((n) => (n.id === preview.id ? { ...n, ...preview } : n))
+      : visible;
   const byId = new Map(nodes.map((n) => [n.id, n]));
 
   useEffect(() => {
@@ -101,6 +105,7 @@ export function useGestures({
     if (drag.current || e.button !== 0) return;
     const target = e.target as Element;
     const tile = target.closest("[data-node]");
+    const group = target.closest("[data-frame]")?.getAttribute("data-frame");
     const key = tile?.getAttribute("data-node");
     const node = key ? byId.get(key) : undefined;
     if (target.closest(interactiveTarget)) {
@@ -113,6 +118,7 @@ export function useGestures({
       ?.focus({ preventScroll: true });
     drag.current = {
       pointer: e.pointerId,
+      group: group ? visible.filter((n) => n.group === group) : undefined,
       badge: !!target.closest("[data-inside]"),
       start: offset(e.currentTarget, e),
       cam,
@@ -133,13 +139,30 @@ export function useGestures({
     const dx = point.x - d.start.x,
       dy = point.y - d.start.y;
     if (Math.hypot(dx, dy) < 3) {
+      shift(undefined);
       setPreview(undefined);
       if (done) {
-        if (d.badge && d.node) {
+        if (d.group) camera.frame(d.group, true);
+        else if (d.badge && d.node) {
           const node = byId.get(d.node.id);
           if (node) camera.enter(node);
         } else select(d.node?.id === selected ? undefined : d.node?.id);
       }
+      return;
+    }
+    if (d.group) {
+      const move = d.group.map((n) => ({
+        id: n.id,
+        x: n.x + Math.round(dx / d.cam.k),
+        y: n.y + Math.round(dy / d.cam.k),
+      }));
+      const next = new Map(move.map((p) => [p.id, p]));
+      shift(next);
+      setView(d.cam);
+      if (done)
+        void send({ rev: d.rev, move }).finally(() =>
+          shift((old) => (old === next ? undefined : old)),
+        );
       return;
     }
     if (!d.node) {
@@ -168,12 +191,14 @@ export function useGestures({
     nodes,
     byId,
     preview,
+    groupDrag: !!offsets,
     handlers: {
       onPointerDown: down,
       onPointerMove: (e: PointerEvent<SVGSVGElement>) => handle(e, false),
       onPointerUp: (e: PointerEvent<SVGSVGElement>) => handle(e, true),
       onPointerCancel: () => {
         drag.current = null;
+        shift(undefined);
         setPreview(undefined);
       },
     },

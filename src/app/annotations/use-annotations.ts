@@ -114,6 +114,10 @@ export function useAnnotations(
             rev: scene.rev,
             ...graph,
             ...result.patch,
+            addAnnotations: [
+              ...(graph?.addAnnotations ?? []),
+              ...(result.patch?.addAnnotations ?? []),
+            ],
             removeAnnotations: [
               ...new Set([
                 ...(graph?.removeAnnotations ?? []),

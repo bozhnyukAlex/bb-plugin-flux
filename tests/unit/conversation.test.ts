@@ -356,6 +356,7 @@ test.each([true, false])(
         },
         { name: "draw_vector" },
         { name: "annotate" },
+        { name: "organize" },
 
         {
           name: "memory",

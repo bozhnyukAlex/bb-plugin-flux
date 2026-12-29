@@ -106,8 +106,10 @@ export function toolParameters(command: z.ZodType, live: boolean) {
   return parameters;
 }
 const descriptions: Record<keyof typeof editSchemas, string> = {
+  organize:
+    "Group or ungroup node ids using name, hide or show nodes or links by ids. reference [node ID] creates a second view in an optional named group. merge [anchor ID,second view ID] unites their groups at the anchor. Use linked views or set sameComponent=true only for explicitly confirmed duplicates. Matching labels alone are insufficient.",
   edit_graph:
-    "Create nodes {id,template,title}, fragments {id,template}, links {id,from,to,label} or drop existing IDs. Use local node IDs in this call, actual returned IDs later. Common templates: person, agent, service, database, card, decision, terminal, note, hotel, calendar, payment. Omit placement for automatic layout or specify {relativeTo,side} or {x,y}. Use an existing link ID to redirect it. Dropping nodes removes their subtree, links and dependent drawings.",
+    "Create nodes {id,template,title}, fragments {id,template}, links {id,from,to,label} or drop existing IDs. Use local node IDs in this call, actual returned IDs later. Common templates: person, agent, service, database, card, decision, terminal, note, hotel, calendar, payment. Set group to place all new nodes in a named area. Omit placement for automatic layout or specify {relativeTo,side} or {x,y}. Use an existing link ID to redirect it. Dropping nodes removes their subtree, links and dependent drawings.",
   update_objects:
     "Change fields of existing IDs, keeping other properties. Use placement {relativeTo,side} or {x,y} to move. Supply chart values, fields or widget inputs only when requested. Use canvas inspect to check returned IDs.",
   annotate:

@@ -36,6 +36,7 @@ test("strict and realtime tools expose small template references, excluding old 
       "update_objects",
       "draw_vector",
       "annotate",
+      "organize",
     ]);
     expect(JSON.stringify(tools)).not.toContain('"diagram"');
     expect(JSON.stringify(tools[0])).not.toContain('"layers"');

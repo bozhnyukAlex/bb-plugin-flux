@@ -61,7 +61,7 @@ With either canvas mode, try “Show the path from the client to the cache”, �
 
 ### Canvas tools
 
-Both providers use the same five canvas tools. `canvas` navigates the map and searches or describes templates. `edit_graph` inserts objects or fragments, connects them and deletes branches. `update_objects` changes fields and positions, `draw_vector` makes standalone or attached artwork, `annotate` adds shared or temporary marks. Previously saved diagram drawings still open.
+Both providers use the same six canvas tools. `canvas` navigates the map and searches or describes templates. `edit_graph` inserts objects or fragments, connects them and deletes branches. `update_objects` changes fields and positions, `draw_vector` makes standalone or attached artwork, `annotate` adds shared or temporary marks. `organize` groups nodes, links multiple views of a component and controls visibility. Previously saved diagram drawings still open.
 
 **Parallel tool calls** is on by default for GPT-Live. Tools in one response observe the same starting view. Use a single graph operation for dependent objects or wait for the next response. Compatible changes are placed together in one undo step. Conflicting edits to a field or deletion and update of the same object reject the group. Independent BB tasks have their own results and may continue after an interruption. Disable parallel calls to process GPT-Live tools sequentially.
 
@@ -72,6 +72,12 @@ With map sharing enabled, try “Draw the booking process, then put payment belo
 Map edits and drawings are saved immediately in shared history. A single undo restores removed branches, links, annotations and bindings. Invalid edits leave the map unchanged. Ask for temporary markup during an explanation to keep it out of history and ordinary BB snapshots.
 
 In **Tasks and memory → History**, select a revision to see the affected objects. **Undo this** applies the inverse of that step on top of current work. Independent changes survive. Conflicts, including new connections to a node about to be removed, leave the map unchanged. The ordinary Undo shortcut reverses the latest change, including a selective undo.
+
+### Working with groups
+
+Open **Tasks and memory → Layers** and select nodes on the current level. Name a group and choose **Group**. Drag its header to move all visible members, click to focus, or drag individual nodes. Links can cross group boundaries. **Hide** and **Show** preserve coordinates.
+
+**Add linked view** gives a component another position and local caption. Select the anchor view first and the other one second to merge their groups. The anchor stays in place. For independently drawn duplicates, choose **Same component** only when you have verified their identity. A merge keeps the first representation and redirects links and drawings. Undo restores both groups.
 
 ### Draw during a call
 

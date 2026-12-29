@@ -15,6 +15,7 @@ import type {
 } from "../../src/shared/annotations";
 import { demo } from "../../src/shared/examples/demo";
 import { traffic } from "../../src/shared/examples/traffic";
+import { builtins } from "../../src/shared/library/catalog";
 import {
   defaultPreferences,
   type VoicePreferences,
@@ -1296,4 +1297,97 @@ test("History reverses a voice rename while preserving the other tab's move", as
   } finally {
     await dispose();
   }
+});
+
+test("linked Gateway views, group drag, merge and link visibility stay editable on a live board", async ({
+  page,
+}) => {
+  const root = await openEmptyMap(page);
+  const { command, context } = await call(page);
+  const update = async (edit: object) => {
+    const result = await command({
+      action: "graph",
+      edit: { action: "update", ...edit },
+    });
+    expect(result.error).toBeUndefined();
+  };
+  const arrange = async (op: object) => {
+    const result = await command(prepare("organize", op));
+    expect(result.error).toBeUndefined();
+  };
+  const nodes = ["client", "gateway", "iam", "redis", "postgres"].map(
+    (id, i) => ({
+      ...builtins.find(
+        (t) => t.id === ["screen", "gateway", "lock", "cache", "database"][i],
+      )!.nodes[0],
+      title: ["Клиент", "Gateway", "IAM", "Redis", "PostgreSQL"][i],
+      id,
+      x: [0, 295, 295, 1000, 1000][i],
+      y: i === 2 || i === 4 ? 310 : 0,
+      color: ["ice", "mint", "rose", "gold", "violet"][i],
+      group: i < 3 ? "Auth" : "Cache",
+    }),
+  );
+  await update({
+    nodes,
+    links: [
+      { id: "login", from: "client", to: "gateway" },
+      { id: "verify", from: "gateway", to: "iam" },
+      { id: "db", from: "redis", to: "postgres" },
+    ],
+  });
+  await arrange({
+    action: "reference",
+    ids: ["gateway"],
+    name: "Cache",
+    newId: "copy",
+  });
+  await update({
+    move: [{ id: "copy", x: 700, y: 0 }],
+    links: [{ id: "lookup", from: "copy", to: "redis" }],
+  });
+  await expect(root.locator("[data-component=gateway]")).toHaveCount(2);
+  const header = root.locator("[data-frame=Auth]");
+  const at = (id: string) =>
+    root.locator("[data-node=" + id + "]").getAttribute("transform");
+  const initial = await at("client"),
+    fixed = await at("redis");
+  const box = (await header.boundingBox())!;
+  await page.mouse.move(box.x + 40, box.y + 13);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 54, box.y + 28, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(() => context().sceneRevision).toBe(4);
+  expect(await at("client")).not.toBe(initial);
+  expect(await at("redis")).toBe(fixed);
+  const anchor = await at("gateway");
+  if (process.env.BB_THREAD_STORAGE)
+    await root.locator(".flux-map").screenshot({
+      animations: "disabled",
+      path: process.env.BB_THREAD_STORAGE + "/flux-test-areas.png",
+    });
+  await arrange({
+    action: "merge",
+    ids: ["gateway", "copy"],
+    name: "Auth and cache",
+  });
+  await expect(root.locator("[data-node]")).toHaveCount(5);
+  await expect(root.locator("[data-link]")).toHaveCount(4);
+  expect(await at("gateway")).toBe(anchor);
+  if (process.env.BB_THREAD_STORAGE)
+    await root.locator(".flux-map").screenshot({
+      animations: "disabled",
+      path: process.env.BB_THREAD_STORAGE + "/flux-test-merged.png",
+    });
+  await root.getByLabel("Tasks and memory").click();
+  await root.getByRole("button", { name: "Layers", exact: true }).click();
+  await root.getByLabel("Hide lookup").click();
+  await expect(root.locator("[data-link]")).toHaveCount(3);
+  await root.getByLabel("Show lookup").click();
+  await expect(root.locator("[data-link]")).toHaveCount(4);
+  expect(await at("gateway")).toBe(anchor);
+  await root.getByLabel("Close workspace").click();
+  for (let i = 0; i < 3; i++) await root.getByLabel(/^Undo ·/).click();
+  await expect(root.locator("[data-frame]")).toHaveCount(2);
+  await expect(root.locator("[data-node]")).toHaveCount(6);
 });

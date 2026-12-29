@@ -8,6 +8,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { rpcContract } from "../server";
 import type { ChangeRow } from "../server/history";
+import type { Scene } from "../shared/scene";
 import {
   type Activity,
   type Heading,
@@ -16,12 +17,17 @@ import {
   type Workspace,
 } from "../shared/work";
 import type { useAnnotations } from "./annotations/use-annotations";
+import { Layers } from "./canvas/layers";
 import { Icon } from "./components/ui/icon";
 import type { CanvasChannel } from "./live/channel";
+import type { useScene } from "./use-scene";
 
 type Props = {
   board: string;
   rev: number;
+  scene: Scene;
+  level?: string;
+  send: ReturnType<typeof useScene>["send"];
   revert: (rev: number) => Promise<unknown>;
   visible: boolean;
   channel?: CanvasChannel;
@@ -42,6 +48,9 @@ const time = (at: number) =>
 export function useWork({
   board,
   rev,
+  scene,
+  level,
+  send,
   revert,
   visible,
   channel,
@@ -121,7 +130,20 @@ export function useWork({
     ),
     tray: open && (
       <Tray
-        {...{ board, rev, revert, data, focus, nodes, select, ink, error }}
+        {...{
+          board,
+          rev,
+          scene,
+          level,
+          send,
+          revert,
+          data,
+          focus,
+          nodes,
+          select,
+          ink,
+          error,
+        }}
         close={() => toggle(false)}
         refresh={refresh}
       />
@@ -139,7 +161,9 @@ function Tray(props: TrayProps) {
   const { data, board, close, select, nodes, focus, refresh } = props;
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useBbNavigate();
-  const [tab, show] = useState<"Tasks" | "Memory" | "History">("Tasks");
+  const [tab, show] = useState<"Tasks" | "Memory" | "History" | "Layers">(
+    "Tasks",
+  );
   const [compose, write] = useState<{
     run?: string;
     request: string;
@@ -166,7 +190,7 @@ function Tray(props: TrayProps) {
   return (
     <section aria-label="Map workspace" className="flux-work">
       <header>
-        {(["Tasks", "Memory", "History"] as const).map((t) => (
+        {(["Tasks", "Memory", "History", "Layers"] as const).map((t) => (
           <button
             key={t}
             aria-pressed={tab === t}
@@ -193,7 +217,9 @@ function Tray(props: TrayProps) {
         </button>
       </header>
       {(error || props.error) && <div role="alert">{error || props.error}</div>}
-      {tab === "History" ? (
+      {tab === "Layers" ? (
+        <Layers {...props} />
+      ) : tab === "History" ? (
         <History {...props} />
       ) : tab === "Tasks" ? (
         <>
