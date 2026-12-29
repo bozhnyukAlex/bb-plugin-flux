@@ -1045,3 +1045,51 @@ test("settings in another window apply after hangup and leave an active call unc
     await dispose();
   }
 });
+
+test("saved edits and cascading deletes are local until accepted together, including normal snapshots", async ({
+  page,
+}) => {
+  const { root, peer, read, dispose } = await openPair(page);
+  try {
+    const { command } = await call(page);
+    const update = () =>
+      command({
+        action: "draft_map",
+        edit: {
+          action: "update",
+          drop: ["gateway"],
+          updates: [{ id: "cache", title: "New cache" }],
+          links: [{ id: "miss", from: "client", to: "model" }],
+        },
+      });
+    const map = root.locator(".flux-map");
+    const before = await map.evaluate(renderFrame);
+    const draft = root.getByRole("complementary", { name: "Map draft" });
+    expect((await update()).ok).toBe(true);
+    await expect(draft).toContainText("Remove links (3)");
+    await expect(draft).toContainText("gateway");
+    await expect(root.locator("[data-node=gateway]")).toHaveCount(0);
+    await expect(peer.locator("[data-node=gateway]")).toBeVisible();
+    await expect(root.locator("[data-node=cache]")).toContainText("New cache");
+    const after = await map.evaluate(renderFrame);
+    expect(after === before).toBe(true);
+    await draft.getByLabel("Undo draft change").click();
+    await expect(draft).toHaveCount(0);
+    expect((await read()).rev).toBe(1);
+    expect((await update()).ok).toBe(true);
+    await draft.getByText("Accept").click();
+    await expect(peer.locator("[data-node=gateway]")).toHaveCount(0);
+    expect(await read()).toMatchObject({
+      rev: 2,
+      links: [{ id: "miss", from: "client", to: "model" }],
+    });
+    await root.getByLabel(/^Undo ·/).click();
+    await expect(peer.locator("[data-node=gateway]")).toBeVisible();
+    await expect(root.locator("[data-node=cache]")).toContainText("Redis");
+    await root.getByLabel(/^Redo ·/).click();
+    await expect(peer.locator("[data-node=gateway]")).toHaveCount(0);
+    expect((await read()).rev).toBe(4);
+  } finally {
+    await dispose();
+  }
+});

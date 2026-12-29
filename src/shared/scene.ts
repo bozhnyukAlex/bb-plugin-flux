@@ -110,6 +110,19 @@ export const draftCommand = z.strictObject({
     )
     .optional(),
   links: z.array(link.omit({ fromColumn: true, toColumn: true })).optional(),
+  updates: z
+    .array(
+      z.strictObject({
+        id,
+        title: title.optional(),
+        detail: base.shape.detail,
+        color: color.optional(),
+        width: vectorFields.width.optional(),
+        height: vectorFields.height.optional(),
+        layers: vectorFields.layers.optional(),
+      }),
+    )
+    .optional(),
   move: z.array(position).optional(),
   drop: z.array(id).optional(),
 });
@@ -291,8 +304,12 @@ export function apply(s: Scene, p: Patch): Scene {
       throw Error("Object not found · " + key);
     for (const child of s.nodes) if (child.parent === key) drops.add(child.id);
   }
+  // Redirected edges keep their identity, bindings and drawings. Only the
+  // endpoints in the final graph determine which old edges disappear.
+  const replaced = new Set(p.links?.map((l) => l.id));
   for (const link of s.links)
-    if (drops.has(link.from) || drops.has(link.to)) drops.add(link.id);
+    if (!replaced.has(link.id) && (drops.has(link.from) || drops.has(link.to)))
+      drops.add(link.id);
   const nodes = upsert(
     s.nodes
       .filter((n) => !drops.has(n.id))

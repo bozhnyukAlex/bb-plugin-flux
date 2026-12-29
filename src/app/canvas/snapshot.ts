@@ -42,6 +42,18 @@ export async function renderFrame(svg: SVGSVGElement, voice = false) {
       .forEach((el) => el.remove());
     clone.querySelector("[data-backdrop]")?.setAttribute("fill", "#0e1723");
   } else {
+    const grid = clone.querySelector("[data-saved-grid]");
+    if (grid) {
+      const { x, y, k } = JSON.parse(grid.getAttribute("data-saved-grid")!);
+      const pitch = 28 * k * Math.max(1, Math.ceil(0.5 / k));
+      for (const [field, value] of Object.entries({
+        x,
+        y,
+        width: pitch,
+        height: pitch,
+      }))
+        grid.setAttribute(field, String(value));
+    }
     clone.querySelectorAll("[data-draft]").forEach((el) => el.remove());
     clone
       .querySelectorAll("[data-original]")

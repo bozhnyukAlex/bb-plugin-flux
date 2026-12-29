@@ -59,14 +59,18 @@ export function useCamera({
   useEffect(() => cancelCamera, [cancelCamera, fitRequest]);
   // In the overview leave room for a sketch to the right, or above
   // the graph in a tall side panel. Never refit a manually placed camera.
-  const right = roomForNotes && usable.width >= 840 ? 358 : 0;
-  const stack = roomForNotes && !right && usable.height > usable.width;
-  const top = stack ? Math.min(262, usable.height * 0.37) : 0;
-  const fitted = fit(visible, {
-    width: usable.width - right,
-    height: usable.height - top * 1.5,
-  });
-  fitted.y += top;
+  function overview(visible: Item[], roomForNotes: boolean) {
+    const right = roomForNotes && usable.width >= 840 ? 358 : 0;
+    const stack = roomForNotes && !right && usable.height > usable.width;
+    const top = stack ? Math.min(262, usable.height * 0.37) : 0;
+    const fitted = fit(visible, {
+      width: usable.width - right,
+      height: usable.height - top * 1.5,
+    });
+    fitted.y += top;
+    return fitted;
+  }
+  const fitted = overview(visible, roomForNotes);
   const cam = view ?? fitted;
 
   useEffect(() => {
@@ -164,6 +168,7 @@ export function useCamera({
 
   return {
     cam,
+    overview: (nodes: Item[], notes: boolean) => view ?? overview(nodes, notes),
     size,
     frame,
     cancelCamera,

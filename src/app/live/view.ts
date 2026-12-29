@@ -106,6 +106,7 @@ export function mapView(
   ]);
   return {
     key,
+    hidden: widgets.hidden,
     nodes,
     links,
     children,

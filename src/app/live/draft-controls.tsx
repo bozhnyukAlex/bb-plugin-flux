@@ -2,6 +2,9 @@ import { Tool } from "../components/tool";
 import type { MapDraft } from "./use-map-draft";
 
 export function DraftControls({ draft }: { draft: MapDraft }) {
+  const effects = Object.entries(draft.impact ?? {}).filter(
+    ([, ids]) => ids.length,
+  );
   return (
     <aside className="flux-ink" aria-label="Map draft">
       <div className="flux-ink-bar">
@@ -36,6 +39,32 @@ export function DraftControls({ draft }: { draft: MapDraft }) {
           </button>
         )}
       </div>
+      {effects.length > 0 && (
+        <div
+          className="flux-ink-panel flux-ink-list"
+          aria-label="Proposed changes"
+        >
+          {effects.map(([kind, ids]) => (
+            <p key={kind}>
+              <strong>
+                {
+                  {
+                    added: "Add",
+                    edited: "Change",
+                    removed: "Remove",
+                    descendants: "Remove nested objects",
+                    links: "Remove links",
+                    drawings: "Remove drawings",
+                    bindings: "Remove bindings",
+                  }[kind]
+                }{" "}
+                ({ids.length})
+              </strong>{" "}
+              {ids.join(", ")}
+            </p>
+          ))}
+        </div>
+      )}
     </aside>
   );
 }

@@ -1,10 +1,12 @@
 import { useState } from "react";
 
+import { advance, type DraftBook, initialDraft } from "../../shared/draft";
 import type { DraftCommand, Patch, Scene } from "../../shared/scene";
 import type { useScene } from "../use-scene";
+import { presentation } from "../widgets/state";
 import type { useWidgets } from "../widgets/use-widgets";
 import type { CanvasChannel } from "./channel";
-import { type MapChange, propose, reviewLayout } from "./map-draft";
+import { reviewLayout } from "./map-draft";
 import { mapView } from "./view";
 
 export function useMapDraft(
@@ -16,14 +18,20 @@ export function useMapDraft(
 ) {
   const source = mapView(base, parent, widgets);
   const scope = JSON.stringify([parent, source.cases]);
-  const [books, store] = useState(new Map<string, MapChange[]>());
+  const [books, store] = useState(new Map<string, DraftBook>());
   const [busy, saving] = useState(false);
-  const steps = books.get(scope) ?? [];
+  const book = books.get(scope) ?? initialDraft;
+  const { steps } = book;
   const last = steps.at(-1);
   const stale = !!last && last.patch.rev !== base.rev;
   const active = stale ? undefined : last;
   const scene = active?.scene ?? base;
-  const view = active ? mapView(scene, parent, widgets) : source;
+  const display = (target: Scene) => ({
+    ...widgets,
+    ...presentation(target.nodes, widgets.values),
+  });
+  const preview = active ? display(scene) : widgets;
+  const view = active ? mapView(scene, parent, preview) : source;
   const patch = active?.patch;
   const changed = new Set(
     [
@@ -32,45 +40,25 @@ export function useMapDraft(
       ...(patch?.links ?? []),
     ].map((item) => item.id),
   );
-  function replace(items: MapChange[]) {
-    store((old) => {
-      const next = new Map(old);
-      if (items.length) next.set(scope, items);
-      else next.delete(scope);
-      return next;
-    });
+  function replace(next: DraftBook) {
+    store((old) => new Map(old).set(scope, next));
   }
   function run(edit: DraftCommand) {
     if (busy) throw Error("Saving the map draft.");
-    if (edit.action !== "update") {
-      if (
-        edit.nodes?.length ||
-        edit.links?.length ||
-        edit.move?.length ||
-        edit.drop?.length
-      )
-        throw Error("No edits allowed with " + edit.action + ".");
-      if (!last) throw Error("No map draft on this level.");
-      if (edit.action === "discard") {
-        replace([]);
-        return;
-      }
-      if (stale) throw Error("Map changed. Discard the stale draft first.");
-      replace(steps.slice(0, -1));
-      return;
-    }
-    if (stale) throw Error("Map changed. Discard the stale draft first.");
-    if (source.cases.some((c) => c.ambiguous))
+    if (edit.action === "update" && source.cases.some((c) => c.ambiguous))
       throw Error("Choose a single scenario first.");
-    const next = propose(base, scene, view, parent, edit);
-    const preview = mapView(next.scene, parent, widgets);
-    const warnings = reviewLayout(preview, next.patch);
-    const { nodes, links, drop, move } = next.patch;
-    replace(
-      nodes?.length || links?.length || drop?.length || move?.length
-        ? [...steps, next]
-        : [],
-    );
+    const next = advance(book, base, view, parent, edit);
+    const change = next.steps.at(-1);
+    const warnings =
+      edit.action === "update"
+        ? change
+          ? reviewLayout(
+              mapView(change.scene, parent, display(change.scene)),
+              change.patch,
+            )
+          : []
+        : undefined;
+    replace(next);
     return warnings;
   }
   function manual(edit: DraftCommand) {
@@ -82,7 +70,8 @@ export function useMapDraft(
     channel?.invalidate();
     saving(true);
     try {
-      if (await send(patch, active?.scene)) replace([]);
+      if (await send(patch, active?.scene))
+        replace({ steps: [], version: book.version + 1 });
     } finally {
       saving(false);
     }
@@ -94,10 +83,13 @@ export function useMapDraft(
   return {
     base,
     source,
+    preview,
     view,
     scene,
     patch,
     changed,
+    version: book.version,
+    impact: last?.impact,
     present: !!last,
     stale,
     busy,

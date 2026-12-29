@@ -1,0 +1,214 @@
+import {
+  apply,
+  checkRevision,
+  type DraftCommand,
+  type Item,
+  type Link,
+  type Patch,
+  type Scene,
+} from "./scene";
+
+// The host supplies the editable projection. Never infer permissions from
+// model-provided IDs, or copy a widget's rendered values into a scene patch.
+export type Projection = {
+  nodes: ReadonlyMap<string, Item>;
+  links: ReadonlyMap<string, Link>;
+  hidden: ReadonlySet<string>;
+};
+
+const same = (a: unknown, b: unknown) =>
+  JSON.stringify(a) === JSON.stringify(b);
+
+function difference(base: Scene, next: Scene) {
+  const original = new Map(base.nodes.map((n) => [n.id, n]));
+  const edges = new Map(base.links.map((l) => [l.id, l]));
+  const retained = new Set([...next.nodes, ...next.links].map((o) => o.id));
+  const drop = [...base.nodes, ...base.links]
+    .filter((o) => !retained.has(o.id))
+    .map((o) => o.id);
+  const nodes: Item[] = [];
+  const move: NonNullable<Patch["move"]> = [];
+  for (const n of next.nodes) {
+    const old = original.get(n.id);
+    if (!old || !same(n, { ...old, x: n.x, y: n.y })) nodes.push(n);
+    else if (old.x !== n.x || old.y !== n.y)
+      move.push({ id: n.id, x: n.x, y: n.y });
+  }
+  const links = next.links.filter((l) => !same(l, edges.get(l.id)));
+  const kept = new Set(next.annotations?.map((a) => a.id));
+  const removeAnnotations =
+    base.annotations?.filter((a) => !kept.has(a.id)).map((a) => a.id) ?? [];
+  const patch: Patch = {
+    rev: base.rev,
+    nodes,
+    move,
+    links,
+    drop,
+    ...(removeAnnotations.length ? { removeAnnotations } : {}),
+  };
+  const removed = new Set(drop);
+  const bindings = base.nodes.flatMap((n) =>
+    n.kind === "widget"
+      ? (n.bindings ?? [])
+          .filter((b) => removed.has(n.id) || removed.has(b.target))
+          .map((b) => n.id + " → " + b.target + "." + b.property)
+      : [],
+  );
+  const impact = {
+    added: [...nodes, ...links]
+      .filter((n) => !original.has(n.id) && !edges.has(n.id))
+      .map((n) => n.id),
+    edited: [...nodes, ...links, ...move]
+      .filter((n) => original.has(n.id) || edges.has(n.id))
+      .map((n) => n.id),
+    removed: drop.filter(
+      (id) => original.has(id) && !removed.has(original.get(id)?.parent ?? ""),
+    ),
+    descendants: drop.filter((id) =>
+      removed.has(original.get(id)?.parent ?? ""),
+    ),
+    links: drop.filter((id) => edges.has(id)),
+    drawings: removeAnnotations,
+    bindings,
+  };
+  return { patch, impact };
+}
+
+export type MapChange = ReturnType<typeof propose>;
+export function propose(
+  base: Scene,
+  current: Scene,
+  view: Projection,
+  parent: string | undefined,
+  edit: DraftCommand,
+) {
+  checkRevision(current, base.rev);
+  const { nodes = [], links = [], move = [], drop = [], updates = [] } = edit;
+  const moved = new Set(move.map((n) => n.id));
+  const ids = [
+    ...nodes,
+    ...links,
+    ...move,
+    ...updates.filter((n) => !moved.has(n.id)),
+  ]
+    .map((n) => n.id)
+    .concat(drop);
+  if (edit.action !== "update" || !ids.length)
+    throw Error("Provide an update with nodes, updates, links, move or drop.");
+  if (
+    new Set(ids).size !== ids.length ||
+    new Set(updates.map((n) => n.id)).size !== updates.length
+  )
+    throw Error("Use each ID only once per update.");
+  const reserved = new Set(
+    [
+      ...base.nodes,
+      ...base.links,
+      ...current.nodes,
+      ...current.links,
+      ...(base.annotations ?? []),
+    ].map((o) => o.id),
+  );
+  const removed = new Set(drop);
+  const added = new Set(nodes.map((n) => n.id));
+  const visible = (id: string) =>
+    !removed.has(id) && (view.nodes.has(id) || added.has(id));
+  const editable = (id: string) => {
+    const old = view.nodes.get(id);
+    if (
+      !old ||
+      old.parent !== parent ||
+      old.kind === "browser" ||
+      old.kind === "widget"
+    )
+      throw Error("Edit only visible map objects.");
+    return old;
+  };
+  const put: Item[] = nodes.map((n) => {
+    const old = reserved.has(n.id) ? editable(n.id) : undefined;
+    if (old && ["table", "chart"].includes(old.kind))
+      throw Error("Use updates to edit a table or chart.");
+    return {
+      ...n,
+      ...(parent ? { parent } : {}),
+      ...(old?.inside ? { inside: old.inside } : {}),
+    };
+  });
+  for (const fields of updates) {
+    const old = editable(fields.id);
+    if (Object.keys(fields).length === 1)
+      throw Error("Specify a field to update.");
+    if (
+      old.kind !== "vector" &&
+      ("layers" in fields || "width" in fields || "height" in fields)
+    )
+      throw Error("Only vector nodes support these fields.");
+    put.push({ ...old, ...fields });
+  }
+  for (const n of move)
+    if (!view.nodes.has(n.id)) throw Error("Move only visible nodes by ID.");
+  for (const l of links) {
+    if (reserved.has(l.id) && !view.links.has(l.id))
+      throw Error("Use a new link ID or redirect a visible link.");
+    if (!visible(l.from) || !visible(l.to) || l.from === l.to)
+      throw Error(
+        "Link " +
+          l.id +
+          " must connect two different visible or newly added nodes.",
+      );
+  }
+  for (const id of drop)
+    if (!view.links.has(id) && !view.nodes.has(id))
+      throw Error("Drop only visible objects.");
+  const next = apply(current, {
+    rev: current.rev,
+    nodes: put,
+    links,
+    move,
+    drop,
+  });
+  const retained = new Set([...next.nodes, ...next.links].map((o) => o.id));
+  const privateIds = new Set([
+    ...view.hidden,
+    ...current.nodes.filter((n) => n.kind === "browser").map((n) => n.id),
+  ]);
+  if (
+    current.nodes.some((n) => !retained.has(n.id) && privateIds.has(n.id)) ||
+    current.links.some(
+      (l) =>
+        !retained.has(l.id) &&
+        [l.id, l.from, l.to].some((id) => privateIds.has(id)),
+    )
+  )
+    throw Error("Cannot remove private or hidden objects.");
+  const { patch, impact } = difference(base, next);
+  // Canonicalize through the same operation as Accept, including paint order.
+  const scene = { ...apply(base, patch), rev: base.rev };
+  return { scene, patch, impact };
+}
+
+export type DraftBook = { version: number; steps: MapChange[] };
+export const initialDraft: DraftBook = { version: 0, steps: [] };
+export function advance(
+  book: DraftBook,
+  base: Scene,
+  view: Projection,
+  parent: string | undefined,
+  edit: DraftCommand,
+): DraftBook {
+  const { steps, version } = book;
+  const last = steps.at(-1);
+  if (edit.action !== "update") {
+    if (Object.values(edit).some((v) => Array.isArray(v) && v.length))
+      throw Error("No edits allowed with " + edit.action + ".");
+    if (!last) throw Error("No map draft on this level.");
+    if (edit.action === "discard") return { version: version + 1, steps: [] };
+  }
+  if (last && last.patch.rev !== base.rev)
+    throw Error("Map changed. Discard the stale draft first.");
+  if (edit.action === "undo")
+    return { version: version + 1, steps: steps.slice(0, -1) };
+  const next = propose(base, last?.scene ?? base, view, parent, edit);
+  const changed = Object.values(next.impact).some((v) => v.length);
+  return { version: version + 1, steps: changed ? [...steps, next] : [] };
+}

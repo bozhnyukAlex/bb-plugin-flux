@@ -164,6 +164,7 @@ export function useGuide({
           active,
           ambiguous,
         })),
+        draftVersion: ink.draft.version,
         draft: ink.draft.stale ? "stale" : !!ink.draft.patch,
         levelTitle: path.at(-1),
         selectedTitle: selection ? nodes.get(selection)?.title : undefined,
@@ -173,7 +174,14 @@ export function useGuide({
         mapDraft: ink.draft.stale
           ? "stale"
           : ink.draft.patch
-            ? { changed: [...ink.draft.changed], removed: ink.draft.patch.drop }
+            ? {
+                changed: [...ink.draft.changed],
+                removed: ink.draft.patch.drop?.filter(
+                  (id) =>
+                    ink.draft.source.nodes.has(id) ||
+                    ink.draft.source.links.has(id),
+                ),
+              }
             : null,
         viewport: {
           center: [

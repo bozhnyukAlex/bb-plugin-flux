@@ -108,8 +108,8 @@ export function draftTool(live: boolean) {
     name: "draft_map",
     description: [
       "Preview structural changes as an editable draft of the current level. update takes incremental nodes, links, move and drop arrays. Omit unused arrays or send []. Keep unrelated work.",
-      "nodes creates new objects or replaces objects you added. Use a vector node for custom geometry and short captions. Use x,y centers in map units and color from the palette. move changes positions by id. Leave space around the existing content.",
-      "links connects visible or newly added node IDs using from and to. Reuse an existing link ID to redirect it. drop takes IDs of links or draft nodes. To insert an object on a path, replace the original connection with the new route. Check the returned view and correct collisions.",
+      "nodes creates or replaces visible symbols and vectors. updates changes only the supplied fields (title, detail, color, vector width, height or layers). Use a vector node for custom geometry and short captions. Use x,y centers in map units and color from the palette. move changes positions by id. Leave space around the existing content.",
+      "links connects visible or newly added node IDs using from and to. Reuse an existing link ID to redirect it. drop takes IDs of visible nodes or links, including saved ones. Removing a node also removes its subtree, attached links and dependent drawings and bindings. Redirect links in the same update to keep them. To insert an object on a path, replace the original connection with the new route. Check the returned view and correct collisions.",
       "undo reverts one draft change, discard removes this entire map draft. Both take no edits. The user alone can accept a map draft. For free-standing artwork and annotations use draw.",
     ].join(" "),
     parameters: live ? draftParameters.live : draftParameters.realtime,

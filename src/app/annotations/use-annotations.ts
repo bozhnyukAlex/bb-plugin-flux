@@ -5,18 +5,20 @@ import {
   annotationError,
   describesCase,
   type DrawingCommand,
-  editParts,
   type Part,
   scenarioDefinition,
 } from "../../shared/annotations";
+import {
+  type DrawingBook as Book,
+  drawingGroup,
+  withoutSaved,
+} from "../../shared/drawing-draft";
 import type { Scene } from "../../shared/scene";
 import type { Point } from "../canvas/geometry";
 import type { CanvasChannel } from "../live/channel";
 import type { MapDraft } from "../live/use-map-draft";
 import type { useScene } from "../use-scene";
 import { positionArt, type Viewport } from "./layout";
-
-type Book = { drafts: Annotation[]; past: Annotation[][] };
 type Panel = {
   scope: string;
   focus?: string;
@@ -82,6 +84,18 @@ export function useAnnotations(
   const saved = (scene.annotations ?? []).filter(
     (a) => describesCase(a, level, cases) && !problem(a),
   );
+  const original = draft.patch
+    ? (draft.base.annotations ?? []).filter(
+        (a) =>
+          describesCase(
+            a,
+            level,
+            draft.source.cases.flatMap((c) =>
+              c.active ? [{ widget: c.id, label: c.active }] : [],
+            ),
+          ) && !annotationError(a, draft.source.nodes, draft.source.links),
+      )
+    : saved;
   const visible = [...saved, ...drafts.filter((a) => !problem(a))];
   const manual = () => channel?.invalidate();
 
@@ -100,100 +114,32 @@ export function useAnnotations(
     if (busy || draft.busy) throw Error("Saving drawings.");
     if (action === "preview_save" && draft.patch)
       throw Error("Accept or discard the map draft before saving drawings.");
-    const id = groups[0];
-    if (title && action !== "put" && action !== "edit")
-      throw Error("Only put or edit can name a drawing.");
-    if (changes && action !== "edit") throw Error("Only edit accepts changes.");
     if (action === "put" || action === "edit") {
-      if (groups.length !== 1)
-        throw Error("groups must contain exactly one draft ID.");
-      if (action === "put" && !parts.length)
-        throw Error("parts must contain at least one mark for put.");
-      if (
-        view.nodes.has(id) ||
-        view.links.has(id) ||
-        saved.some((a) => a.id === id)
-      )
-        throw Error(
-          "groups.0 is a map ID. Use a distinct draft ID and put the map ID in the mark's target.",
-        );
-      const previous = drafts.find((g) => g.id === id);
-      if (action === "edit") {
-        if (!previous || !changes?.length || parts.length)
-          throw Error(
-            "Choose one existing draft and supply changes with empty parts.",
-          );
-        parts = editParts(previous.parts, changes);
-        parts.forEach((p, i) => {
-          const old = previous.parts[i];
-          if (
-            (p.kind === "vector" || p.kind === "diagram") &&
-            "side" in old &&
-            (old.target !== p.target || old.side !== p.side)
-          ) {
-            if (
-              !changes.some((c) => c.path === i + ".x" || c.path === i + ".y")
-            ) {
-              delete p.x;
-              delete p.y;
-            }
-          }
-        });
-      }
-      const offsets = previous?.offsets?.filter(({ index }) => {
-        const old = previous.parts[index],
-          next = parts[index];
-        return (
-          old &&
-          next &&
-          "side" in old &&
-          "side" in next &&
-          old.kind === next.kind &&
-          old.target === next.target &&
-          old.side === next.side
-        );
-      });
-      const name = title ?? previous?.title;
-      const group: Annotation = {
-        id,
-        ...(name ? { title: name } : {}),
-        level,
-        cases,
-        parts,
-        ...(offsets?.length ? { offsets } : {}),
-      };
-      for (const p of parts) {
-        if (
-          p.kind === "note" &&
-          p.source.startsWith("memory:") &&
-          !channel?.canQuote(p.source, p.quote) &&
-          !(
-            material &&
-            p.source === "memory:" + material.id &&
-            material.body.includes(p.quote)
-          ) &&
-          !previous?.parts.some(
-            (old) =>
-              old.kind === "note" &&
-              old.source === p.source &&
-              old.quote === p.quote,
-          )
-        )
-          throw Error(
-            "Read the memory entry first and quote its body exactly.",
-          );
-      }
-      const error = problem(group);
-      if (error) throw Error(error);
-      checkMotion(parts);
+      if (view.cases.some((c) => c.ambiguous))
+        throw Error("Choose an unambiguous scenario.");
+      const group = drawingGroup(
+        { action, groups, parts, changes, title },
+        {
+          view,
+          drafts,
+          saved,
+          level,
+          cases,
+          canQuote: (source, quote) => !!channel?.canQuote(source, quote),
+          material,
+        },
+      );
+      checkMotion(group.parts);
       if (viewport) positionArt(group, visible, view, viewport);
       change(
-        previous
-          ? drafts.map((a) => (a === previous ? group : a))
+        drafts.some((a) => a.id === group.id)
+          ? drafts.map((a) => (a.id === group.id ? group : a))
           : [...drafts, group],
       );
       return group;
     }
+    if (title || changes)
+      throw Error("Only put or edit can name or modify drawings.");
     if (parts.length || groups.some((key) => !drafts.some((a) => a.id === key)))
       throw Error("Expected existing draft IDs and no parts.");
     if (action === "preview_save") {
@@ -247,6 +193,7 @@ export function useAnnotations(
   const stale = preview && preview.rev !== scene.rev;
   const canSave =
     preview &&
+    !draft.patch &&
     !busy &&
     !stale &&
     (preview.remove
@@ -274,22 +221,13 @@ export function useAnnotations(
     else {
       // Remove only the saved groups from local history. Undo can still
       // revert edits to remaining drafts without duplicating saved copies.
-      const remaining = (list: Annotation[]) =>
-        list.filter((a) => !preview.ids.includes(a.id));
-      const steps = [...past, drafts].map(remaining);
-      const history = steps.filter((step, i) => {
-        const next = steps[i + 1];
-        return (
-          next &&
-          (next.length !== step.length || step.some((a, j) => a !== next[j]))
-        );
-      });
-      replace({ drafts: steps.at(-1)!, past: history });
+      replace(withoutSaved(book, preview.ids));
     }
   }
   return {
     draft,
     visible,
+    original,
     saved,
     drafts,
     canUndo: !!past.length,

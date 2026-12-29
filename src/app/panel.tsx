@@ -278,6 +278,7 @@ function Board({ threadId }: { threadId: string }) {
           />
         )}
         {scene &&
+          !draft.present &&
           !draft.scene.nodes.length &&
           !sample &&
           !call.canvas &&
@@ -338,7 +339,7 @@ function Board({ threadId }: { threadId: string }) {
                       ? "Drag the title bar to move. Drag the bottom-right corner to resize."
                       : active.kind === "widget"
                         ? "Undo edits the map. ↻ resets this widget."
-                        : widgets.render(active).detail}
+                        : draft.preview.render(active).detail}
                   </small>
                 </>
               ) : tables ? (

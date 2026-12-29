@@ -38,7 +38,7 @@ type Props = {
 export function MapView({
   ink,
   channel,
-  widgets,
+  widgets: savedWidgets,
   fitRequest,
   covered,
   threadId,
@@ -52,6 +52,8 @@ export function MapView({
   select,
   send,
 }: Props) {
+  const { draft } = ink;
+  const widgets = draft.preview;
   const grid = useId(),
     glow = useId();
   const [transition] = useState(play ? level.direction : undefined);
@@ -95,13 +97,31 @@ export function MapView({
     play,
     covered,
   });
-  const draft = ink.draft;
+
+  const replaced = new Set([
+    ...(draft.patch?.drop ?? []),
+    ...(draft.patch?.nodes ?? []).map((n) => n.id),
+  ]);
+  // Keep the original SVG paint order even for removed or replaced nodes.
+  const originals = draft.patch
+    ? draft.base.nodes.filter(
+        (n) => n.parent === level.id && !savedWidgets.hidden.has(n.id),
+      )
+    : [];
+  const paint = [...originals.filter((n) => replaced.has(n.id)), ...nodes];
+  if (originals.length) {
+    const order = new Map(originals.map((n, i) => [n.id, i]));
+    paint.sort(
+      (a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity),
+    );
+  }
   const focus = selected ? byId.get(selected) : undefined;
   function routes(
     links: Scene["links"],
     items: typeof byId,
     original: boolean,
   ) {
+    const widgets = original ? savedWidgets : draft.preview;
     return links.map((l) => {
       const a = items.get(l.from),
         b = items.get(l.to);
@@ -135,6 +155,14 @@ export function MapView({
       );
     });
   }
+  const saved = draft.patch
+    ? camera.overview(
+        originals,
+        ink.original.some((a) =>
+          a.parts.some((p) => p.kind === "note" && p.target),
+        ),
+      )
+    : undefined;
   const pitch = 28 * cam.k * Math.max(1, Math.ceil(0.5 / cam.k));
   return (
     <div
@@ -169,6 +197,7 @@ export function MapView({
         <defs>
           <pattern
             id={grid}
+            data-saved-grid={saved && JSON.stringify(saved)}
             width={pitch}
             height={pitch}
             patternUnits="userSpaceOnUse"
@@ -198,6 +227,9 @@ export function MapView({
           }}
         >
           <g
+            data-original-position={
+              saved && `translate(${saved.x} ${saved.y}) scale(${saved.k})`
+            }
             transform={
               "translate(" + cam.x + " " + cam.y + ") scale(" + cam.k + ")"
             }
@@ -208,14 +240,7 @@ export function MapView({
               <g data-original="" display="none">
                 {routes(
                   draft.base.links,
-                  new Map(
-                    draft.base.nodes
-                      .filter(
-                        (n) =>
-                          n.parent === level.id && !widgets.hidden.has(n.id),
-                      )
-                      .map((n) => [n.id, n]),
-                  ),
+                  new Map(originals.map((n) => [n.id, n])),
                   true,
                 )}
               </g>
@@ -223,114 +248,139 @@ export function MapView({
             <g data-draft={draft.patch ? true : undefined}>
               {routes(s.links, byId, false)}
             </g>
-            {nodes.map((n) => (
-              <g
-                key={n.id}
-                data-node={n.id}
-                data-draft={
-                  (draft.changed.has(n.id) && !draft.source.nodes.has(n.id)) ||
-                  undefined
-                }
-                data-original-position={
-                  draft.changed.has(n.id) && draft.source.nodes.has(n.id)
-                    ? "translate(" +
-                      draft.source.nodes.get(n.id)!.x +
-                      " " +
-                      draft.source.nodes.get(n.id)!.y +
-                      ")"
-                    : undefined
-                }
-                opacity={guide.opacity(n.id)}
-                data-private={n.kind === "browser" || undefined}
-                data-bound-text={widgets.hasText(n.id) || undefined}
-                role={
-                  n.kind === "browser" || n.kind === "widget"
-                    ? "group"
-                    : "button"
-                }
-                aria-label={n.title}
-                aria-pressed={
-                  n.kind === "browser" || n.kind === "widget"
-                    ? undefined
-                    : selected === n.id
-                }
-                tabIndex={0}
-                transform={"translate(" + n.x + " " + n.y + ")"}
-                onClick={(e) => {
-                  if (e.detail === 0) select(n.id);
-                }}
-                onDoubleClick={(e) => {
-                  if (!(e.target as Element).closest(interactiveTarget))
-                    camera.enter(n);
-                }}
-                onKeyDown={(e) => {
-                  if (e.target !== e.currentTarget) return;
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    if (e.key === "Enter" && counts.has(n.id)) camera.enter(n);
-                    else select(n.id);
+            {paint.map((n) => {
+              const original = replaced.has(n.id) && n !== byId.get(n.id);
+              const widgets = original ? savedWidgets : draft.preview;
+              const count = original
+                ? draft.base.nodes.filter((child) => child.parent === n.id)
+                    .length
+                : counts.get(n.id);
+              return (
+                <g
+                  key={original ? "saved:" + n.id : n.id}
+                  data-original={original || undefined}
+                  display={original ? "none" : undefined}
+                  data-node={original ? undefined : n.id}
+                  data-draft={(!original && replaced.has(n.id)) || undefined}
+                  data-original-position={
+                    draft.changed.has(n.id) && draft.source.nodes.has(n.id)
+                      ? "translate(" +
+                        draft.source.nodes.get(n.id)!.x +
+                        " " +
+                        draft.source.nodes.get(n.id)!.y +
+                        ")"
+                      : undefined
                   }
-                }}
-              >
-                {draft.changed.has(n.id) && (
-                  <rect
-                    data-decoration=""
-                    x={-halfWidth(n)}
-                    y={-halfHeight(n)}
-                    width={2 * halfWidth(n)}
-                    height={2 * halfHeight(n)}
-                    fill="none"
-                    stroke="#88efdd"
-                    strokeDasharray="5 6"
-                    strokeOpacity=".65"
-                    rx={14}
-                    pointerEvents="none"
-                  />
-                )}
-                {n.kind === "widget" ? (
-                  <Widget
-                    node={n}
-                    active={selected === n.id}
-                    values={widgets.values(n)}
-                    update={(change) => widgets.update(n, change)}
-                  />
-                ) : (
-                  <Tile
-                    item={widgets.render(n)}
-                    active={selected === n.id}
-                    play={play}
-                  />
-                )}
-                {n.kind === "browser" && visibleTab && (
-                  <BrowserWindow
-                    key={n.url}
-                    node={n}
-                    threadId={threadId}
-                    active={selected === n.id}
-                    resize={preview?.id === n.id && "width" in preview}
-                    focus={() => camera.focus(n)}
-                    close={
-                      counts.has(n.id)
-                        ? undefined
-                        : () => void send({ rev: s.rev, drop: [n.id] })
+                  opacity={guide.opacity(n.id)}
+                  data-private={n.kind === "browser" || undefined}
+                  data-bound-text={widgets.hasText(n.id) || undefined}
+                  role={
+                    n.kind === "browser" || n.kind === "widget"
+                      ? "group"
+                      : "button"
+                  }
+                  aria-label={n.title}
+                  aria-pressed={
+                    n.kind === "browser" || n.kind === "widget"
+                      ? undefined
+                      : selected === n.id
+                  }
+                  tabIndex={0}
+                  transform={"translate(" + n.x + " " + n.y + ")"}
+                  onClick={(e) => {
+                    if (e.detail === 0) select(n.id);
+                  }}
+                  onDoubleClick={(e) => {
+                    if (!(e.target as Element).closest(interactiveTarget))
+                      camera.enter(n);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget) return;
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      if (e.key === "Enter" && counts.has(n.id))
+                        camera.enter(n);
+                      else select(n.id);
                     }
-                  />
-                )}
-                {counts.has(n.id) && (
-                  <InsideBadge item={n} count={counts.get(n.id)!} />
-                )}
-              </g>
-            ))}
+                  }}
+                >
+                  {draft.changed.has(n.id) && (
+                    <rect
+                      data-decoration=""
+                      x={-halfWidth(n)}
+                      y={-halfHeight(n)}
+                      width={2 * halfWidth(n)}
+                      height={2 * halfHeight(n)}
+                      fill="none"
+                      stroke="#88efdd"
+                      strokeDasharray="5 6"
+                      strokeOpacity=".65"
+                      rx={14}
+                      pointerEvents="none"
+                    />
+                  )}
+                  {n.kind === "widget" ? (
+                    <Widget
+                      node={n}
+                      active={selected === n.id}
+                      values={widgets.values(n)}
+                      update={(change) => widgets.update(n, change)}
+                    />
+                  ) : (
+                    <Tile
+                      item={widgets.render(n)}
+                      active={selected === n.id}
+                      play={play && !original}
+                    />
+                  )}
+                  {n.kind === "browser" && visibleTab && (
+                    <BrowserWindow
+                      key={n.url}
+                      node={n}
+                      threadId={threadId}
+                      active={selected === n.id}
+                      resize={preview?.id === n.id && "width" in preview}
+                      focus={() => camera.focus(n)}
+                      close={
+                        counts.has(n.id)
+                          ? undefined
+                          : () => void send({ rev: s.rev, drop: [n.id] })
+                      }
+                    />
+                  )}
+                  {!!count && <InsideBadge item={n} count={count} />}
+                </g>
+              );
+            })}
             {guideOverlay(guide, byId, s, cam.k, play)}
           </g>
         </g>
-        <AnnotationLayer
-          play={play}
-          ink={ink}
-          cam={cam}
-          size={camera.size}
-          nodes={byId}
-        />
+        {draft.patch && ink.original.length > 0 && (
+          <g data-original="" display="none">
+            <AnnotationLayer
+              play={false}
+              ink={{
+                ...ink,
+                view: draft.source,
+                visible: ink.original,
+                saved: ink.original,
+                drafts: [],
+              }}
+              cam={saved!}
+              size={camera.size}
+              nodes={draft.source.nodes}
+            />
+          </g>
+        )}
+        <g data-draft={draft.patch ? true : undefined}>
+          <AnnotationLayer
+            play={play}
+            ink={ink}
+            cam={cam}
+            size={camera.size}
+            nodes={byId}
+          />
+        </g>
       </svg>
       {draft.present ? (
         <DraftControls draft={draft} />

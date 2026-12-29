@@ -107,6 +107,12 @@ The examples use sample data. For your own system, give the agent access to the 
 > [!IMPORTANT]
 > Browser windows require Google Chrome on the BB server. All Flux threads on that server share one dedicated Chrome profile. Sign in through the embedded window. Flux saves the URL with the map, so keep secrets out of links.
 
+## Reviewing changes
+
+In voice mode, ask Flux to change a saved object, reroute a connection or remove a branch. The local map draft lists affected objects, nested levels, links, saved drawings and widget bindings. Undo reverts one proposal. Discard cancels the draft. Accept publishes all steps together, so one shared Undo restores the previous map. If another tab changes the map first, the list stays visible but Accept is disabled.
+
+Temporary drawings are separate. You can clear them or save selected groups after reviewing the map. Regular BB snapshots always use the saved map.
+
 ## Development
 
 Clone the repository and use Node.js 22.19 or later.
