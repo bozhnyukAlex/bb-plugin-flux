@@ -3,8 +3,6 @@ import { expect, test, vi } from "vitest";
 import { fit } from "../../src/app/canvas/geometry";
 import { CanvasChannel } from "../../src/app/live/channel";
 import { reviewLayout } from "../../src/app/live/review";
-import { mapView } from "../../src/app/live/view";
-import { presentation } from "../../src/app/widgets/state";
 import type { FromCanvas } from "../../src/shared/conversation";
 import { planEdit } from "../../src/shared/edit";
 import {
@@ -23,17 +21,12 @@ import {
   type Item,
   type Link,
   type Scene,
-  type WidgetNode,
 } from "../../src/shared/scene";
+import { mapView } from "../../src/shared/view";
 import { booking } from "../booking";
 
 function view(scene: Scene) {
-  const values = (w: WidgetNode) => w.initial;
-  return mapView(scene, undefined, {
-    ...presentation(scene.nodes, values),
-    values,
-    update: vi.fn(),
-  });
+  return mapView(scene, undefined);
 }
 function update(scene: Scene, changes: object) {
   const edit = graphEdit.parse({ action: "update", ...changes });

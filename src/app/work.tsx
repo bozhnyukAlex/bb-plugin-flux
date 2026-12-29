@@ -87,7 +87,7 @@ export function useWork({
     channel?.setWorkspace(data);
   }, [channel, data]);
   const pending = data.tasks.filter((t) => t.status === "needs input").length;
-  const active = data.tasks.filter((t) =>
+  const workers = data.tasks.filter((t) =>
     [
       "active",
       "queued",
@@ -98,7 +98,8 @@ export function useWork({
       "needs input",
       "waiting-for-host",
     ].includes(statusOf(t)),
-  ).length;
+  );
+  const active = workers.length;
   const ready = data.tasks.filter((t) => statusOf(t) === "complete").length;
   const count = pending || active || ready;
   const label = pending
@@ -109,6 +110,8 @@ export function useWork({
       ? "running"
       : "ready";
   return {
+    workers,
+    show: () => toggle(true),
     trigger: (
       <button
         className="flux-activity"

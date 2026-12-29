@@ -75,7 +75,7 @@ export type Change = Extract<
   CanvasRequest["command"],
   { action: "graph" | "marks" }
 >;
-type Command = CanvasRequest["command"];
+
 function find(library: Template[], id: string, fragment?: boolean) {
   const entry = library.find((t) => t.id === id);
   if (!entry) throw Error("Unknown template " + id + ". Use canvas search.");
@@ -197,7 +197,7 @@ export function prepare(
   name: keyof typeof editSchemas,
   raw: unknown,
   library: Template[] = builtins,
-): Command {
+): Change {
   switch (name) {
     case "organize": {
       const op = organize.parse(raw);

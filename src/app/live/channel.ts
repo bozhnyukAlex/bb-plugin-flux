@@ -79,6 +79,15 @@ export class CanvasChannel {
     return {
       tasks: {
         total: tasks.length,
+        active: tasks
+          .filter(
+            (t) => t.run && ["running", "queued"].includes(t.outcome ?? ""),
+          )
+          .map(({ title, targets, materialId }) => ({
+            title,
+            targets,
+            materialId,
+          })),
         related: tasks.filter(related).length,
         needsInput: tasks.filter((t) => t.status === "needs input").length,
         complete: tasks.filter((t) => t.outcome === "complete").length,

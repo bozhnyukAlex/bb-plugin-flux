@@ -6,6 +6,12 @@ import {
   hypothetical,
   type Part,
 } from "../../shared/annotations";
+import {
+  type Box,
+  diagramLayout,
+  leader,
+  place,
+} from "../../shared/layout/drawings";
 import type { Routes } from "../../shared/layout/routing";
 import type { Item } from "../../shared/scene";
 import { Drawing } from "../canvas/drawing";
@@ -17,7 +23,6 @@ import {
   route,
   type Size,
 } from "../canvas/geometry";
-import { type Box, diagramLayout, leader, place } from "./layout";
 import { Block, dash, Outline } from "./marks";
 import type { Ink } from "./use-annotations";
 

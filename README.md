@@ -1,6 +1,6 @@
 # Flux
 
-Flux gives you and your AI agent a shared, interactive canvas in [BB](https://getbb.app/). Trace a request across services, zoom into PostgreSQL to see its tables, then open a latency dashboard beside the API. Each thread keeps its own map.
+Flux gives you and your AI agent a shared, interactive canvas in [BB](https://getbb.app/). Trace a request across services, zoom into PostgreSQL to see its tables, then open a latency dashboard beside the API. Ordinary threads have separate maps. A thread launched from Flux opens its source map.
 
 ![Tracing a checkout request in Flux, exploring PostgreSQL tables, and switching between p95 and p99 latency.](assets/flux-demo.gif)
 
@@ -98,6 +98,10 @@ Open **Tasks and memory** in the top bar. Watch an existing BB thread from this 
 **Memory** stores searchable, versioned materials per map in Flux storage. You can add or correct a source, link a node and add a note quoting the saved text. Tasks and memory stay outside map history. Deleting a material removes its versions. Previously saved drawings keep their quoted text. Agents can use `bb flux remember` and `bb flux memory`.
 
 In both canvas modes, voice updates include task and material counts and a reference to the latest material. The assistant can request the complete list of linked tasks, statuses and result references and can search, read and save materials on the current map.
+
+Ask two agents to draw in separate named areas. Their edits appear immediately, including while you talk. An activity badge identifies the agent and its latest step near the objects it changed. Click it to open **Tasks**. Interim sources are available to the voice assistant during the task. Stopping a run keeps its edits and prevents late writes. Undo an individual change in **History**.
+
+BB agents use the same library and layout as voice via native tools. Start with `flux_canvas` (inspect, search, describe), then use `flux_edit_graph`, `flux_update_objects`, `flux_organize`, `flux_draw_vector` or `flux_annotate`. Pass the current revision and, for delegated agents, the run ID. Tools use the saved widget defaults. Your camera, form entries and temporary explanations stay local.
 
 **New task** starts a dedicated BB thread in the map thread’s environment. **Follow up** sends new instructions to that agent. **Stop** interrupts the selected run. The BB thread keeps working if you close the tray, hang up or switch tabs. Returning to the map restores progress. **Interim** and **Result** open materials from that run. An idle thread without a final publication is marked separately.
 

@@ -1,7 +1,6 @@
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { expect, test } from "vitest";
 
-import { diagramLayout } from "../../src/app/annotations/layout";
 import plugin from "../../src/server";
 import { board } from "../../src/server/history";
 import {
@@ -13,6 +12,7 @@ import {
   type Part,
 } from "../../src/shared/annotations";
 import { demo } from "../../src/shared/examples/demo";
+import { diagramLayout } from "../../src/shared/layout/drawings";
 import { apply, empty, patch } from "../../src/shared/scene";
 
 const base = apply(empty, patch.parse({ ...demo, rev: 0 }));

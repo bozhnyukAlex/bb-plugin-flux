@@ -1,26 +1,14 @@
 import { expect, test } from "vitest";
 
-import { mapView } from "../../src/app/live/view";
-import { presentation } from "../../src/app/widgets/state";
 import { planEdit } from "../../src/shared/edit";
 import { demo } from "../../src/shared/examples/demo";
-import {
-  apply,
-  empty,
-  graphEdit,
-  type Scene,
-  type WidgetNode,
-} from "../../src/shared/scene";
+import { apply, empty, graphEdit, type Scene } from "../../src/shared/scene";
+import { mapView } from "../../src/shared/view";
 import { scenario } from "../widgets";
 
 const base = apply(empty, { ...demo, rev: 0 });
 function projection(current: Scene) {
-  const values = (w: WidgetNode) => w.initial;
-  return mapView(current, undefined, {
-    ...presentation(current.nodes, values),
-    values,
-    update: () => {},
-  });
+  return mapView(current, undefined);
 }
 function update(current: Scene, changes: object) {
   const view = projection(current);

@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 
 import { fit, route } from "../../src/app/canvas/geometry";
-import { display, presentation } from "../../src/app/widgets/state";
+import { display, presentation } from "../../src/shared/presentation";
 import { apply, empty, patch, scene } from "../../src/shared/scene";
 import { calculator, request, scenario } from "../widgets";
 

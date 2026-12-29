@@ -11,6 +11,7 @@ import { customId, customTemplate } from "../shared/library/catalog";
 import { type Patch, patch } from "../shared/scene";
 import { voicePreferences } from "../shared/voice-settings";
 import { material, memoryCommand, thread } from "../shared/work";
+import { registerAgentTools } from "./agent-tools";
 import { registerBrowser } from "./browser";
 import { registerConversation } from "./conversation";
 import {
@@ -68,7 +69,8 @@ export const rpcContract = defineRpcContract({
 });
 
 export default function plugin(bb: BbPluginApi) {
-  const { read, state, commit, remove, changes } = sceneStore(bb.storage);
+  const store = sceneStore(bb.storage);
+  const { read, state, commit, remove, changes } = store;
   bb.events.on("thread.deleted", ({ thread }) => remove(thread.id));
   const work = createWork(bb);
   registerBrowser(bb, read);
@@ -106,6 +108,8 @@ export default function plugin(bb: BbPluginApi) {
     });
     return next;
   }
+
+  registerAgentTools(bb, store, work, library, write);
 
   // One watch per thread, shared by all visible panels. The first reply
   // settles the ticket. Late replies cannot complete a different request.
@@ -221,8 +225,13 @@ export default function plugin(bb: BbPluginApi) {
       },
     ],
     async run(argv, ctx) {
-      const threadId = thread.parse(ctx.threadId);
+      const worker = thread.parse(ctx.threadId);
+      const threadId = work.jobs.boardFor(worker);
       const [cmd, arg] = argv;
+      if (worker !== threadId && (cmd === "patch" || cmd === "remember"))
+        throw Error(
+          "Use native Flux tools with your active run ID for delegated writes.",
+        );
       if (cmd === "remember" && argv.length === 2) {
         const id = work.publish(
           threadId,

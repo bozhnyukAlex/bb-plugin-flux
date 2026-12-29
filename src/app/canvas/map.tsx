@@ -3,6 +3,7 @@ import { type RefObject, useId, useState } from "react";
 import { routeGraph } from "../../shared/layout/routing";
 import { frames } from "../../shared/organize";
 import type { Patch, Scene } from "../../shared/scene";
+import type { Activity } from "../../shared/work";
 import { AnnotationControls } from "../annotations/controls";
 import { AnnotationLayer } from "../annotations/overlay";
 import type { Ink } from "../annotations/use-annotations";
@@ -19,6 +20,8 @@ import { interactiveTarget, useGestures } from "./use-gestures";
 import { Wire } from "./wire";
 
 type Props = {
+  workers: Activity[];
+  showWork: () => void;
   ink: Ink;
   channel?: CanvasChannel;
   widgets: ReturnType<typeof useWidgets>;
@@ -37,6 +40,8 @@ type Props = {
 };
 
 export function MapView({
+  workers,
+  showWork,
   ink,
   channel,
   widgets,
@@ -109,6 +114,65 @@ export function MapView({
     covered,
   });
 
+  const areas = frames(nodes);
+  // A link or mark can be the only object changed in this step.
+  const targets = workers.map((t) => {
+    const ids = new Set(t.targets);
+    for (const a of ink.saved)
+      if (ids.has(a.id))
+        for (const p of a.parts) {
+          if (p.kind === "proposal") {
+            ids.add(p.from);
+            ids.add(p.to);
+          } else if (p.target) ids.add(p.target);
+        }
+    for (const link of s.links)
+      if (ids.has(link.id)) {
+        ids.add(link.from);
+        ids.add(link.to);
+      }
+    return { task: t, ids };
+  });
+  const activeNodes = new Set(targets.flatMap((t) => [...t.ids]));
+  function activity(ids: string[], width: number, x: number, y: number) {
+    const tasks = targets
+      .filter((t) => ids.some((id) => t.ids.has(id)))
+      .map((t) => t.task);
+    if (!tasks.length) return null;
+    const label = tasks
+      .map((t) => [t.title, t.step].filter(Boolean).join(" · "))
+      .join(" / ");
+    const size = Math.min(300, width);
+    const limit = Math.floor((size - 32) / 7.6);
+    return (
+      <g
+        data-decoration=""
+        data-worker={tasks[0].id}
+        transform={"translate(" + x + " " + y + ")"}
+        style={{ cursor: "pointer" }}
+        tabIndex={0}
+        role="button"
+        aria-label={label}
+        onClick={showWork}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") showWork();
+        }}
+      >
+        <title>{label}</title>
+        <rect
+          width={size}
+          height={24}
+          rx={12}
+          fill="#143a44"
+          stroke="#39757e"
+        />
+        <circle cx={13} cy={12} r={4} fill="#64efbc" />
+        <text x={25} y={16.5} fontSize={12.5} fill="#b7f5ea">
+          {label.length > limit ? label.slice(0, limit - 1) + "…" : label}
+        </text>
+      </g>
+    );
+  }
   const focus = selected ? byId.get(selected) : undefined;
   function routes(links: Scene["links"], items: typeof byId) {
     return links.map((l) => {
@@ -212,55 +276,81 @@ export function MapView({
               "translate(" + cam.x + " " + cam.y + ") scale(" + cam.k + ")"
             }
           >
-            {frames(nodes).map(({ name, x, y, width, height, items }) => (
-              <g key={name} data-area={name}>
-                <rect
-                  x={x}
-                  y={y}
-                  width={width}
-                  height={height}
-                  rx={18}
-                  fill="#65dbea"
-                  fillOpacity=".035"
-                  stroke="#68bdd2"
-                  strokeOpacity=".53"
-                  strokeWidth="1.5"
-                  pointerEvents="none"
-                />
-                <g
-                  transform={"translate(" + x + " " + y + ")"}
-                  data-frame={name}
-                  style={{ cursor: "grab" }}
-                  tabIndex={0}
-                  role="button"
-                  aria-label={"Focus group " + name}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ")
-                      camera.frame(items, play);
-                  }}
-                >
-                  <title>{name} · Drag to move, click to focus</title>
-                  <rect fill="transparent" width={width} height={42} />
-                  <path
-                    d="M17 15v14m5-14v14"
-                    stroke="#75dfdd"
-                    strokeWidth={2}
-                    strokeDasharray="2 4"
+            {areas.map(({ name, x, y, width, height, items }) => {
+              const badgeWidth = Math.min(300, width / 2);
+              const badge = activity(
+                items.map((n) => n.id),
+                badgeWidth,
+                x + width - badgeWidth - 12,
+                y + 10,
+              );
+              const limit = Math.max(
+                2,
+                Math.floor((width - 48 - (badge ? badgeWidth : 0)) / 10),
+              );
+              return (
+                <g key={name} data-area={name}>
+                  <rect
+                    x={x}
+                    y={y}
+                    width={width}
+                    height={height}
+                    rx={18}
+                    fill="#65dbea"
+                    fillOpacity=".035"
+                    stroke="#68bdd2"
+                    strokeOpacity=".53"
+                    strokeWidth="1.5"
+                    pointerEvents="none"
                   />
-                  <text
-                    x={34}
-                    y={28}
-                    fontSize={16}
-                    fontWeight={600}
-                    fill="#b9e8ef"
+                  <g
+                    transform={"translate(" + x + " " + y + ")"}
+                    data-frame={name}
+                    style={{ cursor: "grab" }}
+                    tabIndex={0}
+                    role="button"
+                    aria-label={"Focus group " + name}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ")
+                        camera.frame(items, play);
+                    }}
                   >
-                    {name.length > Math.floor((width - 48) / 10)
-                      ? name.slice(0, Math.floor((width - 48) / 10) - 1) + "…"
-                      : name}
-                  </text>
+                    <title>{name} · Drag to move, click to focus</title>
+                    <rect fill="transparent" width={width} height={42} />
+                    <path
+                      d="M17 15v14m5-14v14"
+                      stroke="#75dfdd"
+                      strokeWidth={2}
+                      strokeDasharray="2 4"
+                    />
+                    <text
+                      x={34}
+                      y={28}
+                      fontSize={16}
+                      fontWeight={600}
+                      fill="#b9e8ef"
+                    >
+                      {name.length > limit
+                        ? name.slice(0, limit - 1) + "…"
+                        : name}
+                    </text>
+                  </g>
+                  {badge}
                 </g>
-              </g>
-            ))}
+              );
+            })}
+            {nodes
+              .filter((n) => !n.group && activeNodes.has(n.id))
+              .map((n) => (
+                <g key={n.id}>
+                  {activity(
+                    [n.id],
+                    2 * halfWidth(n),
+                    n.x - halfWidth(n),
+                    n.y - halfHeight(n) - 29,
+                  )}
+                </g>
+              ))}
             {routes(s.links, byId)}
             {nodes.map((n) => {
               const count = counts.get(n.id);

@@ -1,5 +1,5 @@
-import type { Item, Link, WidgetNode } from "../../shared/scene";
-import type { Values } from "../../shared/widget";
+import type { Item, Link, WidgetNode } from "./scene";
+import type { Values } from "./widget";
 
 function operand(value: Values[string] | number) {
   if (typeof value === "number") return value;

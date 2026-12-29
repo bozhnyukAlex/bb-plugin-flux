@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import type { Projection } from "../edit";
-import { frames } from "../organize";
+import { frameBox, frames } from "../organize";
 import { type GraphEdit, type Item, placement, position } from "../scene";
 import { drawingId as id } from "../vector";
 import { bounds, type Box, labelSize } from "./geometry";
@@ -71,12 +71,7 @@ export function layoutPlan(
             !edit.nodes?.some((n) => n.group === f.name) &&
             !edit.move?.some((m) => view.nodes.get(m.id)?.group === f.name),
         )
-        .map((f) => ({
-          width: f.width,
-          height: f.height,
-          x: f.x + f.width / 2,
-          y: f.y + f.height / 2,
-        })),
+        .map(frameBox),
     ],
     ...(edit.groups ? { groups: edit.groups } : {}),
     nodes: [...nodes.values()].map((n) => {

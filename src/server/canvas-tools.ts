@@ -105,7 +105,7 @@ export function toolParameters(command: z.ZodType, live: boolean) {
   delete parameters.$schema;
   return parameters;
 }
-const descriptions: Record<keyof typeof editSchemas, string> = {
+export const descriptions: Record<keyof typeof editSchemas, string> = {
   organize:
     "Group or ungroup node ids using name, hide or show nodes or links by ids. reference [node ID] creates a second view in an optional named group. merge [anchor ID,second view ID] unites their groups at the anchor. Use linked views or set sameComponent=true only for explicitly confirmed duplicates. Matching labels alone are insufficient.",
   edit_graph:
@@ -113,14 +113,18 @@ const descriptions: Record<keyof typeof editSchemas, string> = {
   update_objects:
     "Change fields of existing IDs, keeping other properties. Use placement {relativeTo,side} or {x,y} to move. Supply chart values, fields or widget inputs only when requested. Use canvas inspect to check returned IDs.",
   annotate:
-    "Shared marks. Use temporary=true for explanations only. put groups=[one new drawing ID], parts=[marks]. Ring a node. arrow follows an existing directed link. proposal is a hypothetical link. note targets a node or link. For facts use source=node ID or memory:<materialId> and an exact quote with all numbers. Otherwise use empty source and quote. For edit use parts=[] and scalar changes like 0.color. Remove by group ID.",
+    "Shared marks. put groups=[one new drawing ID], parts=[marks]. Ring a node. arrow follows an existing directed link. proposal is a hypothetical link. note targets a node or link. For facts use source=node ID or memory:<materialId> and an exact quote with all numbers. Otherwise use empty source and quote. For edit use parts=[] and scalar changes like 0.color. Remove by group ID.",
   draw_vector:
-    "One shared illustration. Use temporary=true only for transient explanations. put groups=[new drawing ID], parts=[one vector]. Edit by group ID with parts=[] and scalar changes such as 0.scale or 0.layers.1.x. Inspect for indices. Use edit_graph for connected systems. " +
+    "One shared illustration. put groups=[new drawing ID], parts=[one vector]. Edit by group ID with parts=[] and scalar changes such as 0.scale or 0.layers.1.x. Inspect for indices. Use edit_graph for connected systems. " +
     drawingGuide,
 };
 const schemas = Object.entries(editSchemas).map(([name, schema]) => ({
   name,
-  description: descriptions[name as keyof typeof editSchemas],
+  description:
+    descriptions[name as keyof typeof editSchemas] +
+    (name === "annotate" || name === "draw_vector"
+      ? " Use temporary=true only for transient explanations."
+      : ""),
   live: toolParameters(schema, true),
   realtime: toolParameters(schema, false),
 }));

@@ -1,5 +1,5 @@
 import { experimental_useTabVisible, useRpc } from "@get-bb/plugin-sdk/app";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { rpcContract } from "../server";
 import type { HistoryStep } from "../server/history";
@@ -9,6 +9,7 @@ import { layoutPlan } from "../shared/layout/plan";
 import { builtins, type Template } from "../shared/library/catalog";
 import { instantiate } from "../shared/library/instantiate";
 import { empty, type Item } from "../shared/scene";
+import { mapView } from "../shared/view";
 import { useAnnotations } from "./annotations/use-annotations";
 import { MapView } from "./canvas/map";
 import type { Level } from "./canvas/use-camera";
@@ -18,7 +19,6 @@ import { Icon } from "./components/ui/icon";
 import { NodeGallery } from "./gallery";
 import { ConversationDock } from "./live/dock";
 import { useConversation } from "./live/use-conversation";
-import { mapView } from "./live/view";
 import { useScene } from "./use-scene";
 import { useSpeech } from "./use-speech";
 import { useVoice, VoiceControls } from "./voice/voice";
@@ -264,6 +264,8 @@ function Board({ threadId }: { threadId: string }) {
       <div className="flux-stage">
         {scene && (
           <MapView
+            workers={work.workers}
+            showWork={work.show}
             channel={call.canvas}
             widgets={widgets}
             fitRequest={fitRequest}
@@ -391,5 +393,26 @@ function Board({ threadId }: { threadId: string }) {
   );
 }
 export default function Panel({ threadId }: { threadId: string }) {
-  return <Board key={threadId} threadId={threadId} />;
+  return <Source key={threadId} threadId={threadId} />;
+}
+function Source({ threadId }: { threadId: string }) {
+  const rpc = useRpc<typeof rpcContract>();
+  const [board, setBoard] = useState<string>();
+  const [error, fail] = useState("");
+  useEffect(() => {
+    let current = true;
+    rpc.call("boardFor", threadId).then(
+      (id) => {
+        if (current) setBoard(id);
+      },
+      (e) => {
+        if (current) fail(String(e));
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [rpc, threadId]);
+  if (error) return <div role="alert">{error}</div>;
+  return board ? <Board threadId={board} /> : null;
 }

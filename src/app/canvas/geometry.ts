@@ -1,4 +1,5 @@
 import {
+  type Camera,
   halfHeight,
   halfWidth,
   type Point,
@@ -13,10 +14,11 @@ export {
   rowHeight,
   tableHeight,
   tableWidth,
+  type Camera,
   type Point,
   type Size,
 } from "../../shared/layout/geometry";
-export type Camera = Point & { k: number };
+
 export function fit(nodes: Item[], size: Size, routes?: Routes): Camera {
   if (!nodes.length) return { x: size.width / 2, y: size.height / 2, k: 1 };
   let x1 = Infinity,

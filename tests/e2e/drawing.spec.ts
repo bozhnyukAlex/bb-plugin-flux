@@ -254,6 +254,27 @@ async function openPair(
       peer,
       read,
       children,
+      async edit(index: number, run: string, rev: number, group: string) {
+        const signals = harness.inspection.realtimeSignals.length;
+        const { id: threadId, projectId } = children[index];
+        const from = await harness.behavior.callRpc("boardFor", threadId);
+        expect(from).toBe(process.env.BB_THREAD_ID);
+        await harness.behavior.callAgentTool(
+          "flux_edit_graph",
+          {
+            run,
+            rev,
+            group,
+            nodes: [
+              { id: "edge", template: "gateway", title: "Gateway" },
+              { id: "service", template: "service", title: group },
+            ],
+            links: [{ id: "route_" + group, from: "edge", to: "service" }],
+          },
+          { threadId, projectId },
+        );
+        broadcast(signals);
+      },
       async publish(index: number, run: string, final: boolean, title: string) {
         const signals = harness.inspection.realtimeSignals.length;
         await harness.behavior.callAgentTool(
@@ -497,7 +518,7 @@ async function openEmptyMap(page: Page, snapshots = false) {
       });
     if (method === "captureQueue")
       return route.fulfill({ json: { ok: true, result: [] } });
-    if (!method || !["read", "patch", "history"].includes(method))
+    if (!method || !["read", "patch", "history", "boardFor"].includes(method))
       return route.abort();
     const result = await harness.behavior.callRpc(
       method,
@@ -926,6 +947,83 @@ test("watch a Recovery thread and reuse sourced memory from another tab in a new
     expect(result.warnings?.join(" ")).not.toContain("overlaps label");
     await expect.poll(async () => (await read()).rev).toBe(before.rev + 1);
     await expect(peer.locator('[data-card="note"]')).toContainText("2 из 4");
+  } finally {
+    await dispose();
+  }
+});
+
+test("voice can inspect two native agent edits and cite interim evidence on the live canvas", async ({
+  page,
+}) => {
+  const { root, peer, children, read, edit, publish, dispose } = await openPair(
+    page,
+    { mode: "agents" },
+  );
+  try {
+    const { command, context, draw } = await call(page, true);
+    const launch = (name: string) =>
+      command({
+        action: "tasks",
+        request: name,
+        edit: { action: "start", prompt: name },
+      });
+    const [a, b] = await Promise.all([launch("auth"), launch("cache")]);
+    const i = children.findIndex((t) => t.title === "auth");
+    const start = (await read()).rev;
+    await Promise.all([
+      edit(i, a.run!, start, "auth"),
+      edit(1 - i, b.run!, start, "cache"),
+    ]);
+    await expect(root.locator("[data-worker]")).toHaveCount(2);
+    await root.locator("[data-worker]").first().click();
+    await expect(root.getByLabel("Map workspace")).toBeVisible();
+    await root.getByLabel("Close workspace").click();
+    await expect(peer.locator("[data-frame]")).toHaveCount(2);
+    await expect.poll(() => context().sceneRevision).toBe(start + 2);
+    await publish(i, a.run!, false, "Price sample");
+    await expect.poll(() => context().memory.count).toBe(1);
+    const id = context().memory.latest;
+    expect(context().tasks.active).toContainEqual(
+      expect.objectContaining({ title: "auth", materialId: id }),
+    );
+    expect(
+      JSON.stringify(
+        await command({ action: "inspect", targets: [], option: "" }),
+      ),
+    ).toContain("cache");
+    const evidence = await command({
+      action: "memory",
+      edit: { action: "read", id },
+    });
+    expect(evidence).toMatchObject({
+      body: "7 из 11",
+      items: [{ source: "Recovery sample", final: false }],
+    });
+    expect(
+      (
+        await draw(
+          "put",
+          ["explanation"],
+          [
+            {
+              kind: "note",
+              title: "Interim",
+              text: "7 из 11",
+              target: "model",
+              side: "auto",
+              source: "memory:" + id,
+              quote: "7 из 11",
+            },
+          ],
+        )
+      ).ok,
+    ).toBe(true);
+    await expect(root.locator("[data-card=note]")).toContainText("7 из 11");
+    await expect(peer.locator("[data-card=note]")).toHaveCount(0);
+    expect((await read()).rev).toBe(start + 2);
+    await publish(i, a.run!, true, "Price result");
+    await expect(root.locator("[data-worker]")).toHaveCount(1);
+    await expect(root.locator("[data-frame]")).toHaveCount(2);
   } finally {
     await dispose();
   }

@@ -1,15 +1,15 @@
 import { expect, test, vi } from "vitest";
 
 import { CanvasChannel } from "../../src/app/live/channel";
-import { mapView } from "../../src/app/live/view";
-import { presentation } from "../../src/app/widgets/state";
 import { canvasBridge, editorTools } from "../../src/server/canvas-tools";
 import { motionExamples } from "../../src/server/drawing-guide";
 import { drawingCommand, editParts } from "../../src/shared/annotations";
 import type { FromCanvas } from "../../src/shared/conversation";
 import { demo } from "../../src/shared/examples/demo";
 import { traffic } from "../../src/shared/examples/traffic";
+import { presentation } from "../../src/shared/presentation";
 import { apply, empty, type WidgetNode } from "../../src/shared/scene";
+import { mapView } from "../../src/shared/view";
 import { scenario } from "../widgets";
 
 test("the model sees the displayed level, excluding private fields, bound text and browser nodes", () => {
@@ -47,7 +47,6 @@ test("the model sees the displayed level, excluding private fields, bound text a
   const widgets = {
     ...presentation(scene.nodes, values),
     values,
-    update: vi.fn(),
   };
   expect(widgets.render(scene.nodes[1]).detail).toBe("private path");
   const map = mapView(scene, undefined, widgets);
@@ -104,7 +103,6 @@ test("inspect keeps geometry, chart facts and the tail of a long vector on large
   const map = mapView(large, undefined, {
     ...presentation(large.nodes, values),
     values,
-    update: vi.fn(),
   });
   const view = map.describe("p95");
   expect(JSON.stringify(view).length).toBeGreaterThan(56000);

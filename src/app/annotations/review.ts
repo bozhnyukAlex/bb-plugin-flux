@@ -1,6 +1,6 @@
 import type { Annotation, Part } from "../../shared/annotations";
+import { overlap } from "../../shared/layout/drawings";
 import type { Layer, Shape } from "../../shared/vector";
-import { overlap } from "./layout";
 
 // Only report objects which may hide each other. Backgrounds, strokes and
 // intentional highlights commonly intersect their subjects.

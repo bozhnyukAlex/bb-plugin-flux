@@ -6,13 +6,13 @@ import {
   rowHeight,
   widgetHeight,
 } from "../../shared/layout/widget";
+import { display } from "../../shared/presentation";
 import type { WidgetNode } from "../../shared/scene";
 import type { Control, Values } from "../../shared/widget";
 import { shorten } from "../canvas/labels";
 import { colors, ink } from "../canvas/palette";
 import { Tool } from "../components/tool";
 import { Button } from "../components/ui/button";
-import { display } from "./state";
 
 type Props = {
   node: WidgetNode;

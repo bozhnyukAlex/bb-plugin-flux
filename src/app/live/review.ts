@@ -1,6 +1,6 @@
 import { overlaps } from "../../shared/layout/geometry";
 import type { Patch } from "../../shared/scene";
-import type { MapData } from "./view";
+import type { MapData } from "../../shared/view";
 
 export function reviewLayout(view: MapData, patch: Patch) {
   const changes = new Set(

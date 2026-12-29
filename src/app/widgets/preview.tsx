@@ -1,10 +1,10 @@
 import { useState } from "react";
 
+import { display } from "../../shared/presentation";
 import type { WidgetNode } from "../../shared/scene";
 import type { Values } from "../../shared/widget";
 import { shorten } from "../canvas/labels";
 import { ink } from "../canvas/palette";
-import { display } from "./state";
 import { FieldIcon, WidgetPanel } from "./widget";
 
 // The grid is a list of buttons. A small illustration of the main control

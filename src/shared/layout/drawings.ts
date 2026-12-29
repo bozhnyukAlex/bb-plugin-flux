@@ -1,13 +1,13 @@
-import type { Annotation, Diagram, Part } from "../../shared/annotations";
-import type { Item } from "../../shared/scene";
+import type { Annotation, Diagram, Part } from "../annotations";
+import type { Item } from "../scene";
+import type { MapData } from "../view";
 import {
   type Camera,
   halfHeight,
   halfWidth,
   type Point,
   type Size,
-} from "../canvas/geometry";
-import type { MapData } from "../live/view";
+} from "./geometry";
 
 // Use graph depth for rows and stable block order within each row.
 // Back edges stay outside the columns, including a return to the first block.

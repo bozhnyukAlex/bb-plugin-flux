@@ -1,19 +1,12 @@
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { expect, test } from "vitest";
 
-import { mapView } from "../../src/app/live/view";
-import { presentation } from "../../src/app/widgets/state";
 import { prepare } from "../../src/server/editor";
 import { sceneStore } from "../../src/server/history";
 import { planEdit } from "../../src/shared/edit";
 import { frames } from "../../src/shared/organize";
-import {
-  apply,
-  empty,
-  type Item,
-  type Scene,
-  type WidgetNode,
-} from "../../src/shared/scene";
+import { apply, empty, type Item, type Scene } from "../../src/shared/scene";
+import { mapView } from "../../src/shared/view";
 
 const node = (id: string, x: number, group: string): Item => ({
   kind: "service",
@@ -25,12 +18,7 @@ const node = (id: string, x: number, group: string): Item => ({
   color: "ice",
 });
 function view(s: Scene) {
-  const values = (w: WidgetNode) => w.initial;
-  return mapView(s, undefined, {
-    ...presentation(s.nodes, values),
-    values,
-    update: () => {},
-  });
+  return mapView(s, undefined);
 }
 function plan(s: Scene, op: object) {
   const cmd = prepare("organize", op);

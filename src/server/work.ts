@@ -19,6 +19,7 @@ import {
 import { createTasks, taskMigrations } from "./tasks";
 
 export const workContract = {
+  boardFor: { input: thread, output: thread },
   tasks: { input: taskRequest, output: taskResult },
   workspace: { input: thread, output: workspace },
   candidates: {
@@ -236,7 +237,9 @@ export function createWork(bb: BbPluginApi) {
   return {
     read,
     publish,
+    jobs,
     rpc: {
+      boardFor: async (id: string) => jobs.boardFor(id),
       tasks: async (req: z.infer<typeof taskRequest>) =>
         req.command.action === "list"
           ? { tasks: (await activity(req.board)).tasks }

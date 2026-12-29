@@ -5,10 +5,11 @@ import type { rpcContract } from "../../server";
 import { type Part, presets } from "../../shared/annotations";
 import type { Command } from "../../shared/conversation";
 import { planEdit } from "../../shared/edit";
+import { diagramLayout } from "../../shared/layout/drawings";
 import { layoutPlan } from "../../shared/layout/plan";
 import type { Routes } from "../../shared/layout/routing";
 import type { Item, Scene } from "../../shared/scene";
-import { diagramLayout } from "../annotations/layout";
+import { type MapData, mapView } from "../../shared/view";
 import { reviewDrawing } from "../annotations/review";
 import type { Ink } from "../annotations/use-annotations";
 import { halfHeight, halfWidth } from "../canvas/geometry";
@@ -18,7 +19,6 @@ import { Tool } from "../components/tool";
 import type { useWidgets } from "../widgets/use-widgets";
 import type { CanvasChannel } from "./channel";
 import { reviewLayout, reviewRendered } from "./review";
-import { type MapData, mapView } from "./view";
 
 function artGeometry(part: Extract<Part, { kind: "vector" | "diagram" }>) {
   const { width, height } = part.kind === "vector" ? part : diagramLayout(part);

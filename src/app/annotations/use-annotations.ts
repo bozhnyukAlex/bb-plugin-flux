@@ -9,12 +9,12 @@ import {
   scenarioDefinition,
 } from "../../shared/annotations";
 import { planDrawings } from "../../shared/drawings";
+import { positionArt, type Viewport } from "../../shared/layout/drawings";
 import { apply, type Patch, type Scene } from "../../shared/scene";
+import type { MapData } from "../../shared/view";
 import type { Point } from "../canvas/geometry";
 import type { CanvasChannel } from "../live/channel";
-import type { MapData } from "../live/view";
 import type { useScene } from "../use-scene";
-import { positionArt, type Viewport } from "./layout";
 // A legal SVG path can consist of a move alone. Check new commands in the
 // browser that will animate them, without invalidating older saved scenes.
 function checkMotion(parts: Part[]) {

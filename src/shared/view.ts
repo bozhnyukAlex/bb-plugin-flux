@@ -1,16 +1,21 @@
-import { presets, vectorText } from "../../shared/annotations";
-import { bounds } from "../../shared/layout/geometry";
-import { routeGraph } from "../../shared/layout/routing";
-import type { Item, Scene, WidgetNode } from "../../shared/scene";
+import { presets, vectorText } from "./annotations";
 import {
+  bounds,
   type Camera,
   halfHeight,
   halfWidth,
   type Size,
-} from "../canvas/geometry";
-import type { useWidgets } from "../widgets/use-widgets";
-
-type Widgets = ReturnType<typeof useWidgets>;
+} from "./layout/geometry";
+import { routeGraph } from "./layout/routing";
+import { presentation } from "./presentation";
+import type { Item, Scene, WidgetNode } from "./scene";
+type Widgets = ReturnType<typeof presentation> & {
+  values: Parameters<typeof presentation>[1];
+};
+function defaults(scene: Scene) {
+  const values = (n: WidgetNode) => n.initial;
+  return { ...presentation(scene.nodes, values), values };
+}
 
 function scenario(n: WidgetNode, widgets: Widgets) {
   const buttons = presets(n);
@@ -43,7 +48,7 @@ function facts(n: Item) {
 export function mapView(
   scene: Scene,
   parent: string | undefined,
-  widgets: Widgets,
+  widgets: Widgets = defaults(scene),
 ) {
   const allowed = (n: Item) =>
     n.kind !== "browser" && !n.hidden && !widgets.hidden.has(n.id);

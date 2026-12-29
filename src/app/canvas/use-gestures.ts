@@ -36,7 +36,8 @@ type GestureOptions = {
   send: (patch: Patch) => Promise<void>;
 };
 
-export const interactiveTarget = "button,canvas,.flux-widget-body";
+export const interactiveTarget =
+  "button,canvas,.flux-widget-body,[data-worker]";
 
 const offset = (el: SVGSVGElement, p: { clientX: number; clientY: number }) => {
   const r = el.getBoundingClientRect();

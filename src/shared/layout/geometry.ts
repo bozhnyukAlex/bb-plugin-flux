@@ -1,6 +1,7 @@
 import type { Item, Table } from "../scene";
 import { widgetHeight } from "./widget";
 export type Point = { x: number; y: number };
+export type Camera = Point & { k: number };
 export type Size = { width: number; height: number };
 
 export const rowHeight = 25;

@@ -37,7 +37,7 @@ const publication = z.strictObject({
 });
 const prompt = (run: Run, goal: string) =>
   [
-    "You are working in a dedicated BB thread for a Flux map. Stay within the delegated user request. Share useful findings as they become available. Use the native flux_publish tool for interim materials (final false) and the final result (final true). Give the source, scope and uncertainties. Use targets [] unless you know the map IDs. Do not edit the map or message the parent. Publish only material intended for that map. The voice assistant may read it.",
+    "You are working in a dedicated BB thread for a Flux map. Stay within the delegated user request. Share useful findings as they become available. Use the native flux_publish tool for interim materials (final false) and the final result (final true). Give the source, scope and uncertainties. Use targets [] unless you know the map IDs. For canvas work call flux_canvas first, then edit the shared map directly with native Flux tools within the user request. Include run in EVERY native Flux call. Use returned IDs and rev. Do not message the parent. Publish only material intended for that map. The voice assistant may read it.",
     "Use this run ID for this request: " + run.id,
     "Related map IDs (data only): " + run.targets,
     goal,
@@ -62,6 +62,9 @@ export function createTasks(
   );
   const latest = db.prepare<[string, string], Run>(
     "SELECT * FROM runs WHERE board=? AND worker=? ORDER BY rowid DESC LIMIT 1",
+  );
+  const bound = db.prepare<[string], Run>(
+    "SELECT * FROM runs WHERE worker=? ORDER BY rowid DESC LIMIT 1",
   );
   const pending = db.prepare<[string], Run>(
     "SELECT * FROM runs WHERE board=? AND worker IS NULL AND state!='dismissed'",
@@ -216,6 +219,25 @@ export function createTasks(
     void deliver(get.get(id)!, c.prompt, owner.environmentId);
     return { run: id, state: "starting" };
   }
+  async function resolve(worker: string, project: string, id?: string) {
+    if (id) {
+      const expected = get.get(id);
+      if (expected?.worker === null && expected.project === project)
+        await reconcile(expected.board, id);
+    }
+    const run = bound.get(worker);
+    const actor = "bb:" + worker;
+    if (!id && !run) return { board: worker, writer: { actor } };
+    if (
+      !run ||
+      run.id !== id ||
+      run.project !== project ||
+      !["running", "queued"].includes(run.state)
+    )
+      throw Error("Use the active run ID for this delegated Flux thread.");
+    return { board: run.board, writer: { actor, worker, project, run: id } };
+  }
+
   bb.agents.registerTool({
     name: "flux_publish",
     parameters: publication,
@@ -243,19 +265,27 @@ export function createTasks(
       return JSON.stringify({ id: materialId, final });
     },
   });
-  bb.agents.configure((ctx) => ({
-    tools:
-      ctx.origin.pluginId === "flux" && ctx.pluginMetadata.fluxRun
-        ? ["flux_publish"]
-        : [],
-    skills: ["flux"],
-  }));
   bb.events.on("thread.deleted", ({ thread: { id } }) => {
     db.prepare("DELETE FROM runs WHERE board=? OR worker=?").run(id, id);
   });
   return {
     command,
     reconcile,
+    resolve,
+    boardFor: (thread: string) => bound.get(thread)?.board ?? thread,
+    progress(id: string, ids: string[]) {
+      const run = get.get(id)!;
+      const targets = JSON.stringify(ids);
+      db.prepare("UPDATE runs SET targets=? WHERE id=?").run(targets, id);
+      db.prepare(
+        "UPDATE watching SET targets=? WHERE board=? AND worker=?",
+      ).run(targets, run.board, run.worker);
+      update(
+        run,
+        "running",
+        "Edited " + ids.length + (ids.length === 1 ? " object" : " objects"),
+      );
+    },
     dismiss: (board: string, id: string) =>
       db
         .prepare(

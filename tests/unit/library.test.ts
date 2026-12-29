@@ -1,8 +1,6 @@
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { expect, test } from "vitest";
 
-import { mapView } from "../../src/app/live/view";
-import { presentation } from "../../src/app/widgets/state";
 import plugin from "../../src/server";
 import { planEdit } from "../../src/shared/edit";
 import { place } from "../../src/shared/layout/place";
@@ -19,14 +17,10 @@ import {
   type Scene,
   type WidgetNode,
 } from "../../src/shared/scene";
+import { mapView } from "../../src/shared/view";
 const get = (id: string) => builtins.find((t) => t.id === id)!;
 function projection(s: Scene) {
-  const values = (w: WidgetNode) => w.initial;
-  return mapView(s, undefined, {
-    ...presentation(s.nodes, values),
-    values,
-    update: () => {},
-  });
+  return mapView(s, undefined);
 }
 function insert(s: Scene, command: GraphEdit) {
   const view = projection(s);

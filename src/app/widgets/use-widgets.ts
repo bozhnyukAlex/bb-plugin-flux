@@ -1,8 +1,8 @@
 import { useMemo, useState } from "react";
 
+import { presentation } from "../../shared/presentation";
 import type { Item, WidgetNode } from "../../shared/scene";
 import type { Values } from "../../shared/widget";
-import { presentation } from "./state";
 
 type Session = { node: WidgetNode; values: Values };
 

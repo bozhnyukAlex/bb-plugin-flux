@@ -12,13 +12,13 @@ import {
 } from "../shared/library/catalog";
 import { captureTemplate } from "../shared/library/instantiate";
 import { color, type Item } from "../shared/scene";
+import type { MapData } from "../shared/view";
 import { Drawing } from "./canvas/drawing";
 import { Chart } from "./canvas/nodes/chart";
 import { Tile } from "./canvas/nodes/tile";
 import { colors } from "./canvas/palette";
 import { Button } from "./components/ui/button";
 import { FragmentPreview } from "./fragment-preview";
-import type { MapData } from "./live/view";
 import { WidgetDefaults, WidgetThumbnail } from "./widgets/preview";
 
 function Thumbnail({ entry, play }: { entry: Template; play: boolean }) {

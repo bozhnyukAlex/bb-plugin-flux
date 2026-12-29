@@ -11,6 +11,14 @@ export function groupBounds(nodes: Item[]) {
   const height = Math.max(...boxes.map((b) => b.y + b.height / 2)) + 20 - y;
   return { x, y, width, height };
 }
+export function frameBox({
+  x,
+  y,
+  width,
+  height,
+}: ReturnType<typeof groupBounds>) {
+  return { x: x + width / 2, y: y + height / 2, width, height };
+}
 export function frames(nodes: Item[]) {
   const groups = new Map<string, Item[]>();
   for (const n of nodes)

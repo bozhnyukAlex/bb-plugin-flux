@@ -2,6 +2,7 @@ import { isDeepStrictEqual as equal } from "node:util";
 
 import { fitGroup } from "../shared/layout/fit";
 import { bounds, overlaps } from "../shared/layout/geometry";
+import { frameBox, frames } from "../shared/organize";
 import { type Item, type Scene, scene } from "../shared/scene";
 
 type Entity = { id: string };
@@ -78,6 +79,35 @@ function avoidConcurrentOverlap(
     (n) => !existing.has(n.id) && automatic.has(n.id),
   );
   const occupied = live.filter((n) => !equal(before.get(n.id), n));
+  // Concurrent agents can place their areas in the same gap. Move a new
+  // automatic frame as a unit, including its header and interior whitespace.
+  for (const parent of new Set(additions.map((n) => n.parent))) {
+    const level = nodes.filter((n) => n.parent === parent);
+    const fresh = frames(additions.filter((n) => n.parent === parent));
+    for (const area of fresh) {
+      const fixed = level.filter((n) => !area.items.includes(n));
+      if (fixed.some((n) => n.group === area.name)) continue;
+      const others = frames(fixed);
+      const box = frameBox(area);
+      const collided =
+        others.some(
+          (f) =>
+            f.items.some((n) => occupied.includes(n)) &&
+            overlaps(box, frameBox(f)),
+        ) ||
+        fixed.some((n) => occupied.includes(n) && overlaps(box, bounds(n)));
+      if (!collided) continue;
+      const [moved] = fitGroup(
+        [{ id: area.name, ...box }],
+        [...others.map(frameBox), ...fixed.map(bounds)],
+        box,
+      );
+      for (const n of area.items) {
+        n.x += moved.x - box.x;
+        n.y += moved.y - box.y;
+      }
+    }
+  }
   for (const n of nodes) {
     const old = existing.get(n.id);
     if (old && equal(bounds(n), bounds(old))) continue;
@@ -106,8 +136,7 @@ function avoidConcurrentOverlap(
   }
 }
 
-// Validating the merged scene, rather than replaying cascading deletes on
-// live data, prevents removal of another author's new links or descendants.
+// Validate the merged scene to protect new links and descendants from stale deletes.
 export function reconcile(
   base: Scene,
   wanted: Scene,
