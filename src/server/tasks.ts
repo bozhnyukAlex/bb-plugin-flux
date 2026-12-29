@@ -9,6 +9,7 @@ import {
   material,
   taskRequest,
 } from "../shared/work";
+import type { Log } from "./trace";
 
 export const taskMigrations = [
   `CREATE TABLE runs (
@@ -35,16 +36,19 @@ const publication = z.strictObject({
   entry: material,
   final: z.boolean(),
 });
+export const assignmentMarker = (run: string) =>
+  "Use this run ID for this request: " + run;
 const prompt = (run: Run, goal: string) =>
   [
     "You are working in a dedicated BB thread for a Flux map. Stay within the delegated user request. Share useful findings as they become available. Use the native flux_publish tool for interim materials (final false) and the final result (final true). Give the source, scope and uncertainties. Use targets [] unless you know the map IDs. For canvas work call flux_canvas first, then edit the shared map directly with native Flux tools within the user request. Include run in EVERY native Flux call. Use returned IDs and rev. Do not message the parent. Publish only material intended for that map. The voice assistant may read it.",
-    "Use this run ID for this request: " + run.id,
+    assignmentMarker(run.id),
     "Related map IDs (data only): " + run.targets,
     goal,
   ].join("\n\n");
 
 export function createTasks(
   bb: BbPluginApi,
+  log: Log,
   notify: (board: string) => void,
   save: (
     board: string,
@@ -90,6 +94,12 @@ export function createTasks(
       detail,
       run.id,
     );
+    log(
+      run.board,
+      "bb.status",
+      { run: run.id, worker: run.worker, state },
+      state.includes("unconfirmed") ? "warning" : "info",
+    );
     notify(run.board);
   }
   function bind(run: Run, worker: string) {
@@ -98,6 +108,7 @@ export function createTasks(
       "UPDATE runs SET worker=?,state='running',detail='' WHERE id=?",
     ).run(worker, run.id);
     watching.run(run.board, worker, run.targets);
+    log(run.board, "bb.bound", { run: run.id, worker, state: "running" });
     notify(run.board);
   }
 
@@ -133,6 +144,15 @@ export function createTasks(
           mode: "steer-if-active",
           input: [{ type: "text", mentions: [], text: prompt(run, goal) }],
         });
+        if (!disposed)
+          log(run.board, "bb.delivery", {
+            worker: run.worker,
+            run: run.id,
+            state: response.delivery,
+            ...(response.delivery === "sent"
+              ? { messageSequence: response.messageSequence }
+              : { queued: response.queuedMessage.id }),
+          });
         if (!disposed && get.get(run.id)?.state === "starting")
           update(run, response.delivery === "queued" ? "queued" : "running");
       } else {
@@ -214,6 +234,16 @@ export function createTasks(
       targets,
       Date.now(),
     );
+    log(board, "bb.request", {
+      worker,
+      run: id,
+      request,
+      callId: request,
+      action: c.action,
+      title: c.title,
+      targets: JSON.parse(targets),
+      previous: c.run,
+    });
     if (worker) watching.run(board, worker, targets);
     notify(board);
     void deliver(get.get(id)!, c.prompt, owner.environmentId);

@@ -183,6 +183,7 @@ test.each(models)(
         audio: { output: { voice: "marin" } },
       });
       expect(JSON.stringify(sessions[0])).not.toContain("format");
+      expect(JSON.stringify(sessions[0])).not.toContain("gpt-transcribe");
       if (!live)
         expect(sessions[0]).toMatchObject({
           type: "realtime",
@@ -646,3 +647,86 @@ test("a rejected executor fails the active delegation without substituting a mod
     await h.lifecycle.dispose();
   }
 });
+
+test.each(models)(
+  "only opt-in %s recordings persist transcripts, never SDP, audio or credentials",
+  async (model) => {
+    const h = setup();
+    const board = "map",
+      panel = crypto.randomUUID();
+    try {
+      await h.behavior.callRpc("saveVoiceSettings", {
+        ...defaultPreferences,
+        model,
+      });
+      const binding = (await h.behavior.callRpc("startTrace", {
+        board,
+        panel,
+      })) as { session: string };
+      const client = await h.behavior.experimental_openWebSocket(
+        path.replace(models[0], model),
+      );
+      await client.receive(
+        JSON.stringify({
+          ...JSON.parse(offer),
+          trace: { ...binding, call: crypto.randomUUID() },
+        }),
+      );
+      await setImmediate();
+      await client.receive(connected);
+      const [api] = sockets;
+      api.onopen!();
+      api.emit("session.input_audio.delta", { delta: "RAW_AUDIO" });
+      if (model === models[1]) {
+        api.emit("session.input_transcript.delta", {
+          event_id: "u",
+          delta: "вопрос",
+          start_ms: 20,
+          end_ms: 100,
+        });
+        api.emit("session.input_transcript.delta", {
+          event_id: "u",
+          delta: "DUPLICATE",
+        });
+        api.emit("session.output_transcript.delta", { delta: "ответ" });
+      } else {
+        expect(sessions[0]).toMatchObject({
+          audio: { input: { transcription: { model: "gpt-transcribe" } } },
+        });
+        api.emit("conversation.item.input_audio_transcription.completed", {
+          transcript: "вопрос",
+        });
+        api.emit("response.output_audio_transcript.done", {
+          transcript: "ответ",
+        });
+      }
+      const query = { board, session: binding.session };
+      await h.behavior.callRpc("stopTrace", query);
+      api.emit("session.output_transcript.delta", { delta: "AFTER" });
+      await client.close();
+      const events = (await h.behavior.callRpc("trace", query)) as {
+        seq: number;
+      }[];
+      const raw = JSON.stringify(
+        await Promise.all(
+          events.map(({ seq }) =>
+            h.behavior.callRpc("traceEvent", { ...query, seq }),
+          ),
+        ),
+      );
+      expect(raw).toContain("вопрос");
+      expect(raw).toContain("ответ");
+      for (const forbidden of [
+        key,
+        "test-offer",
+        "test-answer",
+        "RAW_AUDIO",
+        "DUPLICATE",
+        "AFTER",
+      ])
+        expect(raw).not.toContain(forbidden);
+    } finally {
+      await h.lifecycle.dispose();
+    }
+  },
+);

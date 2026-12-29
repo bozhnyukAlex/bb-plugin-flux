@@ -1,0 +1,245 @@
+.flux-history {
+  position: relative;
+}
+.flux-history[data-recording="true"]::after {
+  content: "";
+  position: absolute;
+  right: 4px;
+  top: 3px;
+  border-radius: 50%;
+  width: 7px;
+  height: 7px;
+  background: #ff7468;
+  pointer-events: none;
+}
+.flux-sessions {
+  --edge: #283848;
+  --dim: #a1b3c6;
+  --mint: #65f4d0;
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  box-sizing: border-box;
+  width: min(460px, 94vw);
+  max-height: 92vh;
+  overflow: auto;
+  background: #111b26;
+  color: var(--foreground);
+  border: 1px solid var(--input);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: 0 12px 32px #0006;
+  line-height: 1.45;
+  color-scheme: dark;
+  container-type: inline-size;
+}
+.flux-sessions::backdrop {
+  background: #050a12ab;
+}
+.flux-sessions[data-view="true"] {
+  display: flex;
+  flex-direction: column;
+  width: min(1320px, 96vw);
+  height: 90vh;
+}
+.flux-sessions header,
+.flux-session,
+.flux-trace-filter,
+.flux-pictures,
+.flux-related,
+.flux-trace-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.flux-sessions header strong {
+  flex: 1;
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+.flux-sessions p {
+  color: var(--dim);
+  line-height: 1.55;
+  margin: 10px 0;
+  overflow-wrap: anywhere;
+}
+.flux-root .flux-record {
+  color: #081a19;
+  background: var(--mint);
+}
+.flux-root .flux-record:hover {
+  background: #aaf5e2;
+}
+.flux-session {
+  border-top: 1px solid var(--edge);
+  padding: 6px 0;
+}
+.flux-session button:first-child,
+.flux-events button {
+  text-align: left;
+  padding: 9px;
+  border-radius: 6px;
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  flex: 1;
+}
+.flux-sessions small,
+.flux-trace-filter span,
+.flux-trace-meta {
+  color: var(--dim);
+  font-size: 12px;
+}
+.flux-trace-filter {
+  margin: 12px 0;
+}
+.flux-trace-filter input,
+.flux-trace-filter select {
+  border: 1px solid var(--input);
+  border-radius: 6px;
+  padding: 6px 9px;
+  background: #0b1521;
+  min-width: 0;
+}
+.flux-trace-filter input {
+  flex: 1;
+  min-width: 100px;
+}
+.flux-timeline {
+  display: grid;
+  grid-template-columns: minmax(240px, 30%) minmax(0, 1fr);
+  gap: 16px;
+  min-height: 0;
+  flex: 1;
+}
+.flux-events,
+.flux-inspector {
+  min-width: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.flux-events {
+  border-radius: 9px;
+  border: 1px solid var(--edge);
+  background: #0d1620;
+}
+.flux-events button {
+  width: 100%;
+  border-bottom: 1px solid var(--edge);
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  padding: 11px;
+}
+.flux-events button b,
+.flux-events button small {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.flux-events button b {
+  text-transform: capitalize;
+  font-size: 13px;
+  font-weight: 550;
+}
+.flux-events time {
+  font:
+    11px ui-monospace,
+    monospace;
+  color: var(--dim);
+}
+.flux-events [aria-pressed="true"] {
+  background: #193433;
+  box-shadow: inset 3px 0 var(--mint);
+}
+.flux-events button[data-level="warning"] b,
+.flux-trace-meta b {
+  color: #ffc579;
+}
+.flux-events button[data-level="error"] b {
+  color: #ff968a;
+}
+.flux-inspector header {
+  position: sticky;
+  top: 0;
+  background: #111b26;
+  z-index: 1;
+}
+.flux-frame {
+  overflow: auto;
+  max-height: 52vh;
+  border: 1px solid var(--edge);
+  border-radius: 9px;
+}
+.flux-frame button {
+  width: 100%;
+  display: block;
+  cursor: zoom-in;
+}
+.flux-frame button[aria-pressed="true"] {
+  width: max-content;
+  cursor: zoom-out;
+}
+.flux-frame img {
+  display: block;
+  width: 100%;
+  max-width: none;
+}
+.flux-frame button[aria-pressed="true"] img {
+  width: auto;
+}
+.flux-inspector details {
+  margin-top: 12px;
+  border-top: 1px solid var(--edge);
+  padding-top: 12px;
+}
+.flux-inspector summary {
+  cursor: pointer;
+  color: var(--mint);
+}
+.flux-inspector pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: #0b1521;
+  padding: 12px;
+  font-size: 12px;
+}
+.flux-pictures,
+.flux-trace-meta:not(:empty) {
+  margin: 6px 0;
+}
+@container (max-width:680px) {
+  .flux-timeline {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(68px, 22%) 1fr;
+    gap: 8px;
+  }
+  .flux-trace-filter span {
+    display: none;
+  }
+  .flux-sessions header strong {
+    font-size: 13px;
+  }
+}
+.flux-transcript {
+  max-height: 30vh;
+  overflow: auto;
+  flex-shrink: 0;
+  margin-bottom: 12px;
+}
+.flux-transcript summary {
+  color: var(--mint);
+  cursor: pointer;
+}
+.flux-transcript button {
+  display: block;
+  text-align: left;
+  padding: 4px 8px;
+  overflow-wrap: anywhere;
+}
+.flux-transcript b {
+  color: var(--dim);
+  margin-right: 8px;
+}

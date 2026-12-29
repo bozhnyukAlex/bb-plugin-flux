@@ -6,6 +6,7 @@ import {
 } from "../../shared/conversation";
 import type { Positions } from "../../shared/layout/plan";
 import type { GraphEdit } from "../../shared/scene";
+import type { Emit } from "../../shared/trace";
 import { memorySource, type Rights, type Workspace } from "../../shared/work";
 
 type WorkCommand = Extract<
@@ -27,7 +28,8 @@ type View = {
   place?: (edit: GraphEdit) => Promise<Positions> | undefined;
   run: (
     command: Exclude<CanvasRequest["command"], WorkCommand>,
-    positions?: Positions,
+    positions: Positions | undefined,
+    id: string,
   ) => Result | Promise<Result>;
   pause: () => void;
   progress: (audible: boolean) => void;
@@ -59,6 +61,7 @@ export class CanvasChannel {
       rights: Rights;
       execute: (command: WorkCommand) => Promise<object>;
     },
+    private emit?: Emit,
   ) {}
 
   private workspace?: Workspace;
@@ -170,14 +173,22 @@ export class CanvasChannel {
     if (this.closed) return;
     this.loud = rms > 0.04 ? this.loud + 1 : 0;
     this.quiet = this.loud ? 0 : this.quiet + 1;
-    if (this.loud === 5 && !this.speaking) this.interrupt();
+    if (this.loud === 5 && !this.speaking) this.interrupt("microphone");
     if (this.quiet >= 24) this.speaking = false;
     this.view?.progress(output > 0.004);
   }
 
-  interrupt() {
+  interrupt(source = "provider") {
     if (this.closed || !this.view) return;
     if (!this.speaking) {
+      this.emit?.("interrupt", {
+        source,
+        target: this.pointing?.pointing,
+        part: this.pointing?.pointedPart,
+        selected: this.view.context.selected,
+        version: this.version,
+        commands: [...this.commits.keys()],
+      });
       this.finishCommit(false);
       this.speaking = true;
       this.referenced = this.pointing;
@@ -200,12 +211,21 @@ export class CanvasChannel {
   }
 
   confirm(id: string) {
+    if (this.commits.has(id))
+      this.emit?.("rendered", { id, version: this.version });
     this.commits.get(id)?.(true);
     this.commits.delete(id);
   }
 
   async dispatch({ id, version, command }: CanvasRequest) {
-    if (this.closed || this.seen.has(id)) return;
+    if (this.closed || this.seen.has(id)) {
+      this.emit?.(
+        "ignored",
+        { id, reason: this.closed ? "closed" : "duplicate" },
+        "warning",
+      );
+      return;
+    }
     this.seen.add(id);
     let text: string, image: string | undefined, advanced: number | undefined;
     try {
@@ -253,7 +273,7 @@ export class CanvasChannel {
         sceneRevision !== this.view.context.sceneRevision
       )
         throw Error("Stale layout. Inspect the new view.");
-      const operation = this.view.run(command, positions);
+      const operation = this.view.run(command, positions, id);
       const result = operation instanceof Promise ? await operation : operation;
       if (this.closed) return;
       if (result.commit) {

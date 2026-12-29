@@ -3,6 +3,7 @@ import { type RefObject, useId, useState } from "react";
 import { routeGraph } from "../../shared/layout/routing";
 import { frames } from "../../shared/organize";
 import type { Patch, Scene } from "../../shared/scene";
+import type { Emit } from "../../shared/trace";
 import type { Activity } from "../../shared/work";
 import { AnnotationControls } from "../annotations/controls";
 import { AnnotationLayer } from "../annotations/overlay";
@@ -11,6 +12,7 @@ import { BrowserWindow } from "../browser/browser-window";
 import { Tool } from "../components/tool";
 import type { CanvasChannel } from "../live/channel";
 import { guideOverlay, useGuide } from "../live/guide";
+import { useFrames } from "../trace/use-frames";
 import type { useWidgets } from "../widgets/use-widgets";
 import { Widget } from "../widgets/widget";
 import { halfHeight, halfWidth } from "./geometry";
@@ -22,6 +24,8 @@ import { Wire } from "./wire";
 type Props = {
   workers: Activity[];
   showWork: () => void;
+  emit?: Emit;
+  commandId?: string;
   ink: Ink;
   channel?: CanvasChannel;
   widgets: ReturnType<typeof useWidgets>;
@@ -42,6 +46,8 @@ type Props = {
 export function MapView({
   workers,
   showWork,
+  emit,
+  commandId,
   ink,
   channel,
   widgets,
@@ -173,6 +179,33 @@ export function MapView({
       </g>
     );
   }
+  useFrames(visibleTab && !covered ? emit : undefined, svg, commandId, {
+    rev: s.rev,
+    action: guide.guide?.action ?? (ink.temporary.length ? "Drawing" : "Map"),
+    target: [
+      ...new Set([
+        ...ink.temporary.map((d) => d.id),
+        ...(guide.guide?.targets ?? []),
+        ...(selected ? [selected] : []),
+      ]),
+    ].join(", "),
+    level: level.id,
+    selected,
+    play,
+    cam,
+    size: camera.size,
+    scenarios: ink.view.cases,
+    styles: emit ? widgets.styles() : undefined,
+    hidden: emit ? [...widgets.hidden] : undefined,
+    drawings: ink.temporary,
+    focus: ink.panel?.focus,
+    guide: guide.guide && {
+      action: guide.guide.action,
+      step: guide.guide.step,
+      paused: guide.guide.paused,
+      targets: guide.guide.targets,
+    },
+  });
   const focus = selected ? byId.get(selected) : undefined;
   function routes(links: Scene["links"], items: typeof byId) {
     return links.map((l) => {

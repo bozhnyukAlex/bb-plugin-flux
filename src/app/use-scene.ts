@@ -17,6 +17,7 @@ import type { rpcContract } from "../server";
 import type { BoardState, HistoryStep } from "../server/history";
 import { captureContract } from "../shared/capture";
 import { apply, type Patch, scene as sceneSchema } from "../shared/scene";
+import type { Emit } from "../shared/trace";
 import { renderFrame } from "./canvas/snapshot";
 
 type SceneOptions = {
@@ -24,6 +25,7 @@ type SceneOptions = {
   visible: boolean;
   svg: RefObject<SVGSVGElement | null>;
   onSay?: (text: string) => void;
+  emit?: Emit;
   report: (error: unknown) => void;
 };
 
@@ -41,6 +43,7 @@ export function useScene({
   visible,
   svg,
   onSay,
+  emit,
   report,
 }: SceneOptions) {
   const rpc = useRpc<typeof rpcContract>();
@@ -114,7 +117,30 @@ export function useScene({
     edit: Patch | HistoryStep["direction"],
     actor: "voice" | "user" = "user",
     target?: number,
+    commandId?: string,
   ) {
+    const operation = crypto.randomUUID();
+    emit?.("edit", {
+      id: commandId,
+      operation,
+      action: typeof edit === "string" ? edit : edit.move ? "move" : "patch",
+      actor,
+      revision: target,
+      ...(typeof edit === "string"
+        ? {}
+        : {
+            target: [
+              ...(edit.nodes ?? []),
+              ...(edit.links ?? []),
+              ...(edit.move ?? []),
+              ...(edit.addAnnotations ?? []),
+            ]
+              .map((item) => item.id)
+              .concat(edit.drop ?? [], edit.removeAnnotations ?? [])
+              .join(", "),
+          }),
+      base: typeof edit === "string" ? scene?.rev : edit.rev,
+    });
     const previous = pending.current;
     const request = (async () => {
       const current = previous ? await previous : scene;
@@ -122,22 +148,31 @@ export function useScene({
       if (edit === "undo" && !target && !current.canUndo) return current;
       if (edit === "redo" && !current.canRedo) return current;
       report("");
+      const started = performance.now();
       const next =
         typeof edit === "string"
           ? await rpc.call("history", {
               threadId,
+              operation,
               edit: {
                 rev: current.rev,
                 direction: edit,
                 ...(target ? { target } : {}),
               },
             })
-          : await rpc.call("patch", { threadId, edit, actor });
+          : await rpc.call("patch", { threadId, edit, actor, operation });
+      emit?.("acknowledged", {
+        operation,
+        rev: next.rev,
+        durationMs: Math.round(performance.now() - started),
+      });
       accept(next);
       return next;
     })()
       .catch(async (e) => {
+        emit?.("unconfirmed", { operation }, "warning");
         const current = await read().catch(report);
+        emit?.("reread", { operation, rev: current?.rev });
         // Confirm a lost reply only if the entire requested change is visible.
         if (
           typeof edit !== "string" &&
@@ -150,8 +185,10 @@ export function useScene({
           if (
             JSON.stringify(expected) ===
             JSON.stringify(sceneSchema.strip().parse(current))
-          )
+          ) {
+            emit?.("verified", { operation, rev: current.rev });
             return current;
+          }
         }
         report(e);
         return undefined;

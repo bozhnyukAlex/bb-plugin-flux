@@ -17,6 +17,7 @@ import {
   workspace,
 } from "../shared/work";
 import { createTasks, taskMigrations } from "./tasks";
+import type { Log } from "./trace";
 
 export const workContract = {
   boardFor: { input: thread, output: thread },
@@ -54,7 +55,7 @@ export const workMigrations = [
 ];
 
 type Watch = { worker: string; targets: string };
-export function createWork(bb: BbPluginApi) {
+export function createWork(bb: BbPluginApi, log: Log) {
   const db = bb.storage.database();
   const api = bb.sdk.threads;
   const notify = (board: string) => bb.realtime.publish("work:" + board, null);
@@ -105,6 +106,14 @@ export function createWork(bb: BbPluginApi) {
       "INSERT INTO materials(board,id,header,body,previous) VALUES (?,?,?,?,?)",
     ).run(board, id, JSON.stringify(h), body, entry.previous ?? null);
     // The run transition publishes after both the material and status are durable.
+    log(board, run ? "bb.published" : "memory.saved", {
+      materialId: id,
+      origin,
+      run,
+      final,
+      title: h.title,
+      worker: run ? author : undefined,
+    });
     if (!run) notify(board);
     return id;
   }
@@ -121,6 +130,12 @@ export function createWork(bb: BbPluginApi) {
         header: Heading = JSON.parse(row.header);
       // Page long tool results without truncating the stored material.
       const end = offset + 12000;
+      log(board, "memory.read", {
+        materialId: id,
+        run: header.run,
+        offset,
+        end: Math.min(end, row.body.length),
+      });
       return {
         items: [header],
         body: row.body.slice(offset, end),
@@ -179,8 +194,12 @@ export function createWork(bb: BbPluginApi) {
     for (const { board } of parents) notify(board);
   });
 
-  const jobs = createTasks(bb, notify, (board, worker, entry, run, final) =>
-    publish(board, worker, "agent", entry, run, final),
+  const jobs = createTasks(
+    bb,
+    log,
+    notify,
+    (board, worker, entry, run, final) =>
+      publish(board, worker, "agent", entry, run, final),
   );
   async function activity(board: string) {
     await jobs.reconcile(board);
@@ -289,6 +308,11 @@ export function createWork(bb: BbPluginApi) {
           );
         }
         notify(board);
+        log(board, "bb.watch", {
+          worker,
+          action: watch ? "watch" : "unwatch",
+          targets,
+        });
         return null;
       },
       remember: ({ board, entry }: { board: string; entry: Material }) =>
@@ -300,6 +324,7 @@ export function createWork(bb: BbPluginApi) {
         SELECT ? UNION ALL SELECT m.previous FROM materials m JOIN versions v ON m.id=v.id WHERE m.board=? AND m.previous IS NOT NULL)
         DELETE FROM materials WHERE board=? AND id IN (SELECT id FROM versions)`,
         ).run(id, board, board);
+        log(board, "memory.deleted", { materialId: id });
         notify(board);
         return null;
       },

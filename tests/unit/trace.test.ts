@@ -1,0 +1,230 @@
+import {
+  createFakePluginHost,
+  makeThreadResponse,
+} from "@get-bb/plugin-sdk/testing";
+import { expect, test } from "vitest";
+
+import plugin from "../../src/server";
+import { canvasBridge } from "../../src/server/canvas-tools";
+import { recording } from "../../src/shared/trace";
+
+test("session isolation, revisions, late frames, CLI pagination and cleanup", async () => {
+  const { bb, harness: h } = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+  });
+  plugin(bb);
+  const board = "map",
+    panel = crypto.randomUUID();
+  const rpc = h.behavior.callRpc;
+  const cli = async (...args: string[]) =>
+    (await h.behavior.runCli(args, { threadId: board })).stdout!;
+  try {
+    expect(JSON.parse(await cli("sessions"))).toEqual([]);
+    const r = recording.parse(await rpc("startTrace", { board, panel }));
+    const key = { board, session: r.session };
+    await expect(rpc("startTrace", { board, panel })).rejects.toThrow();
+    await expect(rpc("deleteTrace", key)).rejects.toThrow();
+    await expect(rpc("trace", { ...key, board: "wrong" })).rejects.toThrow();
+    const png = "iVBORw0KGgo=";
+    const frame = {
+      ...r,
+      name: "frame",
+      order: 1,
+      at: 1,
+      data: {},
+      level: "info",
+      png,
+    };
+    await rpc("record", { ...frame, panel: crypto.randomUUID() });
+    await rpc("record", frame);
+    const change = {
+      threadId: board,
+      edit: {
+        rev: 0,
+        nodes: [
+          {
+            id: "page",
+            kind: "browser",
+            title: "Web",
+            url: "https://private.example",
+            width: 800,
+            height: 640,
+            x: 0,
+            y: 0,
+            color: "ice",
+          },
+        ],
+      },
+    };
+    await rpc("patch", change);
+    await expect(rpc("patch", change)).rejects.toThrow();
+    expect(await cli("trace", r.session, "--image", "2")).toBe(png);
+    expect(await cli("trace", r.session, "--event", "3")).not.toContain(
+      "private.example",
+    );
+    expect(
+      JSON.parse(await cli("trace", r.session, "--errors")).events,
+    ).toMatchObject([{ seq: 4, name: "map.rejected" }]);
+    for (let order = 2; order <= 100; order++)
+      await rpc("record", { ...frame, order, png: undefined });
+    const first = JSON.parse(await cli("trace", r.session, "--json"));
+    expect(first.next).toBe(100);
+    expect(
+      JSON.parse(await cli("trace", r.session, "--after", "100")).events,
+    ).toHaveLength(3);
+    await rpc("stopTrace", key);
+    const second = recording.parse(await rpc("startTrace", { board, panel }));
+    await rpc("record", frame);
+    expect(await rpc("trace", { board, session: second.session })).toHaveLength(
+      1,
+    );
+    await rpc("deleteTrace", key);
+    await expect(rpc("traceImage", { ...key, seq: 2 })).rejects.toThrow();
+    await h.behavior.emitThreadEvent("thread.deleted", {
+      thread: makeThreadResponse({ id: board }),
+    });
+    expect(await rpc("sessions", board)).toEqual([]);
+  } finally {
+    await h.lifecycle.dispose();
+  }
+});
+
+test("tool IDs join responses to dispatch and warnings survive a successful result", async () => {
+  const rows: object[] = [];
+  let id = "";
+  const bridge = canvasBridge(
+    false,
+    "map",
+    (m) => {
+      if (m.type === "command") id = m.id;
+    },
+    () => {},
+    undefined,
+    true,
+    undefined,
+    (name, data, level) => rows.push({ name, data, level }),
+  );
+  bridge.view(1, "{}");
+  const response = { id: "r", status: "completed" };
+  bridge.event({ type: "response.created", response });
+  bridge.event({
+    type: "response.output_item.done",
+    response_id: "r",
+    item: {
+      type: "function_call",
+      name: "canvas",
+      call_id: "c",
+      arguments: JSON.stringify({ action: "fit", targets: [], option: "" }),
+    },
+  });
+  bridge.event({ type: "response.done", response });
+  expect(id).toBeTruthy();
+  bridge.result(id, JSON.stringify({ ok: true, warnings: ["overlap"] }));
+  await Promise.resolve();
+  expect(rows).toContainEqual(
+    expect.objectContaining({
+      name: "tool.dispatch",
+      data: expect.objectContaining({ response: "r", callId: "c", id }),
+    }),
+  );
+  expect(rows).toContainEqual(
+    expect.objectContaining({ name: "tool.result", level: "warning" }),
+  );
+});
+
+test("late BB publications remain discoverable by run without extending a stopped trace", async () => {
+  const board = "map",
+    worker = makeThreadResponse({
+      id: "agent",
+      parentThreadId: board,
+      originPluginId: "flux",
+    });
+  let prompt = "";
+  const { bb, harness: h } = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: {
+      threads: {
+        get: async ({ threadId }) => makeThreadResponse({ id: threadId }),
+        spawn: async (args) => {
+          prompt = String(args.prompt);
+          return worker;
+        },
+        events: {
+          list: async () =>
+            [prompt, "unrelated"].map((text, index) => ({
+              seq: index + 1,
+              type: "client/turn/requested" as const,
+              createdAt: 11 + index,
+              id: String(index),
+              threadId: worker.id,
+              scope: { kind: "thread" as const },
+              data: {
+                originPluginId: "flux",
+                requestId: index ? "other" : "req",
+                input: [{ type: "text" as const, text, mentions: [] }],
+                direction: "outbound" as const,
+                initiator: "user" as const,
+                source: "spawn" as const,
+                request: { method: "thread/start" as const, params: {} },
+                execution: {
+                  model: "test",
+                  serviceTier: "default",
+                  reasoningLevel: "high",
+                  permissionMode: "readonly" as const,
+                  source: "client/turn/requested" as const,
+                },
+                senderThreadId: board,
+                target: { kind: "thread-start" as const },
+              },
+            })),
+        },
+      },
+    },
+  });
+  plugin(bb);
+  try {
+    const rpc = h.behavior.callRpc;
+    const { session } = recording.parse(
+      await rpc("startTrace", { board, panel: crypto.randomUUID() }),
+    );
+    const { run } = (await rpc("tasks", {
+      board,
+      request: "abc",
+      command: { action: "start", prompt: "investigate" },
+    })) as { run: string };
+    await rpc("stopTrace", { board, session });
+    const before = await rpc("trace", { board, session });
+    await h.behavior.callAgentTool(
+      "flux_publish",
+      {
+        run,
+        final: true,
+        entry: {
+          title: "Final",
+          body: "sensitive",
+          source: "here",
+          targets: [],
+        },
+      },
+      { threadId: worker.id, projectId: worker.projectId },
+    );
+    expect(await rpc("trace", { board, session })).toEqual(before);
+    const result = await h.behavior.runCli(["trace", session, "--run", run], {
+      threadId: board,
+    });
+    expect(JSON.parse(result.stdout!)).toMatchObject({
+      state: "complete",
+      worker: "agent",
+      requests: [{ seq: 1, requestId: "req" }],
+      publications: [{ final: true }],
+    });
+    expect(result.stdout).not.toContain("sensitive");
+    await expect(
+      rpc("traceRun", { board: "another", session, run }),
+    ).rejects.toThrow();
+  } finally {
+    await h.lifecycle.dispose();
+  }
+});

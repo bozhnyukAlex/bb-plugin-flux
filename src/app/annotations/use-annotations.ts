@@ -11,6 +11,7 @@ import {
 import { planDrawings } from "../../shared/drawings";
 import { positionArt, type Viewport } from "../../shared/layout/drawings";
 import { apply, type Patch, type Scene } from "../../shared/scene";
+import type { Emit } from "../../shared/trace";
 import type { MapData } from "../../shared/view";
 import type { Point } from "../canvas/geometry";
 import type { CanvasChannel } from "../live/channel";
@@ -47,6 +48,7 @@ export function useAnnotations(
   view: MapData,
   channel: CanvasChannel | undefined,
   send: ReturnType<typeof useScene>["send"],
+  emit?: Emit,
 ) {
   const [ink, store] = useState<{
     owner?: CanvasChannel;
@@ -92,6 +94,7 @@ export function useAnnotations(
     viewport?: Viewport,
     graph?: Patch,
     material?: { id: string; body: string },
+    commandId?: string,
   ) {
     if (view.cases.some((c) => c.ambiguous))
       throw Error("Choose an unambiguous scenario.");
@@ -128,7 +131,9 @@ export function useAnnotations(
         : undefined;
     if (patch) {
       apply(scene, patch);
-      if (!(await send(patch, material ? "user" : "voice")))
+      if (
+        !(await send(patch, material ? "user" : "voice", undefined, commandId))
+      )
         throw Error("Map edit failed. Inspect the current map.");
     }
     if (commands.length) replace(result.temporary);
@@ -136,6 +141,7 @@ export function useAnnotations(
   }
   function move(a: Annotation, index: number, offset: Point, scale: number) {
     manual();
+    emit?.("drawing", { target: a.id, action: "move", index, offset, scale });
     const part = a.parts[index];
     const changed =
       part.kind === "vector" || part.kind === "diagram"

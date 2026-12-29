@@ -2,11 +2,12 @@ import { useMemo, useState } from "react";
 
 import { presentation } from "../../shared/presentation";
 import type { Item, WidgetNode } from "../../shared/scene";
+import type { Emit } from "../../shared/trace";
 import type { Values } from "../../shared/widget";
 
 type Session = { node: WidgetNode; values: Values };
 
-export function useWidgets(nodes: Item[]) {
+export function useWidgets(nodes: Item[], emit?: Emit) {
   const [edits, setEdits] = useState(new Map<string, Session>());
   // A scene read creates fresh objects even for an unrelated move. Keep input
   // across those reads, but never resurrect it after deletion or a form edit.
@@ -27,6 +28,11 @@ export function useWidgets(nodes: Item[]) {
       ...presentation(nodes, values),
       values,
       update(n: WidgetNode, change?: Values) {
+        emit?.("widget", {
+          target: n.id,
+          action: change ? "update" : "reset",
+          fields: change ? Object.keys(change) : [],
+        });
         setEdits((previous) => {
           const next = new Map(previous);
           if (change)
@@ -42,7 +48,7 @@ export function useWidgets(nodes: Item[]) {
         });
       },
     };
-  }, [nodes, current]);
+  }, [nodes, current, emit]);
 }
 
 export function definition(n: WidgetNode) {

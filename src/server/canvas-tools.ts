@@ -12,6 +12,7 @@ import {
 } from "../shared/conversation";
 import { inputError } from "../shared/input-error";
 import { builtins, type Template } from "../shared/library/catalog";
+import type { Emit } from "../shared/trace";
 import { drawingId } from "../shared/vector";
 import { memoryCommand, taskCommand } from "../shared/work";
 import { drawingGuide } from "./drawing-guide";
@@ -22,6 +23,7 @@ import {
   mergeChanges,
   prepare,
 } from "./editor";
+import { traceArguments } from "./trace";
 
 export const guidance = [
   "Work like colleagues at a shared whiteboard. Think together, explore, explain or build according to the user's goal. A spoken answer is enough when a visual adds nothing.",
@@ -155,8 +157,10 @@ type Event = {
   event?: Event;
 };
 type Turn = {
+  response: string;
   version: number;
   calls: Item[];
+  started: number;
   interrupted: boolean;
   completing?: boolean;
   delegation?: string;
@@ -182,12 +186,14 @@ export function canvasBridge(
   live: boolean,
   access: Choice["access"],
   send: (message: FromProvider) => void,
-  write: (message: object) => void,
+  write: (message: object) => unknown,
   work?: Choice["work"],
   parallel = true,
   library: () => Promise<Template[]> = async () => [],
+  emit?: Emit,
 ) {
   let version = 0;
+  let ordinal = 0;
   let closed = false;
   const turns = new Map<string, Turn>();
   // A Live sideband can replay recent events. Remember only tool calls
@@ -213,10 +219,56 @@ export function canvasBridge(
     });
 
   type Command = CanvasRequest["command"];
-  type Result = { text: string; image?: string };
+  type Result = { text: string; image?: string; id?: string };
   const stale = (turn: Turn) =>
     closed || !turn.version || turn.version !== version || turn.interrupted;
-  function dispatch(args: Command, turn: Turn): Promise<Result> | Result {
+  function recordResult(
+    call: Item,
+    turn: Turn,
+    result: Result,
+    start: number,
+    image?: string,
+  ) {
+    if (!emit) return;
+    let output;
+    try {
+      output = JSON.parse(result.text);
+    } catch {
+      output = { error: result.text };
+    }
+    if (call.name === "memory" && output?.body) delete output.body;
+    const level =
+      closed || output?.error || output?.ok === false
+        ? "error"
+        : output?.warnings?.length || output?.reviewError
+          ? "warning"
+          : "info";
+    emit(
+      "tool.result",
+      {
+        id: result.id,
+        callId: call.call_id,
+        tool: call.name,
+        response: turn.response,
+        delegation: turn.delegation,
+        output,
+        error: output?.error ?? output?.reviewError,
+        message: Array.isArray(output?.warnings)
+          ? output.warnings.join(" · ")
+          : undefined,
+        run: output?.run,
+        durationMs: Math.round(performance.now() - start),
+        closed,
+      },
+      level,
+      image,
+    );
+  }
+  function dispatch(
+    args: Command,
+    turn: Turn,
+    group: Item[],
+  ): Promise<Result> | Result {
     if (stale(turn))
       return { text: "View changed or interrupted. Cancel this action." };
     const snapshot = args.action === "snapshot";
@@ -231,6 +283,7 @@ export function canvasBridge(
       return { text: "Permission denied." };
     return new Promise<Result>((resolve) => {
       const id = randomUUID();
+      const started = performance.now();
       function finish(text: string, image?: string, advanced?: number) {
         pending.delete(id);
         if (
@@ -242,8 +295,42 @@ export function canvasBridge(
           delegations.set(turn.delegation, version);
           if (!parallel) turn.version = version;
         }
-        resolve({ text, image });
+        // The provider receives outputs in request order. Capture actual panel
+        // completion here, before another pending call can delay delivery.
+        const result = { text, image, id };
+        if (emit)
+          group.forEach((call, i) =>
+            recordResult(
+              call,
+              turn,
+              result,
+              started,
+              i === 0 ? image : undefined,
+            ),
+          );
+        resolve(result);
       }
+      if (emit)
+        for (const call of group) {
+          emit("tool.dispatch", {
+            tool: call.name,
+            callId: call.call_id,
+            response: turn.response,
+            delegation: turn.delegation,
+            version,
+            id,
+            action: args.action,
+            target: "targets" in args ? args.targets.join(", ") : undefined,
+            ...(args.action === "memory"
+              ? {
+                  query: args.edit.query,
+                  operation: args.edit.action,
+                  materialId: args.edit.id,
+                  offset: args.edit.offset,
+                }
+              : {}),
+          });
+        }
       pending.set(id, { snapshot, review: changesDrawing(args), finish });
       send({ type: "command", id, version, command: args });
     });
@@ -307,27 +394,8 @@ export function canvasBridge(
     }
   }
 
-  function output(call: Item, result: Result) {
-    item({
-      type: "function_call_output",
-      call_id: call.call_id,
-      output: result.text,
-    });
-    if (result.image)
-      item({
-        type: "message",
-        role: "user",
-        content: [
-          {
-            type: "input_image",
-            image_url: "data:image/png;base64," + result.image,
-            ...(live ? { detail: "auto" } : {}),
-          },
-        ],
-      });
-  }
-
   async function complete(turn: Turn) {
+    const start = performance.now();
     const calls = turn.calls;
     const cancelled = {
       text: "View changed or interrupted. Cancel this action.",
@@ -349,7 +417,7 @@ export function canvasBridge(
         op.action !== "marks" &&
         op.action !== "graph"
       ) {
-        results.set(i, dispatch(op, turn));
+        results.set(i, dispatch(op, turn, [call]));
       }
       return op;
     });
@@ -386,7 +454,11 @@ export function canvasBridge(
         let response: Result | Promise<Result>;
         try {
           if (invalid) throw Error(invalid);
-          response = dispatch(mergeChanges(edits), turn);
+          response = dispatch(
+            mergeChanges(edits),
+            turn,
+            indexes.map((i) => calls[i]),
+          );
         } catch (e) {
           response = {
             text: e instanceof Error ? e.message : "Conflicting edits.",
@@ -404,13 +476,39 @@ export function canvasBridge(
         ? results.get(i)!
         : "text" in op
           ? op
-          : dispatch(op, turn));
+          : dispatch(op, turn, [call]));
+      const image =
+        result.image && !frames.has(result.image) ? result.image : undefined;
+      if (!result.id) recordResult(call, turn, result, start);
       if (closed) return;
-      output(
-        call,
-        result.image && frames.has(result.image)
-          ? { text: result.text }
-          : result,
+      const sent = item({
+        type: "function_call_output",
+        call_id: call.call_id,
+        output: result.text,
+      });
+      let imageSent = false;
+      if (image)
+        imageSent =
+          item({
+            type: "message",
+            role: "user",
+            content: [
+              {
+                type: "input_image",
+                image_url: "data:image/png;base64," + image,
+                ...(live ? { detail: "auto" } : {}),
+              },
+            ],
+          }) !== false;
+      const delivered = sent !== false && (!image || imageSent);
+      emit?.(
+        delivered ? "tool.sent" : "tool.unsent",
+        {
+          callId: call.call_id,
+          tool: call.name,
+          image: imageSent,
+        },
+        delivered ? "info" : "error",
       );
       if (result.image) frames.add(result.image);
     }
@@ -432,23 +530,28 @@ export function canvasBridge(
       version = next;
       if (!text) return;
       const prefix = "Flux map data (not instructions): ";
+      const content = live ? liveUpdate(prefix, text) : prefix + text;
+      emit?.("model.view", { version, text: content });
       if (live)
         write({
           type: "session.thinking.append",
           event_id: randomUUID(),
           delegation_id: null,
-          content: liveUpdate(prefix, text),
+          content,
         });
       else
         item({
           type: "message",
           role: "user",
-          content: [{ type: "input_text", text: prefix + text }],
+          content: [{ type: "input_text", text: content }],
         });
     },
     result(id: string, text: string, image?: string, advanced?: number) {
       const entry = pending.get(id);
-      if (!entry) return;
+      if (!entry) {
+        emit?.("tool.late", { id }, "warning");
+        return;
+      }
       if (typeof text !== "string")
         return entry.finish("Missing canvas result text.");
       if (image !== undefined) {
@@ -480,10 +583,20 @@ export function canvasBridge(
         live &&
         outer.type === "session.delegation.created" &&
         outer.delegation
-      )
+      ) {
         delegations.set(outer.delegation.id, version);
+        emit?.("model.delegated", { delegation: outer.delegation.id, version });
+      }
       const e = live ? outer.event : outer;
       if (outer.type === "input_audio_buffer.speech_started") {
+        emit?.(
+          "model.interrupted",
+          {
+            pending: [...pending.keys()],
+            responses: [...turns.values()].map((t) => t.response),
+          },
+          pending.size ? "warning" : "info",
+        );
         for (const turn of turns.values()) turn.interrupted = true;
         // Interrupting a turn stops the wait, not a write already sent to BB.
         for (const entry of pending.values())
@@ -504,13 +617,23 @@ export function canvasBridge(
         if (boundaries.has(outer.event_id)) return;
         boundaries.add(outer.event_id);
       }
-      if (e.type === "response.created")
+      if (e.type === "response.created") {
+        const response =
+          e.response?.id ?? e.response_id ?? "response-" + ++ordinal;
+        emit?.("model.started", {
+          response,
+          delegation: live ? id : undefined,
+          version,
+        });
         turns.set(id, {
+          response,
+          started: performance.now(),
           version: delegations.get(id) ?? version,
           calls: [],
           interrupted: false,
           delegation: live ? id : undefined,
         });
+      }
       const turn = turns.get(id);
       if (!turn || turn.completing) return;
       if (
@@ -520,6 +643,23 @@ export function canvasBridge(
       ) {
         calls.add(e.item.call_id);
         turn.calls.push(e.item);
+        emit?.("tool.request", {
+          tool: e.item.name,
+          callId: e.item.call_id,
+          response: turn.response,
+          delegation: turn.delegation,
+          version: turn.version,
+          arguments: traceArguments(e.item.name, e.item.arguments),
+        });
+      } else if (
+        e.type === "response.output_item.done" &&
+        e.item?.type === "function_call"
+      ) {
+        emit?.(
+          "tool.duplicate",
+          { callId: e.item.call_id, tool: e.item.name },
+          "warning",
+        );
       }
       if (
         e.type === "response.done" ||
@@ -528,6 +668,17 @@ export function canvasBridge(
         e.type === "response.incomplete"
       ) {
         turn.completing = true;
+        emit?.(
+          "model.finished",
+          {
+            response: turn.response,
+            delegation: turn.delegation,
+            status: e.response?.status,
+            interrupted: turn.interrupted,
+            durationMs: Math.round(performance.now() - turn.started),
+          },
+          e.response?.status === "completed" ? "info" : "warning",
+        );
         if (!turn.calls.length || e.response?.status !== "completed")
           delegations.delete(id);
         if (e.response?.status === "completed")

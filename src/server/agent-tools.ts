@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
@@ -15,6 +17,7 @@ import { descriptions } from "./canvas-tools";
 import { type Change, editSchemas, lookup, prepare } from "./editor";
 import type { sceneStore, Writer } from "./history";
 import { changedIds } from "./reconcile";
+import { type createTrace, traceArguments } from "./trace";
 import type { createWork } from "./work";
 
 const scope = {
@@ -91,10 +94,74 @@ export function registerAgentTools(
   store: ReturnType<typeof sceneStore>,
   work: ReturnType<typeof createWork>,
   library: () => Promise<Template[]>,
-  write: (board: string, patch: Patch, writer: Writer) => Scene,
+  trace: ReturnType<typeof createTrace>,
+  write: (
+    board: string,
+    patch: Patch,
+    writer: Writer,
+    operation?: string,
+  ) => Scene,
 ) {
   const catalog = async () => [...builtins, ...(await library())];
   const { jobs } = work;
+
+  async function execute(
+    name: string,
+    ctx: { threadId: string; projectId: string },
+    { run, ...args }: { run?: string; level?: string },
+    handle: (
+      board: string,
+      writer: Writer,
+      operation?: string,
+    ) => Promise<object>,
+  ) {
+    const worker = ctx.threadId;
+    const tool = "flux_" + name;
+    const { board, writer } = await jobs
+      .resolve(worker, ctx.projectId, run)
+      .catch((error) => {
+        trace.log(
+          jobs.boardFor(worker),
+          "bb.toolRejected",
+          { worker, tool, error: error.message },
+          "error",
+        );
+        throw error;
+      });
+    const emit = trace.writer(board);
+    const operation = emit && randomUUID();
+    const meta = { tool, worker, run, operation };
+    const started = performance.now();
+    emit?.("bb.toolRequest", {
+      ...meta,
+      arguments: traceArguments(name, JSON.stringify(args)),
+    });
+    try {
+      const result = await handle(board, writer, operation);
+      emit?.("bb.toolResult", {
+        ...meta,
+        durationMs: Math.round(performance.now() - started),
+        rev: "rev" in result ? result.rev : undefined,
+        target:
+          "ids" in result && Array.isArray(result.ids)
+            ? result.ids.join(", ")
+            : undefined,
+        output: result,
+      });
+      return JSON.stringify(result);
+    } catch (error) {
+      emit?.(
+        "bb.toolResult",
+        {
+          ...meta,
+          durationMs: Math.round(performance.now() - started),
+          error: error instanceof Error ? error.message : "Tool failed",
+        },
+        "error",
+      );
+      throw error;
+    }
+  }
   bb.agents.registerTool({
     name: "flux_canvas",
     experimental_alwaysListed: true,
@@ -105,25 +172,27 @@ export function registerAgentTools(
       action: z.enum(["inspect", "search", "describe"]),
       option: z.string().optional(),
     }),
-    async execute({ run, level, action, option = "" }, ctx) {
-      const { board } = await jobs.resolve(ctx.threadId, ctx.projectId, run);
-      ctx.signal.throwIfAborted();
-      if (action !== "inspect")
-        return JSON.stringify(lookup(await catalog(), action, option));
-      const s = store.read(board);
-      const { view, saved } = projection(s, level);
-      const data = option
-        ? (view.inspect(option) ?? saved.find((a) => a.id === option))
-        : {
-            ...view.describe(),
-            drawings: saved.map(({ id, title, parts }) => ({
-              id,
-              title,
-              parts: parts.map((p) => p.kind),
-            })),
-          };
-      if (!data) throw Error("Unknown object on this level.");
-      return JSON.stringify({ board, rev: s.rev, ...data });
+    execute(input, ctx) {
+      const { level, action, option = "" } = input;
+      return execute("canvas", ctx, input, async (board) => {
+        ctx.signal.throwIfAborted();
+        if (action !== "inspect")
+          return lookup(await catalog(), action, option);
+        const s = store.read(board);
+        const { view, saved } = projection(s, level);
+        const data = option
+          ? (view.inspect(option) ?? saved.find((a) => a.id === option))
+          : {
+              ...view.describe(),
+              drawings: saved.map(({ id, title, parts }) => ({
+                id,
+                title,
+                parts: parts.map((p) => p.kind),
+              })),
+            };
+        if (!data) throw Error("Unknown object on this level.");
+        return { board, rev: s.rev, ...data };
+      });
     },
   });
   const persistent = { action: z.enum(["put", "edit", "remove"]) };
@@ -148,35 +217,33 @@ export function registerAgentTools(
         ...scope,
         ...schemas[name].shape,
       }),
-      async execute({ run, level, rev, ...args }, ctx) {
-        const { board, writer } = await jobs.resolve(
-          ctx.threadId,
-          ctx.projectId,
-          run,
-        );
-        const command = prepare(
-          name,
-          args,
-          name === "edit_graph" ? await catalog() : builtins,
-        );
-        ctx.signal.throwIfAborted();
-        const current = store.read(board);
-        const base = store.at(board, rev, current);
-        const patch = plan(base, level, command, (source, quote) =>
-          work.read(board, source.slice(7)).body.includes(quote),
-        );
-        const result = write(board, patch, writer);
-        const ids = changedIds(current, result);
-        if (run && ids.length) jobs.progress(run, ids);
-        const edited = new Set(ids);
-        const items = result.nodes
-          .filter((n) => edited.has(n.id))
-          .map(({ id, title, x, y, group }) => ({ id, title, x, y, group }));
-        return JSON.stringify({
-          rev: result.rev,
-          ids,
-          nodes: items,
-          links: result.links.filter((l) => edited.has(l.id)),
+      execute(input, ctx) {
+        const { run, level, rev, ...args } = input;
+        return execute(name, ctx, input, async (board, writer, operation) => {
+          const command = prepare(
+            name,
+            args,
+            name === "edit_graph" ? await catalog() : builtins,
+          );
+          ctx.signal.throwIfAborted();
+          const current = store.read(board);
+          const base = store.at(board, rev, current);
+          const patch = plan(base, level, command, (source, quote) =>
+            work.read(board, source.slice(7)).body.includes(quote),
+          );
+          const result = write(board, patch, writer, operation);
+          const ids = changedIds(current, result);
+          if (run && ids.length) jobs.progress(run, ids);
+          const edited = new Set(ids);
+          const items = result.nodes
+            .filter((n) => edited.has(n.id))
+            .map(({ id, title, x, y, group }) => ({ id, title, x, y, group }));
+          return {
+            rev: result.rev,
+            ids,
+            nodes: items,
+            links: result.links.filter((l) => edited.has(l.id)),
+          };
         });
       },
     });

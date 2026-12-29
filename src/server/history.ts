@@ -14,6 +14,7 @@ import {
   scene,
 } from "../shared/scene";
 import { changedIds, reconcile } from "./reconcile";
+import { traceMigrations } from "./trace";
 import { workMigrations } from "./work";
 
 export const historyStep = z.strictObject({
@@ -121,10 +122,7 @@ export function sceneStore(storage: BbPluginApi["storage"]) {
        PRIMARY KEY(thread, stack, rev)
      )`,
     ...workMigrations,
-    // Preserve the migration sequence already installed by feat/session-tracing.
-    "CREATE TABLE recordings (id TEXT PRIMARY KEY, board TEXT NOT NULL, started INTEGER NOT NULL, ended INTEGER, reason TEXT, bytes INTEGER NOT NULL DEFAULT 0, events INTEGER NOT NULL DEFAULT 0)",
-    "CREATE INDEX recordings_board ON recordings(board,started)",
-    "CREATE TABLE trace_events (session TEXT NOT NULL, seq INTEGER NOT NULL, at INTEGER NOT NULL, name TEXT NOT NULL, level TEXT NOT NULL, summary TEXT NOT NULL, worker TEXT, image INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(session,seq))",
+    ...traceMigrations,
     `CREATE TABLE changes (
       thread TEXT NOT NULL, rev INTEGER NOT NULL, actor TEXT NOT NULL, at INTEGER NOT NULL,
       inverse TEXT NOT NULL, PRIMARY KEY(thread,rev)

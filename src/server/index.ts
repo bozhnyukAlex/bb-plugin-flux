@@ -22,9 +22,11 @@ import {
   sceneStore,
   type Writer,
 } from "./history";
+import { createTrace, snapshot as mapSnapshot, traceContract } from "./trace";
 import { createWork, workContract } from "./work";
 export const rpcContract = defineRpcContract({
   ...workContract,
+  ...traceContract,
   ...captureContract,
   voiceSettings: {
     input: z.null(),
@@ -42,6 +44,7 @@ export const rpcContract = defineRpcContract({
   patch: {
     input: z.strictObject({
       threadId: thread,
+      operation: z.uuid().optional(),
       edit: patch,
       actor: z.enum(["voice", "user"]).optional(),
     }),
@@ -55,7 +58,11 @@ export const rpcContract = defineRpcContract({
     output: z.array(changeRow),
   },
   history: {
-    input: z.strictObject({ threadId: thread, edit: historyStep }),
+    input: z.strictObject({
+      threadId: thread,
+      operation: z.uuid().optional(),
+      edit: historyStep,
+    }),
     output: board,
   },
   frame: {
@@ -72,7 +79,8 @@ export default function plugin(bb: BbPluginApi) {
   const store = sceneStore(bb.storage);
   const { read, state, commit, remove, changes } = store;
   bb.events.on("thread.deleted", ({ thread }) => remove(thread.id));
-  const work = createWork(bb);
+  const trace = createTrace(bb, read);
+  const work = createWork(bb, trace.log);
   registerBrowser(bb, read);
   const kv = bb.storage.kv;
   const prefix = "template:";
@@ -83,12 +91,51 @@ export default function plugin(bb: BbPluginApi) {
       .filter((value) => value !== undefined)
       .map((value) => customTemplate.parse(value));
   }
-  const voice = registerConversation(bb, library);
+  const voice = registerConversation(bb, library, trace.writer);
 
   function write(
     threadId: string,
     edit: Patch | HistoryStep,
     writer: Writer = { actor: "user" },
+    source = "panel",
+    operation?: string,
+  ) {
+    const emit = trace.writer(threadId);
+    const meta = {
+      source,
+      actor: writer.actor,
+      worker: writer.worker,
+      run: writer.run,
+      target: "direction" in edit ? edit.target : undefined,
+      operation,
+      base: edit.rev,
+      direction: "direction" in edit ? edit.direction : undefined,
+    };
+    try {
+      const next = applyEdit(threadId, edit, writer);
+      if (emit)
+        emit(next.rev === edit.rev ? "map.unchanged" : "map.saved", {
+          ...meta,
+          rev: next.rev,
+          scene: mapSnapshot(next),
+        });
+      return next;
+    } catch (error) {
+      emit?.(
+        "map.rejected",
+        {
+          ...meta,
+          error: error instanceof Error ? error.message : "Invalid edit",
+        },
+        "error",
+      );
+      throw error;
+    }
+  }
+  function applyEdit(
+    threadId: string,
+    edit: Patch | HistoryStep,
+    writer: Writer,
   ) {
     if ("addAnnotations" in edit)
       for (const group of edit.addAnnotations ?? [])
@@ -109,7 +156,15 @@ export default function plugin(bb: BbPluginApi) {
     return next;
   }
 
-  registerAgentTools(bb, store, work, library, write);
+  registerAgentTools(
+    bb,
+    store,
+    work,
+    library,
+    trace,
+    (board, patch, writer, operation) =>
+      write(board, patch, writer, "agent", operation),
+  );
 
   // One watch per thread, shared by all visible panels. The first reply
   // settles the ticket. Late replies cannot complete a different request.
@@ -137,6 +192,7 @@ export default function plugin(bb: BbPluginApi) {
     });
   }
   bb.rpc.register(rpcContract, {
+    ...trace.rpc,
     ...work.rpc,
     ...voice,
     library,
@@ -155,9 +211,10 @@ export default function plugin(bb: BbPluginApi) {
     layout: async (input) => place(input),
     read: async (threadId) => state(threadId),
     changes: async ({ threadId, before }) => changes(threadId, before),
-    history: async ({ threadId, edit }) => write(threadId, edit),
-    patch: async ({ threadId, edit, actor }) =>
-      write(threadId, edit, { actor: actor ?? "user" }),
+    history: async ({ threadId, edit, operation }) =>
+      write(threadId, edit, undefined, "panel", operation),
+    patch: async ({ threadId, edit, actor, operation }) =>
+      write(threadId, edit, { actor: actor ?? "user" }, "panel", operation),
     captureQueue: async (threadId) => [...(panels.get(threadId)?.keys() ?? [])],
     frame: async ({ threadId, ticket, png }) => {
       const finish = panels.get(threadId)?.get(ticket);
@@ -192,6 +249,17 @@ export default function plugin(bb: BbPluginApi) {
     name: "flux",
     summary: "Manage the shared canvas for this thread. See the Flux skill.",
     commands: [
+      {
+        name: "sessions",
+        summary: "List recent diagnostic recordings for this map",
+        usage: "bb flux sessions",
+      },
+      {
+        name: "trace",
+        summary: "Inspect recorded Flux events and frames",
+        usage:
+          "bb flux trace ID [--json] [--errors] [--after SEQ] | --event SEQ | --image SEQ | --run RUN",
+      },
       {
         name: "remember",
         summary: "Store a sourced material outside map history",
@@ -232,6 +300,8 @@ export default function plugin(bb: BbPluginApi) {
         throw Error(
           "Use native Flux tools with your active run ID for delegated writes.",
         );
+      if (cmd === "sessions" || cmd === "trace")
+        return { exitCode: 0, stdout: await trace.cli(threadId, argv) };
       if (cmd === "remember" && argv.length === 2) {
         const id = work.publish(
           threadId,
@@ -266,12 +336,21 @@ export default function plugin(bb: BbPluginApi) {
           };
         return { exitCode: 0, stdout: JSON.stringify(result) };
       }
-      if (cmd === "read" && argv.length === 1)
-        return { exitCode: 0, stdout: JSON.stringify(read(threadId)) };
+      if (cmd === "read" && argv.length === 1) {
+        const scene = read(threadId);
+        trace.log(threadId, "map.read", { source: "cli", rev: scene.rev });
+        return { exitCode: 0, stdout: JSON.stringify(scene) };
+      }
       if (cmd === "patch" && argv.length === 2) {
-        const s = write(threadId, patch.parse(JSON.parse(arg)), {
-          actor: "bb:" + threadId,
-        });
+        const s = write(
+          threadId,
+          patch.parse(JSON.parse(arg)),
+          {
+            actor: "bb:" + threadId,
+          },
+          "cli",
+          randomUUID(),
+        );
         return {
           exitCode: 0,
           stdout: JSON.stringify({
@@ -281,8 +360,28 @@ export default function plugin(bb: BbPluginApi) {
           }),
         };
       }
-      if (cmd === "snapshot" && argv.length === 1)
-        return { exitCode: 0, stdout: await snapshot(threadId, ctx.signal) };
+      if (cmd === "snapshot" && argv.length === 1) {
+        const emit = trace.writer(threadId);
+        const start = performance.now();
+        try {
+          const png = await snapshot(threadId, ctx.signal);
+          emit?.("map.snapshot", {
+            source: "cli",
+            durationMs: Math.round(performance.now() - start),
+          });
+          return { exitCode: 0, stdout: png };
+        } catch (e) {
+          emit?.(
+            "map.snapshotFailed",
+            {
+              source: "cli",
+              durationMs: Math.round(performance.now() - start),
+            },
+            "error",
+          );
+          throw e;
+        }
+      }
       return {
         exitCode: 1,
         stderr: "bb flux read | patch '<JSON>' | snapshot | vector [id]",

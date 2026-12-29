@@ -19,6 +19,8 @@ import { Icon } from "./components/ui/icon";
 import { NodeGallery } from "./gallery";
 import { ConversationDock } from "./live/dock";
 import { useConversation } from "./live/use-conversation";
+import { Sessions } from "./trace/sessions";
+import { useTrace } from "./trace/use-trace";
 import { useScene } from "./use-scene";
 import { useSpeech } from "./use-speech";
 import { useVoice, VoiceControls } from "./voice/voice";
@@ -42,25 +44,34 @@ function Board({ threadId }: { threadId: string }) {
     (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
     [],
   );
-  const call = useConversation(visible, threadId);
-  const speech = useSpeech(report);
-  const voice = useVoice(threadId, visible, report);
+  const trace = useTrace(threadId, report);
+  const call = useConversation(visible, threadId, trace);
+  const speech = useSpeech(report, trace.emit);
+  const voice = useVoice(threadId, visible, report, trace.emit);
   const { scene, connected, send } = useScene({
     threadId,
     visible,
     svg,
+    emit: trace.emit,
     onSay(text) {
       voice.notify({ title: "Agent", detail: text });
       if (!voice.listening && !call.active) speech.announce?.(text);
     },
     report,
   });
-  const widgets = useWidgets(scene?.nodes ?? []);
+  const widgets = useWidgets(scene?.nodes ?? [], trace.emit);
 
   const rpc = useRpc<typeof rpcContract>();
   const base = scene ?? empty;
   const view = mapView(base, level.id, widgets);
-  const ink = useAnnotations(base, level.id ?? "", view, call.canvas, send);
+  const ink = useAnnotations(
+    base,
+    level.id ?? "",
+    view,
+    call.canvas,
+    send,
+    trace.emit,
+  );
   function step(direction: HistoryStep["direction"]) {
     host.current?.focus({ preventScroll: true });
     void send(direction);
@@ -111,6 +122,7 @@ function Board({ threadId }: { threadId: string }) {
     if (await send({ rev: scene.rev, nodes: [next] })) choose(undefined);
   }
   function navigate(to: Level) {
+    trace.emit?.("navigate", { target: to.id ?? "root", from: level.id });
     select(undefined);
     setLevel({
       ...to,
@@ -151,6 +163,7 @@ function Board({ threadId }: { threadId: string }) {
       tabIndex={-1}
       onKeyDownCapture={(e) => {
         if (
+          (e.target as Element).closest(".flux-sessions") ||
           !visible ||
           sample ||
           e.defaultPrevented ||
@@ -208,6 +221,7 @@ function Board({ threadId }: { threadId: string }) {
                 : "Connecting to BB…"}
           </small>
         </div>
+        <Sessions trace={trace} calling={call.active} />
         {!sample && (
           <>
             {work.trigger}
@@ -266,6 +280,8 @@ function Board({ threadId }: { threadId: string }) {
           <MapView
             workers={work.workers}
             showWork={work.show}
+            emit={trace.emit}
+            commandId={call.commandId}
             channel={call.canvas}
             widgets={widgets}
             fitRequest={fitRequest}

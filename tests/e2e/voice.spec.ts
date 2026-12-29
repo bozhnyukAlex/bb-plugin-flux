@@ -46,6 +46,13 @@ async function openFlux(
     "saveVoiceSettings",
     "captureQueue",
     "boardFor",
+    "startTrace",
+    "sessions",
+    "stopTrace",
+    "record",
+    "trace",
+    "traceEvent",
+    "traceImage",
   ]) {
     await page.route("**/plugins/flux/rpc/" + method, async (route) => {
       const result = await harness.behavior.callRpc(
@@ -138,6 +145,10 @@ test("keeps the original target, focus and fullscreen when BB queues a request",
   const url = page.url();
   const threadId = process.env.BB_THREAD_ID!;
   const text = "Добавь кеш на пять минут";
+  await root.getByLabel("Sessions", { exact: true }).click();
+  await root.getByText("Start recording").click();
+  await expect(root.getByText("Stop recording")).toBeVisible();
+  await root.getByLabel("Close sessions").click();
   let uploads = 0;
   const messages: unknown[] = [];
   await page.route("**/system/voice-transcription", (route) => {
@@ -185,6 +196,14 @@ test("keeps the original target, focus and fullscreen when BB queues a request",
   expect(await root.evaluate((el) => document.fullscreenElement === el)).toBe(
     true,
   );
+  await root.getByLabel("Sessions · recording").click();
+  const dialog = root.getByRole("dialog", { name: "Sessions" });
+  await dialog.getByText("Stop recording").click();
+  await dialog.getByText(/Stopped ·/).click();
+  await dialog.getByLabel("Filter events").selectOption("Voice");
+  await dialog.getByText("Transcript", { exact: true }).click();
+  await expect(dialog.locator(".flux-transcript")).toContainText(text);
+  await expect(dialog.locator(".flux-events")).toContainText("queued");
 });
 
 test("cancel releases the microphone and an empty transcript never sends", async ({

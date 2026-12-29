@@ -116,7 +116,7 @@ export type FromCanvas =
       text: string;
       image?: string;
     }
-  | { type: "offer"; sdp: string }
+  | { type: "offer"; sdp: string; trace?: import("./trace").CallTrace }
   | { type: "connected" }
   | { type: "activity" }
   | { type: "end" };

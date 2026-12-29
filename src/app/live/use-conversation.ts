@@ -15,7 +15,9 @@ import {
   type FromCanvas,
   type FromProvider,
 } from "../../shared/conversation";
+import type { Emit } from "../../shared/trace";
 import type { Activity } from "../../shared/work";
+import type { Trace } from "../trace/use-trace";
 import { openAudio } from "./audio";
 import { CanvasChannel } from "./channel";
 
@@ -50,13 +52,14 @@ function endpoint(id: string, choice: Choice) {
 }
 
 type Call = {
+  emit?: Emit;
   controller: AbortController;
   audio?: Awaited<ReturnType<typeof openAudio>>;
   muted: boolean;
   canvas?: CanvasChannel;
 };
 
-export function useConversation(visible: boolean, board: string) {
+export function useConversation(visible: boolean, board: string, trace: Trace) {
   const rpc = useRpc<typeof rpcContract>();
   const pluginId = experimental_usePluginId();
   const current = useRef<Call | null>(null);
@@ -78,8 +81,10 @@ export function useConversation(visible: boolean, board: string) {
   const stop = useCallback((message = "") => {
     const call = current.current;
     current.current = null;
+    call?.emit?.("ended", { message }, message ? "error" : "info");
     call?.canvas?.close();
     setCanvas(undefined);
+    setCommandIds([]);
     call?.controller.abort();
     level.current = 0;
     setMuted(false);
@@ -108,6 +113,16 @@ export function useConversation(visible: boolean, board: string) {
   async function start(choice: Choice) {
     if (current.current || !visible || document.hidden) return;
     const call: Call = { controller: new AbortController(), muted: false };
+    const binding = trace.recording && {
+      ...trace.recording,
+      call: crypto.randomUUID(),
+    };
+    const record = trace.emit;
+    if (binding && record)
+      call.emit = (name, data, level, png) =>
+        record(name, { ...data, call: binding.call }, level, png);
+    const startTime = performance.now();
+    call.emit?.("microphone", choice);
     current.current = call;
     setError("");
     setPhase("microphone");
@@ -121,6 +136,9 @@ export function useConversation(visible: boolean, board: string) {
     try {
       const audio = await openAudio(signal, fail);
       signal.throwIfAborted();
+      call.emit?.("connecting", {
+        durationMs: Math.round(performance.now() - startTime),
+      });
       call.audio = audio;
       setPhase("connecting");
       const ws = new WebSocket(endpoint(pluginId, choice));
@@ -131,6 +149,12 @@ export function useConversation(visible: boolean, board: string) {
 
       function send(data: FromCanvas) {
         if (ws.readyState !== WebSocket.OPEN) return;
+        if (data.type === "result")
+          call.emit?.("result", {
+            id: data.id,
+            advanced: data.advanced,
+            image: !!data.image,
+          });
         ws.send(JSON.stringify(data));
       }
       signal.addEventListener(
@@ -145,6 +169,11 @@ export function useConversation(visible: boolean, board: string) {
       const { peer, events } = audio;
       peer.onconnectionstatechange = () => {
         if (signal.aborted) return;
+        call.emit?.(
+          "connection",
+          { state: peer.connectionState },
+          peer.connectionState === "disconnected" ? "warning" : "info",
+        );
         if (
           peer.connectionState === "failed" ||
           peer.connectionState === "closed"
@@ -158,7 +187,7 @@ export function useConversation(visible: boolean, board: string) {
       ws.onopen = () => {
         void audio
           .offer()
-          .then((sdp) => send({ type: "offer", sdp }))
+          .then((sdp) => send({ type: "offer", sdp, trace: binding }))
           .catch(() => fail("Could not prepare WebRTC audio."));
       };
       events.onopen = () => send({ type: "connected" });
@@ -175,8 +204,12 @@ export function useConversation(visible: boolean, board: string) {
             case "ready": {
               clearTimeout(timeout);
               ready = true;
+              call.emit?.("ready", {
+                durationMs: Math.round(performance.now() - startTime),
+              });
               audio.mute(false);
               let lastActivity = -Infinity;
+              let playback = 0;
               audio.monitor((input, output) => {
                 if (peer.connectionState !== "connected") return;
                 call.canvas?.frame(input, output);
@@ -184,6 +217,16 @@ export function useConversation(visible: boolean, board: string) {
                 const audible = speaking ? quiet < 13 : quiet === 0;
                 if (speaking !== audible) {
                   speaking = audible;
+                  if (audible) playback = performance.now();
+                  call.emit?.(
+                    "playback",
+                    audible
+                      ? { state: "started" }
+                      : {
+                          state: "stopped",
+                          durationMs: Math.round(performance.now() - playback),
+                        },
+                  );
                   setPhase(audible ? "speaking" : "listening");
                 }
                 level.current = speaking ? output : input;
@@ -221,6 +264,7 @@ export function useConversation(visible: boolean, board: string) {
                         },
                       }
                     : undefined,
+                  call.emit,
                 );
                 setCanvas(call.canvas);
               }
@@ -229,6 +273,11 @@ export function useConversation(visible: boolean, board: string) {
               break;
             }
             case "command":
+              call.emit?.("command", {
+                id: event.id,
+                version: event.version,
+                action: event.command.action,
+              });
               void call.canvas?.dispatch(event);
               break;
             case "interrupt":
@@ -258,11 +307,13 @@ export function useConversation(visible: boolean, board: string) {
     const call = current.current;
     if (!call?.audio) return;
     call.muted = !call.muted;
+    call.emit?.("mute", { state: call.muted ? "muted" : "live" });
     call.audio.mute(call.muted);
     setMuted(call.muted);
   }
   return {
     phase,
+    commandId: commandIds.at(-1),
     canvas,
     active: phase !== "off",
     level,

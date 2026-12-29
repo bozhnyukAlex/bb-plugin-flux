@@ -240,7 +240,7 @@ export function useGuide({
         if (plan.nodes.some((n) => !n.at || "relativeTo" in n.at))
           return rpc.call("layout", plan);
       },
-      run(command, positions) {
+      run(command, positions, commandId) {
         const map = () => {
           if (!svg.current) throw Error("Map unavailable.");
           return svg.current;
@@ -255,37 +255,39 @@ export function useGuide({
             command.action === "graph"
               ? (command.marks ?? [])
               : [command.edit, ...(command.more ?? [])];
-          return ink.commit(marks, camera, patch).then((groups) => {
-            show(undefined);
-            if (
-              !patch &&
-              marks.some(
-                (m) => m.action === "clear" || m.action === "remove",
-              ) &&
-              marks.every(
-                (m) =>
-                  m.action === "clear" ||
-                  m.groups.every((id) =>
-                    ink.temporary.some((a) => a.id === id),
-                  ),
+          return ink
+            .commit(marks, camera, patch, undefined, commandId)
+            .then((groups) => {
+              show(undefined);
+              if (
+                !patch &&
+                marks.some(
+                  (m) => m.action === "clear" || m.action === "remove",
+                ) &&
+                marks.every(
+                  (m) =>
+                    m.action === "clear" ||
+                    m.groups.every((id) =>
+                      ink.temporary.some((a) => a.id === id),
+                    ),
+                )
               )
-            )
-              channel.invalidate();
-            return {
-              commit: true,
-              navigate: true,
-              review: () => [
-                ...(patch
-                  ? [
-                      ...reviewLayout(latest.current, patch),
-                      ...reviewRendered(map(), patch),
-                    ]
-                  : []),
-                ...groups.flatMap((g) => reviewDrawing(map(), g)),
-              ],
-              image,
-            };
-          });
+                channel.invalidate();
+              return {
+                commit: true,
+                navigate: true,
+                review: () => [
+                  ...(patch
+                    ? [
+                        ...reviewLayout(latest.current, patch),
+                        ...reviewRendered(map(), patch),
+                      ]
+                    : []),
+                  ...groups.flatMap((g) => reviewDrawing(map(), g)),
+                ],
+                image,
+              };
+            });
         }
         const { action, targets, option } = command;
         const id = targets[0],

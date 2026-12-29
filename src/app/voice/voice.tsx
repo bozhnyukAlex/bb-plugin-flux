@@ -1,6 +1,7 @@
 import { useSdk } from "@get-bb/plugin-sdk/app";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import type { Emit } from "../../shared/trace";
 import { Button } from "../components/ui/button";
 import { Icon } from "../components/ui/icon";
 import { record, type Recording } from "./record";
@@ -21,6 +22,7 @@ export function useVoice(
   threadId: string,
   visible: boolean,
   report: (error: unknown) => void,
+  emit?: Emit,
 ) {
   const sdk = useSdk();
   const current = useRef<AbortController | null>(null);
@@ -60,6 +62,14 @@ export function useVoice(
     notify(null);
     const controller = new AbortController();
     const { signal } = controller;
+    const operation = crypto.randomUUID();
+    const started = performance.now();
+    emit?.("dictation.started", { operation, target: title, context });
+    signal.addEventListener(
+      "abort",
+      () => emit?.("dictation.cancelled", { operation }),
+      { once: true },
+    );
     current.current = controller;
     setTake({ title, phase: "starting" });
     try {
@@ -68,13 +78,23 @@ export function useVoice(
       });
       signal.throwIfAborted();
       setTake({ title, phase: "transcribing" });
+      const processing = performance.now();
+      emit?.("dictation.transcribing", {
+        operation,
+        durationMs: Math.round(processing - started),
+      });
       const result = await sdk.system.transcribeVoice({ file, signal });
       signal.throwIfAborted();
       const text = result.text.trim();
       if (!text) throw Error("No speech detected. Please try again.");
 
       setTake({ title, phase: "sending" });
-      const { delivery } = await sdk.threads.send({
+      emit?.("dictation.transcribed", {
+        operation,
+        text,
+        durationMs: Math.round(performance.now() - processing),
+      });
+      const response = await sdk.threads.send({
         threadId,
         mode: "queue-if-active",
         input: [
@@ -87,6 +107,14 @@ export function useVoice(
           },
         ],
       });
+      const { delivery } = response;
+      emit?.("dictation.delivery", {
+        operation,
+        state: delivery,
+        ...(response.delivery === "sent"
+          ? { messageSequence: response.messageSequence }
+          : { queued: response.queuedMessage.id }),
+      });
       if (signal.aborted) return;
       notify({
         title: delivery === "queued" ? "Queued" : "Sent",
@@ -94,7 +122,17 @@ export function useVoice(
       });
       onSent?.();
     } catch (error) {
-      if (!signal.aborted) report(error);
+      if (!signal.aborted) {
+        emit?.(
+          "dictation.failed",
+          {
+            operation,
+            error: error instanceof Error ? error.name : "Dictation failed",
+          },
+          "error",
+        );
+        report(error);
+      }
     } finally {
       if (current.current === controller) {
         current.current = null;

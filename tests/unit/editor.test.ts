@@ -135,13 +135,20 @@ function harness(
   parallel = true,
   live = true,
   library = async () => builtins.slice(0, 0),
+  access: "map" | "on-warning" = "map",
 ) {
+  const trace: {
+    name: string;
+    data?: object;
+    level?: string;
+    image?: string;
+  }[] = [];
   const sent: CanvasRequest[] = [];
   const outputs = new Map<string, string>();
   const events: string[] = [];
   const bridge = canvasBridge(
     live,
-    "map",
+    access,
     (m: FromProvider) => {
       if (m.type === "command") sent.push(m);
     },
@@ -156,6 +163,7 @@ function harness(
     "agents",
     parallel,
     library,
+    (name, data, level, image) => trace.push({ name, data, level, image }),
   );
   bridge.view(1, "");
   function emit(calls: [string, object][]) {
@@ -186,7 +194,7 @@ function harness(
     done();
     done();
   }
-  return { bridge, emit, sent, outputs, events };
+  return { bridge, emit, sent, outputs, events, trace };
 }
 test.each([true, false])(
   "two writes start together and settle once in either order (Live %s)",
@@ -195,7 +203,10 @@ test.each([true, false])(
       [0, 1],
       [1, 0],
     ]) {
-      const { bridge, sent, events, outputs, emit } = harness(true, live);
+      const { bridge, sent, events, outputs, emit, trace } = harness(
+        true,
+        live,
+      );
       emit([
         ["tasks", { action: "start", prompt: "A" }],
         ["tasks", { action: "start", prompt: "B" }],
@@ -203,6 +214,12 @@ test.each([true, false])(
       expect(sent).toHaveLength(2);
       for (const i of order) bridge.result(sent[i].id, "done" + i);
       await setImmediate();
+      expect(
+        trace.filter((t) => t.name === "tool.result").map((t) => t.data),
+      ).toMatchObject(order.map((i) => ({ callId: "c" + i })));
+      expect(
+        trace.filter((t) => t.name === "tool.sent").map((t) => t.data),
+      ).toMatchObject([{ callId: "c0" }, { callId: "c1" }]);
       expect([...outputs]).toEqual([
         ["c0", "done0"],
         ["c1", "done1"],
@@ -361,5 +378,47 @@ test("a blocked catalog read cannot block an independent job, an invalid proposa
     "started",
     expect.stringContaining("Unknown template"),
   ]);
+  bridge.close();
+});
+
+test("parallel edits keep both tool IDs, one panel command and one review image in the trace", async () => {
+  const { bridge, sent, emit, trace } = harness(
+    true,
+    true,
+    undefined,
+    "on-warning",
+  );
+  emit([
+    [
+      "edit_graph",
+      {
+        nodes: [
+          {
+            id: "field",
+            template: "input",
+            inputs: [{ name: "v", value: "private value" }],
+          },
+        ],
+      },
+    ],
+    ["update_objects", { objects: [{ id: "guest", title: "Guest" }] }],
+  ]);
+  await setImmediate();
+  expect(sent).toHaveLength(1);
+  const { id } = sent[0];
+  const image = "iVBORw0KGgo=";
+  bridge.result(id, JSON.stringify({ ok: true, warnings: ["overlap"] }), image);
+  await setImmediate();
+  const data = (event: string) =>
+    trace.filter((t) => t.name === event).map((t) => t.data);
+  const calls = ["c0", "c1"].map((callId) => ({ callId, id, delegation: "d" }));
+  expect(data("tool.dispatch")).toMatchObject(calls);
+  expect(data("tool.result")).toMatchObject(calls);
+  expect(data("tool.sent")).toMatchObject([
+    { callId: "c0", image: true },
+    { callId: "c1", image: false },
+  ]);
+  expect(trace.filter((t) => t.image === image)).toHaveLength(1);
+  expect(JSON.stringify(trace)).not.toContain("private value");
   bridge.close();
 });

@@ -8,6 +8,7 @@ import plugin from "../../src/server";
 import { board } from "../../src/server/history";
 import { overlaps } from "../../src/shared/layout/geometry";
 import { frameBox, frames } from "../../src/shared/organize";
+import { recording, traceRow } from "../../src/shared/trace";
 import { workspace } from "../../src/shared/work";
 
 const map = "source";
@@ -235,6 +236,85 @@ test("two workers share the source with a person and ordinary BB agent, stop blo
     expect(final.nodes.map((n) => n.title).sort()).toEqual(["Redis", "Shared"]);
     expect(final.title).toBe("System");
     expect(await h.behavior.callRpc("boardFor", "child0")).toBe(map);
+  } finally {
+    await h.lifecycle.dispose();
+  }
+});
+
+test("native calls join the shared board trace by operation and run, including failed and stopped edits", async () => {
+  const { h, tool, read } = setup();
+  const rpc = h.behavior.callRpc;
+  try {
+    const { run } = (await rpc("tasks", {
+      board: map,
+      request: crypto.randomUUID(),
+      command: { action: "start", prompt: "Inspect auth" },
+    })) as { run: string };
+    const { session } = recording.parse(
+      await rpc("startTrace", { board: map, panel: crypto.randomUUID() }),
+    );
+    const key = { board: map, session };
+    await tool("canvas", { action: "search", option: "input" });
+    await tool(
+      "edit_graph",
+      {
+        rev: 0,
+        run,
+        nodes: [
+          {
+            id: "field",
+            template: "input",
+            inputs: [{ name: "v", value: "private value" }],
+          },
+        ],
+      },
+      "child0",
+    );
+    await expect(
+      tool(
+        "update_objects",
+        { run, rev: 1, objects: [{ id: "missing", title: "bad" }] },
+        "child0",
+      ),
+    ).rejects.toThrow();
+    await rpc("tasks", {
+      board: map,
+      request: crypto.randomUUID(),
+      command: { action: "stop", run },
+    });
+    await expect(
+      tool("canvas", { run, action: "inspect" }, "child0"),
+    ).rejects.toThrow();
+    await rpc("stopTrace", key);
+    const rows = traceRow.array().parse(await rpc("trace", key));
+    const saved = rows.find((t) => t.name === "map.saved")!;
+    expect(saved).toMatchObject({
+      run,
+      worker: "child0",
+      operation: expect.any(String),
+    });
+    expect(
+      rows.filter((t) => t.operation === saved.operation).map((t) => t.name),
+    ).toEqual(["bb.toolRequest", "map.saved", "bb.toolResult"]);
+    expect(rows).toContainEqual(
+      expect.objectContaining({
+        name: "bb.toolResult",
+        worker: map,
+        run: null,
+      }),
+    );
+    expect(rows.filter((t) => t.level === "error").map((t) => t.name)).toEqual([
+      "bb.toolResult",
+      "bb.toolRejected",
+    ]);
+    const data = await Promise.all(
+      rows.map(({ seq }) => rpc("traceEvent", { ...key, seq })),
+    );
+    expect(JSON.stringify(data)).not.toContain("private value");
+    expect(await rpc("sessions", "child0")).toEqual([]);
+    await tool("canvas", { action: "inspect" });
+    expect(await rpc("trace", key)).toEqual(rows);
+    expect((await read()).rev).toBe(1);
   } finally {
     await h.lifecycle.dispose();
   }
