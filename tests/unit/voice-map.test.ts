@@ -3,11 +3,7 @@ import { expect, test, vi } from "vitest";
 import { CanvasChannel } from "../../src/app/live/channel";
 import { mapView } from "../../src/app/live/view";
 import { presentation } from "../../src/app/widgets/state";
-import {
-  canvasBridge,
-  draftTool,
-  drawTool,
-} from "../../src/server/canvas-tools";
+import { canvasBridge, editorTools } from "../../src/server/canvas-tools";
 import { motionExamples } from "../../src/server/drawing-guide";
 import { drawingCommand, editParts } from "../../src/shared/annotations";
 import type { FromCanvas } from "../../src/shared/conversation";
@@ -506,8 +502,7 @@ test("Live describes strict objects, coordinate pairs and shape unions in the pr
     expect(schema).not.toHaveProperty("prefixItems");
     Object.values(schema).forEach(visit);
   };
-  visit(drawTool(true).parameters);
-  visit(draftTool(true).parameters);
+  for (const tool of editorTools(true)) visit(tool.parameters);
 });
 
 const streams = {
@@ -528,10 +523,12 @@ test("the guide uses a working traffic sample and edits keep the original drawin
     parts: [streams],
   });
   for (const live of [true, false]) {
-    expect(drawTool(live).description).toContain(JSON.stringify(traffic));
-    expect(drawTool(live).description).toContain(
-      JSON.stringify(motionExamples),
-    );
+    expect(
+      editorTools(live).find((t) => t.name === "draw_vector")!.description,
+    ).toContain(JSON.stringify(traffic));
+    expect(
+      editorTools(live).find((t) => t.name === "draw_vector")!.description,
+    ).toContain(JSON.stringify(motionExamples));
   }
   for (const layer of motionExamples) {
     drawingCommand.parse({
@@ -568,7 +565,7 @@ test.each([true, false])(
           ? { type: "response.event", delegation_id: "d", event: e }
           : { ...e, response_id: "r" },
       );
-    const reject = async (args: string, name = "draw") => {
+    const reject = async (args: string, name = "draw_vector") => {
       write.mockClear();
       event({ type: "response.created", response: { id: "r" } });
       event({
@@ -612,7 +609,7 @@ test.each([true, false])(
     expect(
       await reject(shape({ type: "symbol", name: "client", markup: "<svg/>" })),
     ).toContain("Remove unsupported fields markup");
-    expect(await reject('{"action":')).toContain("Invalid draw JSON");
+    expect(await reject('{"action":')).toContain("Invalid draw_vector JSON");
     expect(await reject('{"action":"fit","targets":[]}', "canvas")).toContain(
       "option",
     );
@@ -657,7 +654,7 @@ test.each([true, false])(
       type: "response.output_item.done",
       item: {
         type: "function_call",
-        name: "draw",
+        name: "annotate",
         call_id: "red",
         arguments: JSON.stringify(raw),
       },
@@ -668,7 +665,7 @@ test.each([true, false])(
     });
     expect(send).toHaveBeenCalledOnce();
     expect(send.mock.calls[0][0].command).toStrictEqual({
-      action: "draw",
+      action: "marks",
       edit,
     });
     bridge.close();
@@ -729,7 +726,7 @@ test.each([
       id: "a",
       version: 1,
       command: {
-        action: "draw",
+        action: "marks",
         edit: { action: "put", groups: ["a"], parts: [] },
       },
     });
@@ -767,7 +764,7 @@ test.each([
       response_id: "r",
       item: {
         type: "function_call",
-        name: "draw",
+        name: "draw_vector",
         call_id: "c",
         arguments: JSON.stringify({
           action: "put",

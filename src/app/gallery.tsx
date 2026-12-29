@@ -12,11 +12,45 @@ import {
 } from "../shared/library/catalog";
 import { captureTemplate } from "../shared/library/instantiate";
 import { color, type Item } from "../shared/scene";
+import { Drawing } from "./canvas/drawing";
 import { Tile } from "./canvas/nodes/tile";
 import { colors } from "./canvas/palette";
 import { Button } from "./components/ui/button";
+import { FragmentPreview } from "./fragment-preview";
 import type { MapDraft } from "./live/use-map-draft";
 
+function Thumbnail({ entry, play }: { entry: Template; play: boolean }) {
+  const item = entry.nodes[0];
+  if (entry.nodes.length > 1) return <FragmentPreview entry={entry} />;
+  if (item.kind === "vector" && item.frame)
+    return (
+      <svg viewBox="-45 -36 90 72" aria-hidden="true">
+        <Drawing
+          node={{ width: 80, height: 56, layers: item.layers }}
+          play={play}
+        />
+      </svg>
+    );
+  return <Preview item={item} play={play} />;
+}
+
+const featured = [
+  "person",
+  "agent",
+  "hotel",
+  "decision",
+  "queue",
+  "note",
+  "molecule",
+  "slider",
+  "plane",
+  "donut",
+  "database",
+  "wave",
+];
+const ordered = [...builtins].sort(
+  (a, b) => Number(featured.includes(b.id)) - Number(featured.includes(a.id)),
+);
 function Preview({ item, play }: { item: Item; play: boolean }) {
   const { width: w, height: h } = bounds(item);
   return (
@@ -356,7 +390,7 @@ export function NodeGallery({
       current = false;
     };
   }, [rpc, report]);
-  const catalog = [...custom, ...builtins];
+  const catalog = [...custom, ...ordered];
   const isCustom = custom.some((t) => t.id === sample.id);
   const matches = search(catalog, query).filter((t) =>
     section === "mine"
@@ -439,11 +473,14 @@ export function NodeGallery({
           onChange={(e) => show(e.target.value)}
         >
           <option value="">All · {catalog.length}</option>
-          <option value="mine">My templates · {custom.length}</option>
           <option value="fragments">Fragments</option>
-          {[...new Set(catalog.map((t) => t.category))].map((k) => (
-            <option key={k}>{k}</option>
-          ))}
+          <option value="mine">My templates · {custom.length}</option>
+
+          {[...new Set(catalog.map((t) => t.category))]
+            .filter((k) => k !== "Фрагменты")
+            .map((k) => (
+              <option key={k}>{k}</option>
+            ))}
         </select>
         {art.length > 0 && (
           <select
@@ -561,6 +598,7 @@ export function NodeGallery({
           )}
           {author ? (
             <Button
+              className="flux-add-template"
               disabled={busy}
               onClick={() =>
                 void run(async () => {
@@ -579,7 +617,11 @@ export function NodeGallery({
             </Button>
           ) : (
             <>
-              <Button disabled={busy} onClick={() => void run(add)}>
+              <Button
+                className="flux-add-template"
+                disabled={busy}
+                onClick={() => void run(add)}
+              >
                 Add to map
               </Button>
               {isCustom && (
@@ -635,13 +677,7 @@ export function NodeGallery({
               onClick={() => selectEntry(t)}
             >
               <div className="flux-thumbs">
-                {t.nodes.slice(0, 4).map((n) => (
-                  <Preview
-                    key={n.id}
-                    item={n}
-                    play={play && sample.id === t.id}
-                  />
-                ))}
+                <Thumbnail entry={t} play={play && sample.id === t.id} />
               </div>
               <span>
                 {t.title}

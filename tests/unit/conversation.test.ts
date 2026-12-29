@@ -347,13 +347,16 @@ test.each([true, false])(
       const tools = [
         { name: "canvas" },
         {
-          name: "draw",
+          name: "edit_graph",
           parameters: { type: "object", additionalProperties: false },
         },
         {
-          name: "draft_map",
+          name: "update_objects",
           parameters: { type: "object", additionalProperties: false },
         },
+        { name: "draw_vector" },
+        { name: "annotate" },
+        { name: "draft" },
         {
           name: "memory",
           parameters: { type: "object", additionalProperties: false },
@@ -580,6 +583,64 @@ test("changes apply to the next call only and audio only never sends map data", 
     sockets[1].onopen!();
     expect(JSON.stringify(sessions[1])).toContain('"name":"tasks"');
     await next.close();
+  } finally {
+    await h.lifecycle.dispose();
+  }
+});
+test.each([true, false])(
+  "GPT-Live passes the independent executor and parallel flag (%s) to delegation",
+  async (parallel) => {
+    const h = setup();
+    try {
+      const saved = {
+        ...defaultPreferences,
+        model: models[1],
+        mode: "canvas" as const,
+        executor: "test-executor",
+        parallel,
+      };
+      await h.behavior.callRpc("saveVoiceSettings", saved);
+      const client = await h.open(
+        "/conversation?" + new URLSearchParams(voiceChoice(saved)),
+      );
+      expect(sessions[0]).toMatchObject({
+        model: models[1],
+        delegation: {
+          responses: { model: "test-executor", parallel_tool_calls: parallel },
+        },
+      });
+      await client.close();
+    } finally {
+      await h.lifecycle.dispose();
+    }
+  },
+);
+test("a rejected executor fails the active delegation without substituting a model", async () => {
+  const h = setup();
+  try {
+    const saved = {
+      ...defaultPreferences,
+      model: models[1],
+      mode: "canvas" as const,
+      executor: "missing-executor",
+    };
+    await h.behavior.callRpc("saveVoiceSettings", saved);
+    const client = await h.open(
+      "/conversation?" + new URLSearchParams(voiceChoice(saved)),
+    );
+    sockets[0].onopen!();
+    sockets[0].emit("response.event", {
+      event: {
+        type: "response.failed",
+        response: { error: { code: "model_not_allowed" } },
+      },
+    });
+    expect(client.sent.join("")).toContain("isn't available");
+    expect(client.closeCalls).toHaveLength(1);
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]).toMatchObject({
+      delegation: { responses: { model: "missing-executor" } },
+    });
   } finally {
     await h.lifecycle.dispose();
   }

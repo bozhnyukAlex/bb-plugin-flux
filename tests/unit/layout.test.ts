@@ -293,7 +293,7 @@ test("a late layout response cannot overwrite a more recent local draft", async 
     type: "command",
     id: "a",
     version: 1,
-    command: { action: "draft_map", edit: booking },
+    command: { action: "graph", edit: booking },
   });
   channel.bind({ ...current, context: { draftVersion: 2 } });
   finish();

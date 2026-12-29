@@ -170,7 +170,16 @@ export function propose(
     for (const key of Object.keys(fields))
       if (!["id", "title", "detail", "color", ...extras].includes(key))
         throw Error("Invalid field " + key + " for " + old.kind + " " + old.id);
-    put.push({ ...old, ...fields });
+    if (fields.initial && old.kind === "widget") {
+      for (const [name, value] of Object.entries(fields.initial))
+        if (typeof old.initial[name] !== "string" || typeof value !== "string")
+          throw Error("Invalid widget input " + name);
+      put.push({
+        ...old,
+        ...fields,
+        initial: { ...old.initial, ...fields.initial },
+      });
+    } else put.push({ ...old, ...fields });
   }
   for (const n of move)
     if (!view.nodes.has(n.id)) throw Error("Move only visible nodes by ID.");

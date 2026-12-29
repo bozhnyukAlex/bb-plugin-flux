@@ -121,7 +121,10 @@ export const part = z.discriminatedUnion("kind", [
     ),
   }),
   z.strictObject({
-    ...vectorFields,
+    kind: vectorFields.kind,
+    width: vectorFields.width,
+    height: vectorFields.height,
+    layers: vectorFields.layers,
     ...transform,
     title: line,
     mode,

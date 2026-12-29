@@ -6,6 +6,7 @@ import { expect, type Page, test, type WebSocketRoute } from "@playwright/test";
 
 import { renderFrame } from "../../src/app/canvas/snapshot";
 import plugin from "../../src/server";
+import { mergeChanges, prepare } from "../../src/server/editor";
 import { board } from "../../src/server/history";
 import type {
   Diagram,
@@ -132,7 +133,7 @@ async function call(page: Page) {
       groups: string[] = [],
       parts: DrawingCommand["parts"] = [],
       rev = version,
-    ) => command({ action: "draw", edit: { action, groups, parts } }, rev),
+    ) => command({ action: "marks", edit: { action, groups, parts } }, rev),
   };
 }
 
@@ -554,7 +555,7 @@ test("an empty map accepts a standalone sketch and ordinary snapshots stay priva
   const path = "0.layers.1.shapes.0.fill";
   const edit = (changes: DrawingCommand["changes"]) =>
     command({
-      action: "draw",
+      action: "marks",
       edit: { action: "edit", groups: ["orbit"], parts: [], changes },
     });
   expect(
@@ -627,7 +628,7 @@ test("an empty map accepts a standalone sketch and ordinary snapshots stay priva
   const countPath = "0.layers.0.shapes.1.count";
   const changeCount = (value: number) =>
     command({
-      action: "draw",
+      action: "marks",
       edit: {
         action: "edit",
         groups: ["queries"],
@@ -637,7 +638,7 @@ test("an empty map accepts a standalone sketch and ordinary snapshots stay priva
     });
   expect((await changeCount(0)).error).toContain(countPath);
   const noDistance = await command({
-    action: "draw",
+    action: "marks",
     edit: {
       action: "edit",
       groups: ["queries"],
@@ -663,7 +664,7 @@ test("map artwork scales as a whole by voice, pointer and camera, and reports cl
   const { draw, command } = await call(page);
   const edit = (path: string, value: number) =>
     command({
-      action: "draw",
+      action: "marks",
       edit: {
         action: "edit",
         groups: ["test_art"],
@@ -699,7 +700,7 @@ test("map artwork scales as a whole by voice, pointer and camera, and reports cl
       .evaluateAll((els) => els.map((e) => e.getBoundingClientRect().width));
   const original = await sizes();
   const resize = await command({
-    action: "draw",
+    action: "marks",
     edit: {
       action: "edit",
       groups: ["test_art"],
@@ -785,7 +786,7 @@ test("map draft reroutes an existing path locally, persists once, and rejects st
   });
   try {
     const { command } = await call(page);
-    const change = (edit: object) => command({ action: "draft_map", edit });
+    const change = (edit: object) => command({ action: "graph", edit });
     const insert = {
       action: "update",
       nodes: [
@@ -1056,7 +1057,7 @@ test("saved edits and cascading deletes are local until accepted together, inclu
     const { command } = await call(page);
     const update = () =>
       command({
-        action: "draft_map",
+        action: "graph",
         edit: {
           action: "update",
           drop: ["gateway"],
@@ -1103,7 +1104,7 @@ test("booking layout uses the built BB ranker, keeps four independent nodes and 
   const { command } = await call(page);
   const map = root.locator(".flux-map");
   const before = await map.evaluate(renderFrame);
-  const result = await command({ action: "draft_map", edit: booking });
+  const result = await command({ action: "graph", edit: booking });
   expect(result.error).toBeUndefined();
   expect(result.ok).toBe(true);
   expect(result.warnings).toEqual([]);
@@ -1172,7 +1173,7 @@ test("booking layout uses the built BB ranker, keeps four independent nodes and 
   expect(await path("search")).not.toBe(original);
   const moved = await agent.getAttribute("transform");
   const add = await command({
-    action: "draft_map",
+    action: "graph",
     edit: {
       action: "update",
       nodes: [
@@ -1218,4 +1219,70 @@ test("booking layout uses the built BB ranker, keeps four independent nodes and 
     });
   await root.getByText("Discard", { exact: true }).click();
   await expect(map.locator("[data-node]")).toHaveCount(0);
+});
+test("voice tools expand a fragment and apply two free placements in one undo", async ({
+  page,
+}) => {
+  const root = await openEmptyMap(page);
+  const { command } = await call(page);
+  const map = root.locator(".flux-map");
+  const add = prepare("edit_graph", {
+    fragments: [{ id: "trip", template: "booking" }],
+  });
+  const first = await command(add);
+  expect(first.error).toBeUndefined();
+  expect(first.warnings).toEqual([]);
+  await expect(map.locator("[data-node]")).toHaveCount(4);
+  await expect(map.locator("[data-link]")).toHaveCount(4);
+  if (process.env.BB_THREAD_STORAGE)
+    await map.screenshot({
+      path: process.env.BB_THREAD_STORAGE + "/flux-library-booking.png",
+    });
+  const changes = ["payment", "note"].map((template) => {
+    const op = prepare("edit_graph", { nodes: [{ id: "second", template }] });
+    if (op.action !== "graph") throw Error("Expected graph");
+    return op;
+  });
+  const result = await command(mergeChanges(changes));
+  expect(result.error).toBeUndefined();
+  expect(result.warnings).toEqual([]);
+  await expect(map.locator("[data-node]")).toHaveCount(6);
+  expect((await command(prepare("draft", { action: "undo" }))).ok).toBe(true);
+  await expect(map.locator("[data-node]")).toHaveCount(4);
+  const target = await map
+    .locator("[data-node]")
+    .first()
+    .getAttribute("data-node");
+  const marks = ["a", "b"].map((id, i) => {
+    const op = prepare("annotate", {
+      action: "put",
+      groups: [id],
+      parts: [{ kind: "ring", target, shape: i ? "box" : "hand" }],
+    });
+    if (op.action !== "marks") throw Error("Expected annotations");
+    return op;
+  });
+  expect((await command(mergeChanges(marks))).ok).toBe(true);
+  await expect(map.locator("[data-drawing]")).toHaveCount(2);
+  expect((await command(prepare("draft", { action: "undo_marks" }))).ok).toBe(
+    true,
+  );
+  await expect(map.locator("[data-drawing]")).toHaveCount(0);
+  const slider = prepare("edit_graph", {
+    nodes: [{ id: "v", template: "slider" }],
+  });
+  expect((await command(slider)).ok).toBe(true);
+  const control = root.getByRole("slider", { name: "Уровень" });
+  await expect(control).toHaveValue("50");
+  await control.press("ArrowRight");
+  await expect(control).toHaveValue("51");
+  expect((await command(prepare("draft", { action: "undo" }))).ok).toBe(true);
+  await expect(control).toHaveCount(0);
+  const joint = mergeChanges([changes[0], marks[0]]);
+  expect((await command(joint)).ok).toBe(true);
+  await expect(map.locator("[data-node]")).toHaveCount(5);
+  await expect(map.locator("[data-drawing]")).toHaveCount(1);
+  await root.getByLabel("Undo draft change").click();
+  await expect(map.locator("[data-node]")).toHaveCount(4);
+  await expect(map.locator("[data-drawing]")).toHaveCount(0);
 });

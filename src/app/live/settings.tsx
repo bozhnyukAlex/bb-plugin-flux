@@ -48,6 +48,7 @@ export default function VoiceSettings() {
   const { settings, error, refresh } = useVoiceSettings();
   const rpc = useRpc<typeof rpcContract>();
   const [pending, setPending] = useState<VoicePreferences>();
+  const [executor, setExecutor] = useState<string>();
   const [failed, fail] = useState(false);
 
   async function save(next: VoicePreferences) {
@@ -91,7 +92,7 @@ export default function VoiceSettings() {
           title="OpenAI model"
           description={
             model === "gpt-live-1.2"
-              ? "GPT-Live uses separately billed GPT-6 Luna calls for canvas tools."
+              ? "GPT-Live uses separately billed calls to the selected executor for canvas tools."
               : "Realtime uses canvas tools directly."
           }
         >
@@ -112,6 +113,52 @@ export default function VoiceSettings() {
             ))}
           </select>
         </Row>
+        {model === "gpt-live-1.2" && (
+          <>
+            <Row
+              title="Executor model"
+              description="OpenAI model ID for canvas tools. Applied on the next GPT-Live call."
+            >
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (executor?.trim())
+                    void save({ ...prefs, executor: executor.trim() }).then(
+                      () => setExecutor(undefined),
+                    );
+                }}
+              >
+                <input
+                  type="text"
+                  aria-label="Executor model"
+                  value={executor ?? prefs.executor}
+                  required
+                  pattern="[A-Za-z0-9][A-Za-z0-9._:\-]*"
+                  onChange={(e) => setExecutor(e.target.value)}
+                />
+                {executor !== undefined && (
+                  <Button size="sm" type="submit">
+                    Save model
+                  </Button>
+                )}
+              </form>
+            </Row>
+            <Row
+              title="Parallel tool calls"
+              description="Run tools from the same GPT-Live response concurrently, including edits."
+            >
+              <input
+                type="checkbox"
+                role="switch"
+                aria-label="Parallel tool calls"
+                checked={prefs.parallel}
+                onChange={(e) =>
+                  void save({ ...prefs, parallel: e.target.checked })
+                }
+              />
+            </Row>
+          </>
+        )}
         <Row
           title="Voice"
           description="Flux remembers a separate voice for each model."

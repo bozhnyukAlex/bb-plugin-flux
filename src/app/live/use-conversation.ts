@@ -62,12 +62,14 @@ export function useConversation(visible: boolean, board: string) {
   const current = useRef<Call | null>(null);
   const level = useRef(0);
   const [canvas, setCanvas] = useState<CanvasChannel>();
-  const [commandId, setCommandId] = useState<string>();
-  // Batch this ID with the command's React updates. The board layout effect
+  const [commandIds, setCommandIds] = useState<string[]>([]);
+  // React may batch several confirmations in a single render. The layout effect
   // runs after the map binds its committed view, even across level changes.
   useLayoutEffect(() => {
-    if (commandId) canvas?.confirm(commandId);
-  }, [canvas, commandId]);
+    if (!commandIds.length) return;
+    for (const id of commandIds) canvas?.confirm(id);
+    setCommandIds((current) => current.slice(commandIds.length));
+  }, [canvas, commandIds]);
   const [phase, setPhase] = useState<Phase>("off");
   const [muted, setMuted] = useState(false);
   const [error, setError] = useState("");
@@ -198,7 +200,7 @@ export function useConversation(visible: boolean, board: string) {
                 call.canvas = new CanvasChannel(
                   send,
                   choice.access,
-                  setCommandId,
+                  (id) => setCommandIds((previous) => [...previous, id]),
                   choice.work
                     ? {
                         rights: choice.work,

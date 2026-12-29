@@ -16,6 +16,12 @@ export const voicePreferences = z.strictObject({
   }),
   mode: z.enum(modes),
   snapshots: z.boolean(),
+  executor: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/)
+    .default("gpt-6-luna"),
+  parallel: z.boolean().default(true),
 });
 export type VoicePreferences = z.infer<typeof voicePreferences>;
 export const defaultPreferences: VoicePreferences = {
@@ -23,6 +29,8 @@ export const defaultPreferences: VoicePreferences = {
   voices: { "gpt-realtime-2.1": "marin", "gpt-live-1.2": "marin" },
   mode: "audio",
   snapshots: false,
+  executor: "gpt-6-luna",
+  parallel: true,
 };
 
 export function voiceChoice({

@@ -34,6 +34,8 @@ function facts(n: Item) {
   if (n.kind === "vector")
     return {
       text: vectorText(n).join(" · "),
+      fields: n.fields,
+      frame: n.frame,
     };
 }
 

@@ -63,7 +63,7 @@ export default function plugin(bb: BbPluginApi) {
       .filter((value) => value !== undefined)
       .map((value) => customTemplate.parse(value));
   }
-  const voice = registerConversation(bb);
+  const voice = registerConversation(bb, library);
 
   function write(threadId: string, edit: Patch | HistoryStep) {
     if ("addAnnotations" in edit)

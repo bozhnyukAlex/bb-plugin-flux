@@ -2,10 +2,7 @@ import type { z } from "zod";
 
 // Return distinct corrections to the caller. Never echo the argument
 // object, SVG fragments, or the errors for every branch of a union.
-export function inputError(
-  tool: "tasks" | "memory" | "draw" | "edit" | "canvas" | "draft_map",
-  error: z.ZodError,
-) {
+export function inputError(tool: string, error: z.ZodError) {
   const hints = error.issues.map((issue) => {
     const field = issue.path.at(-1);
     const path = issue.path.join(".") || "arguments";

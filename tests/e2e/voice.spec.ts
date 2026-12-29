@@ -375,6 +375,15 @@ test("voice menus show each model's presets and remember independent selections"
   await model.selectOption("gpt-live-1.2");
   await expect(voice.locator("option")).toHaveCount(48);
   await expect(voice).toHaveValue("marin");
+  const executor = settings.getByLabel("Executor model");
+  const parallel = settings.getByRole("switch", {
+    name: "Parallel tool calls",
+  });
+  await expect(executor).toHaveValue("gpt-6-luna");
+  await expect(parallel).toBeChecked();
+  await executor.fill("test-executor");
+  await settings.getByRole("button", { name: "Save model" }).click();
+  await parallel.uncheck();
   await voice.selectOption("luciernaga");
   await model.selectOption("gpt-realtime-2.1");
   await expect(voice).toHaveValue("shimmer");
@@ -384,6 +393,8 @@ test("voice menus show each model's presets and remember independent selections"
   await expect(voice).toBeEnabled();
   await page.reload({ waitUntil: "domcontentloaded" });
   await expect(voice).toHaveValue("luciernaga");
+  await expect(executor).toHaveValue("test-executor");
+  await expect(parallel).not.toBeChecked();
   await page.goBack({ waitUntil: "domcontentloaded" });
   const peer = await voicePeer(page);
   await page.routeWebSocket(/plugins\/flux\/http\/conversation/, (ws) => {

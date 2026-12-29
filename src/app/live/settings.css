@@ -14,6 +14,16 @@
   justify-content: space-between;
   gap: 16px;
 }
+.flux-settings form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.flux-settings input[type="text"] {
+  max-width: 100%;
+}
+.flux-settings input[type="text"],
 .flux-settings select {
   appearance: auto;
   min-width: 148px;

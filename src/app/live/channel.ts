@@ -39,7 +39,7 @@ type Pointer = { pointing: string; pointedPart?: number };
 export class CanvasChannel {
   private view?: View;
   private version = 0;
-  private pendingCommit?: { id: string; finish: (committed: boolean) => void };
+  private commits = new Map<string, (committed: boolean) => void>();
   private context = "";
   private timer?: ReturnType<typeof setTimeout>;
   private closed = false;
@@ -185,12 +185,13 @@ export class CanvasChannel {
   }
 
   private finishCommit(committed: boolean) {
-    this.pendingCommit?.finish(committed);
-    this.pendingCommit = undefined;
+    for (const finish of this.commits.values()) finish(committed);
+    this.commits.clear();
   }
 
   confirm(id: string) {
-    if (this.pendingCommit?.id === id) this.finishCommit(true);
+    this.commits.get(id)?.(true);
+    this.commits.delete(id);
   }
 
   async dispatch({ id, version, command }: CanvasRequest) {
@@ -230,24 +231,22 @@ export class CanvasChannel {
       }
       if (command.action === "snapshot" && !this.images)
         throw Error("Snapshots disabled.");
-      if (this.pendingCommit) throw Error("Canvas is updating.");
       const draftVersion = this.view.context.draftVersion;
       const placement =
-        command.action === "draft_map"
+        command.action === "graph"
           ? this.view.place?.(command.edit)
           : undefined;
       const positions = placement ? await placement : undefined;
       if (this.closed) return;
       if (
         version !== this.version ||
-        draftVersion !== this.view.context.draftVersion ||
-        this.pendingCommit
+        draftVersion !== this.view.context.draftVersion
       )
         throw Error("Stale layout. Inspect the new view.");
       const result = this.view.run(command, positions);
       if (result.commit) {
         const committed = await new Promise<boolean>((finish) => {
-          this.pendingCommit = { id, finish };
+          this.commits.set(id, finish);
           this.requestCommit(id);
         });
         if (this.closed) return;
@@ -282,7 +281,7 @@ export class CanvasChannel {
         advanced = this.version;
       const updated =
         version !== this.version ||
-        command.action === "draft_map" ||
+        command.action === "graph" ||
         (command.action === "inspect" && !command.targets.length);
       text = JSON.stringify({
         ok: true,

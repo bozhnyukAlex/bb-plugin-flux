@@ -106,37 +106,72 @@ export function useAnnotations(
   function change(next: Annotation[]) {
     replace({ drafts: next, past: [...past, drafts] });
   }
-  function run(
-    { action, groups, parts, changes, title }: DrawingCommand,
+  // Prepare every mark against one projection. Publish only after the
+  // entire set (including any accompanying graph change) has validated.
+  function prepare(
+    commands: DrawingCommand[],
     viewport?: Viewport,
     material?: { id: string; body: string },
   ) {
     if (busy || draft.busy) throw Error("Saving drawings.");
+    if (view.cases.some((c) => c.ambiguous))
+      throw Error("Choose an unambiguous scenario.");
+    const groups: Annotation[] = [];
+    const next = new Map(drafts.map((d) => [d.id, d]));
+    for (const command of commands) {
+      if (command.action === "remove") {
+        if (
+          command.parts.length ||
+          command.changes ||
+          command.title ||
+          !command.groups.length
+        )
+          throw Error("Provide only drawing IDs to remove.");
+        for (const id of command.groups)
+          if (!next.delete(id)) throw Error("Unknown draft " + id);
+        continue;
+      }
+      const group = drawingGroup(command, {
+        view,
+        drafts,
+        saved,
+        level,
+        cases,
+        canQuote: (source, quote) => !!channel?.canQuote(source, quote),
+        material,
+      });
+      checkMotion(group.parts);
+      if (viewport) positionArt(group, [...visible, ...groups], view, viewport);
+      groups.push(group);
+    }
+    for (const group of groups) next.set(group.id, group);
+    const after = [...next.values()];
+    return {
+      groups,
+      apply: () => change(after),
+      undo: () => {
+        // A newer independent markup step owns its own history.
+        store((current) =>
+          current.get(scope)?.drafts === after
+            ? new Map(current).set(scope, book)
+            : current,
+        );
+      },
+    };
+  }
+  function run(
+    command: DrawingCommand,
+    viewport?: Viewport,
+    material?: { id: string; body: string },
+  ) {
+    const { action, groups, parts, changes, title } = command;
+    if (busy || draft.busy) throw Error("Saving drawings.");
     if (action === "preview_save" && draft.patch)
       throw Error("Accept or discard the map draft before saving drawings.");
-    if (action === "put" || action === "edit") {
-      if (view.cases.some((c) => c.ambiguous))
-        throw Error("Choose an unambiguous scenario.");
-      const group = drawingGroup(
-        { action, groups, parts, changes, title },
-        {
-          view,
-          drafts,
-          saved,
-          level,
-          cases,
-          canQuote: (source, quote) => !!channel?.canQuote(source, quote),
-          material,
-        },
-      );
-      checkMotion(group.parts);
-      if (viewport) positionArt(group, visible, view, viewport);
-      change(
-        drafts.some((a) => a.id === group.id)
-          ? drafts.map((a) => (a.id === group.id ? group : a))
-          : [...drafts, group],
-      );
-      return group;
+    if (action === "put" || action === "edit" || action === "remove") {
+      const batch = prepare([command], viewport, material);
+      batch.apply();
+      return batch.groups[0];
     }
     if (title || changes)
       throw Error("Only put or edit can name or modify drawings.");
@@ -146,11 +181,6 @@ export function useAnnotations(
       const ids = groups.length ? groups : drafts.map((a) => a.id);
       if (!ids.length) throw Error("No drafts to save.");
       show({ scope, preview: { rev: scene.rev, ids } });
-      return;
-    }
-    if (action === "remove") {
-      if (!groups.length) throw Error("Specify which drafts to remove.");
-      change(drafts.filter((a) => !groups.includes(a.id)));
       return;
     }
     if (groups.length) throw Error("Expected no draft IDs.");
@@ -234,6 +264,7 @@ export function useAnnotations(
     view,
     problem,
     run,
+    prepare,
     move,
     manual,
     select,

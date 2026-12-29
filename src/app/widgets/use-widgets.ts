@@ -45,6 +45,6 @@ export function useWidgets(nodes: Item[]) {
   }, [nodes, current]);
 }
 
-function definition(n: WidgetNode) {
+export function definition(n: WidgetNode) {
   return JSON.stringify([n.initial, n.rows]);
 }

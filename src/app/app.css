@@ -217,6 +217,16 @@
   font-size: 12px;
   color: #b1ccdf;
 }
+.flux-editor .flux-add-template {
+  color: #052521;
+  background: #76efd5;
+  font-weight: 600;
+  position: sticky;
+  bottom: 0;
+}
+.flux-editor .flux-add-template:hover {
+  background: #9dfbe7;
+}
 .flux-editor > * {
   flex-shrink: 0;
 }
@@ -254,7 +264,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  height: 108px;
+  height: 90px;
   pointer-events: none;
 }
 .flux-thumbs > svg {
@@ -263,6 +273,8 @@
   width: 100%;
 }
 .flux-samples button span {
+  white-space: normal;
+  line-height: 1.2;
   font-size: 13px;
   overflow-wrap: anywhere;
   display: block;

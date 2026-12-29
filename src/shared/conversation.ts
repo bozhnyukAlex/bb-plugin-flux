@@ -104,8 +104,8 @@ export type CanvasRequest = {
     | Command
     | { action: "tasks"; edit: TaskCommand; request: string }
     | { action: "memory"; edit: MemoryCommand }
-    | { action: "draw"; edit: DrawingCommand }
-    | { action: "draft_map"; edit: DraftCommand };
+    | { action: "marks"; edit: DrawingCommand; more?: DrawingCommand[] }
+    | { action: "graph"; edit: DraftCommand; marks?: DrawingCommand[] };
 };
 export type FromCanvas =
   | { type: "view"; version: number; text: string }
@@ -134,8 +134,8 @@ export function allowsImages(access: Choice["access"]) {
 
 export function changesDrawing(command: CanvasRequest["command"]) {
   return (
-    (command.action === "draft_map" && command.edit.action === "update") ||
-    (command.action === "draw" &&
+    (command.action === "graph" && command.edit.action === "update") ||
+    (command.action === "marks" &&
       (command.edit.action === "put" || command.edit.action === "edit"))
   );
 }

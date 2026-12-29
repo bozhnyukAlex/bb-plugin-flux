@@ -249,9 +249,10 @@ export function useGuide({
           return svg.current;
         };
         const image = () => renderFrame(map(), true);
-        if (command.action === "draft_map") {
+        if (command.action === "graph") {
           if (ink.busy) throw Error("Saving drawings.");
-          ink.draft.run(command.edit, positions);
+          const marks = command.marks && ink.prepare(command.marks, camera);
+          ink.draft.run(command.edit, positions, marks);
           const changed = command.edit.action === "update";
           show(undefined);
           if (!changed) channel.invalidate();
@@ -262,16 +263,32 @@ export function useGuide({
               ? {
                   review: () => {
                     const { view, patch } = latestDraft.current;
-                    return patch
+                    const warnings = patch
                       ? [...reviewLayout(view, patch), ...reviewRendered(map())]
                       : [];
+                    return [
+                      ...warnings,
+                      ...(marks?.groups.flatMap((g) =>
+                        reviewDrawing(map(), g),
+                      ) ?? []),
+                    ];
                   },
                   image,
                 }
               : {}),
           };
         }
-        if (command.action === "draw") {
+        if (command.action === "marks") {
+          if (command.more) {
+            const batch = ink.prepare([command.edit, ...command.more], camera);
+            batch.apply();
+            return {
+              commit: true,
+              review: () =>
+                batch.groups.flatMap((g) => reviewDrawing(map(), g)),
+              image,
+            };
+          }
           const drawn = ink.run(command.edit, camera);
           if (command.edit.action === "clear") show(undefined);
           // Late packets from the erased explanation cannot re-create it.
