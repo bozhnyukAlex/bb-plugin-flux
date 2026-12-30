@@ -6,8 +6,8 @@ import { expect, test } from "vitest";
 
 import plugin from "../../src/server";
 import { workspace } from "../../src/shared/work";
+import { createMap, threadSdk } from "../maps";
 
-const board = "map";
 const entry = {
   title: "Price",
   body: "Возврат к модели",
@@ -15,17 +15,24 @@ const entry = {
   targets: ["model"],
 };
 test("materials are scoped, pageable, versioned and cleaned with their map", async () => {
-  const { bb, harness: h } = createFakePluginHost({ pluginId: "flux" });
+  const { bb, harness: h } = createFakePluginHost({
+    pluginId: "flux",
+    sdk: threadSdk(),
+  });
   plugin(bb);
   try {
+    const thread = "map";
+    const { id: board } = await createMap(h, thread);
+    const { id: otherBoard } = await createMap(h, "other-thread");
     const body = "я".repeat(17000) + " запрос";
     const result = await h.behavior.runCli(
-      ["remember", JSON.stringify({ ...entry, body })],
-      { threadId: board },
+      ["remember", board, JSON.stringify({ ...entry, body })],
+      { threadId: thread },
     );
     const { id } = JSON.parse(result.stdout!);
-    const memory = (command: object, b = board) =>
-      h.behavior.callRpc("memory", { board: b, command });
+    expect(JSON.parse(result.stdout!).boardId).toBe(board);
+    const memory = (command: object, b = board, caller = thread) =>
+      h.behavior.callRpc("memory", { thread: caller, board: b, command });
     const first = (await memory({ action: "read", id })) as {
       body: string;
       next: number;
@@ -35,9 +42,10 @@ test("materials are scoped, pageable, versioned and cleaned with their map", asy
     };
     expect(first.body + rest.body).toBe(body);
     expect(await memory({ action: "search", query: "ЗАПРОС" })).toMatchObject({
+      boardId: board,
       items: [{ id, origin: "agent" }],
     });
-    await expect(memory({ action: "read", id }, "other")).rejects.toThrow(
+    await expect(memory({ action: "read", id }, otherBoard)).rejects.toThrow(
       /unavailable/,
     );
     const second = (await memory({
@@ -50,13 +58,25 @@ test("materials are scoped, pageable, versioned and cleaned with their map", asy
     await expect(
       memory({ action: "remember", entry: { ...entry, previous: id } }),
     ).rejects.toThrow(/already revised/);
-    await h.behavior.callRpc("forget", { board, id: second.id });
+    await h.behavior.callRpc("forget", { thread, board, id: second.id });
     await expect(memory({ action: "read", id })).rejects.toThrow(/unavailable/);
     await memory({ action: "remember", entry });
     await h.behavior.emitThreadEvent("thread.deleted", {
-      thread: makeThreadResponse({ id: board }),
+      thread: makeThreadResponse({ id: thread }),
     });
-    expect(await memory({ action: "search" })).toEqual({ items: [] });
+    // Deleting the thread keeps the map and its materials; only the binding goes.
+    expect(
+      ((await memory({ action: "search" })) as { items: unknown[] }).items,
+    ).toHaveLength(1);
+    expect(await h.behavior.callRpc("boardFor", thread)).toBeNull();
+    // An explicit Delete of the map erases its materials.
+    await h.behavior.callRpc("deleteBoard", {
+      thread: "other-thread",
+      board,
+    });
+    await expect(
+      memory({ action: "search" }, board, "other-thread"),
+    ).rejects.toThrow(/unavailable/);
   } finally {
     await h.lifecycle.dispose();
   }
@@ -67,19 +87,25 @@ test("watching follows runtime, user input, failure and resumption without map e
   const row = { ...worker, hasPendingInteraction: false };
   const { bb, harness: h } = createFakePluginHost({
     pluginId: "flux",
-    sdk: {
-      threads: {
-        get: async ({ threadId }) => makeThreadResponse({ id: threadId }),
+    sdk: threadSdk(
+      {},
+      {
+        get: async ({ threadId }: { threadId: string }) =>
+          makeThreadResponse({ id: threadId }),
         list: async () => [row],
       },
-    },
+    ),
   });
   plugin(bb);
   try {
+    const thread = "map";
+    const { id: board } = await createMap(h, thread);
     const read = async () =>
-      workspace.parse(await h.behavior.callRpc("workspace", board)).tasks;
+      workspace.parse(await h.behavior.callRpc("workspace", { thread, board }))
+        .tasks;
     const watch = (watch: boolean) =>
       h.behavior.callRpc("watch", {
+        thread,
         board,
         worker: worker.id,
         watch,
@@ -93,7 +119,7 @@ test("watching follows runtime, user input, failure and resumption without map e
         sequence: 1,
       });
       expect(h.inspection.realtimeSignals.at(-1)).toMatchObject({
-        channel: "work:map",
+        channel: "work:" + board,
       });
       expect(await read()).toMatchObject([{ id: worker.id, status }]);
     }
@@ -101,17 +127,21 @@ test("watching follows runtime, user input, failure and resumption without map e
     expect(await read()).toMatchObject([{ status: "needs input" }]);
     await watch(false);
     expect(await read()).toEqual([]);
-    expect(await h.behavior.callRpc("read", board)).toMatchObject({ rev: 0 });
+    expect(await h.behavior.callRpc("read", { thread, board })).toMatchObject({
+      rev: 0,
+      boardId: board,
+    });
   } finally {
     await h.lifecycle.dispose();
   }
 });
 
 test("recover a lost spawn acknowledgement once, isolate run publications and reject late results", async () => {
+  const thread = "map";
   const worker = makeThreadResponse({
     id: "agent",
     originPluginId: "flux",
-    parentThreadId: board,
+    parentThreadId: thread,
   });
   let spawns = 0,
     stops = 0,
@@ -120,12 +150,18 @@ test("recover a lost spawn acknowledgement once, isolate run publications and re
   const { bb, harness: h } = createFakePluginHost({
     pluginId: "flux",
     agentSkillIds: ["flux"],
-    sdk: {
-      threads: {
-        get: async ({ threadId }) => makeThreadResponse({ id: threadId }),
-        spawn: async (args) => {
+    sdk: threadSdk(
+      {},
+      {
+        get: async ({ threadId }: { threadId: string }) =>
+          makeThreadResponse({ id: threadId }),
+        spawn: async (args: {
+          parentThreadId?: string;
+          parentNotifications?: string;
+          pluginMetadata?: Record<string, string>;
+        }) => {
           expect(args).toMatchObject({
-            parentThreadId: board,
+            parentThreadId: thread,
             parentNotifications: "off",
           });
           spawns++;
@@ -134,36 +170,47 @@ test("recover a lost spawn acknowledgement once, isolate run publications and re
         },
         getPluginMetadata: async () => metadata,
         list: async () => [worker],
-        send: async ({ threadId }) => {
+        send: async ({ threadId }: { threadId: string }) => {
           expect(threadId).toBe(worker.id);
           sends++;
-          return { ok: true, delivery: "sent", messageSequence: 42 };
+          return { ok: true, delivery: "sent" as const, messageSequence: 42 };
         },
-        stop: async ({ threadId }) => {
+        stop: async ({ threadId }: { threadId: string }) => {
           expect(threadId).toBe(worker.id);
           stops++;
-          return { ok: true };
+          return { ok: true as const };
         },
       },
-    },
+    ),
   });
   plugin(bb);
   try {
-    const ask = async (request: string, command: object, b = board) =>
-      (await h.behavior.callRpc("tasks", { board: b, request, command })) as {
-        run: string;
-      };
+    const { id: board } = await createMap(h, thread);
+    const { id: otherBoard } = await createMap(h, "other-thread");
+    const ask = async (
+      request: string,
+      command: object,
+      b = board,
+      caller = thread,
+    ) =>
+      (await h.behavior.callRpc("tasks", {
+        thread: caller,
+        board: b,
+        request,
+        command,
+      })) as { run: string };
     const read = async () =>
-      workspace.parse(await h.behavior.callRpc("workspace", board));
+      workspace.parse(await h.behavior.callRpc("workspace", { thread, board }));
     const publish = (
       run: string,
       final = false,
       threadId = worker.id,
       projectId = worker.projectId,
+      boardId = board,
     ) =>
       h.behavior.callAgentTool(
         "flux_publish",
-        { run, entry, final },
+        { run, boardId, entry, final },
         { threadId, projectId },
       );
     const start = { action: "start", prompt: "Compute", targets: ["model"] };
@@ -172,7 +219,12 @@ test("recover a lost spawn acknowledgement once, isolate run publications and re
     // No panel refresh between the lost reply and the first publication.
     await publish(a.run);
     expect((await read()).tasks).toMatchObject([
-      { run: a.run, id: worker.id, outcome: "no final result" },
+      {
+        run: a.run,
+        id: worker.id,
+        outcome: "no final result",
+        initiator: thread,
+      },
     ]);
     expect((await ask("original", start)).run).toBe(a.run);
     expect(spawns).toBe(1);
@@ -188,6 +240,7 @@ test("recover a lost spawn acknowledgement once, isolate run publications and re
     const partial = await read();
     expect(partial.tasks[0].materialId).toBe(partial.materials[0].id);
     const results = await h.behavior.callRpc("memory", {
+      thread,
       board,
       command: {
         action: "search",
@@ -199,7 +252,9 @@ test("recover a lost spawn acknowledgement once, isolate run publications and re
       items: [{ id: partial.tasks[0].materialId }],
     });
     const follow = { action: "send_message", prompt: "Recheck", run: a.run };
-    await expect(ask("cross", follow, "other")).rejects.toThrow(/latest run/);
+    await expect(
+      ask("cross", follow, otherBoard, "other-thread"),
+    ).rejects.toThrow(/latest run/);
     const b = await ask("next", follow);
     expect((await read()).tasks[0].materialId).toBeUndefined();
     expect(sends).toBe(1);

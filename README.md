@@ -1,6 +1,6 @@
 # Flux
 
-Flux gives you and your AI agent a shared, interactive canvas in [BB](https://getbb.app/). Trace a request across services, zoom into PostgreSQL to see its tables, then open a latency dashboard beside the API. Ordinary threads have separate maps. A thread launched from Flux opens its source map.
+Flux gives you and your AI agent a shared, interactive canvas in [BB](https://getbb.app/). Trace a request across services, zoom into PostgreSQL to see its tables, then open a latency dashboard beside the API. Maps belong to the project, not to a single thread. A thread selects one map; several threads can open the same map, and agents can work on the selected map or explicitly address another map of the same project.
 
 ![Tracing a checkout request in Flux, exploring PostgreSQL tables, and switching between p95 and p99 latency.](assets/flux-demo.gif)
 
@@ -15,7 +15,7 @@ bb plugin install https://github.com/bozhnyukAlex/bb-plugin-flux.git
 ## Try it
 
 1. Open **Flux** from the thread header or the **+** menu in the side panel.
-2. On an empty canvas, click **Show request path**. Drag Redis to a new position and watch its connections follow.
+2. Create or choose a map in Flux if none is selected. On an empty canvas, click **Show request path**. Drag Redis to a new position and watch its connections follow.
 3. Select **AI Gateway** and click the microphone at the bottom of the map. Speak your request, then click the arrow to send or **×** to discard it.
 
 > Move the chart to the right of Redis. Speed up the flow to Inference.
@@ -61,7 +61,7 @@ With either canvas mode, try “Show the path from the client to the cache”, �
 
 ### Canvas tools
 
-Both providers use the same six canvas tools. `canvas` navigates the map and searches or describes templates. `edit_graph` inserts objects or fragments, connects them and deletes branches. `update_objects` changes fields and positions, `draw_vector` makes standalone or attached artwork, `annotate` adds shared or temporary marks. `organize` groups nodes, links multiple views of a component and controls visibility. Previously saved diagram drawings still open.
+Both providers use the same six canvas tools. `canvas` navigates the visible map, lists the project's maps, searches or describes templates, and reads another map of the project through saved data without changing the visible panel. Pass the explicit `boardId` from the view or list; edits never move IDs or results between maps. `edit_graph` inserts objects or fragments, connects them and deletes branches. `update_objects` changes fields and positions, `draw_vector` makes standalone or attached artwork, `annotate` adds shared or temporary marks. `organize` groups nodes, links multiple views of a component and controls visibility. Previously saved diagram drawings still open.
 
 **Parallel tool calls** is on by default for GPT-Live. Tools in one response observe the same starting view. Use a single graph operation for dependent objects or wait for the next response. Compatible changes are placed together in one undo step. Conflicting edits to a field or deletion and update of the same object reject the group. Independent BB tasks have their own results and may continue after an interruption. Disable parallel calls to process GPT-Live tools sequentially.
 
@@ -101,11 +101,11 @@ In both canvas modes, voice updates include task and material counts and a refer
 
 Ask two agents to draw in separate named areas. Their edits appear immediately, including while you talk. An activity badge identifies the agent and its latest step near the objects it changed. Click it to open **Tasks**. Interim sources are available to the voice assistant during the task. Stopping a run keeps its edits and prevents late writes. Undo an individual change in **History**.
 
-BB agents use the same library and layout as voice via native tools. Start with `flux_canvas` (inspect, review, search, describe), then use `flux_edit_graph`, `flux_update_objects`, `flux_organize`, `flux_draw_vector` or `flux_annotate`. Pass the current revision and, for delegated agents, the run ID. Tools use the saved widget defaults. Your camera, form entries and temporary explanations stay local.
+BB agents use the same library and layout as voice via native tools. Start with `flux_canvas` (`list`, `inspect`, `review`, `search`, `describe`), then use `flux_edit_graph`, `flux_update_objects`, `flux_organize`, `flux_draw_vector` or `flux_annotate`. Pass the explicit target `boardId`, the current revision for scene edits and, for delegated agents, the run ID. `list` reports project maps with ID, name, archive flag and only this thread's selected map; listing or reading does not create or select a map. Tools use the saved widget defaults. Your camera, form entries and temporary explanations stay local.
 
 Graph edits report new, worsened and resolved layout issues without moving objects or adding history entries. `flux_canvas` with `{"action":"review"}` checks the saved graph and all visible child levels even with the panel closed. Add `level` to check one branch. Voice can review the current scenario without navigating. These checks cover nodes, routes and link labels. Geometry reports alone never trigger snapshots.
 
-**New task** starts a dedicated BB thread in the map thread’s environment. **Follow up** sends new instructions to that agent. **Stop** interrupts the selected run. The BB thread keeps working if you close the tray, hang up or switch tabs. Returning to the map restores progress. **Interim** and **Result** open materials from that run. An idle thread without a final publication is marked separately.
+**New task** starts a dedicated BB thread in the calling thread’s environment, with the map as its originating context. **Follow up** sends new instructions to that agent. **Stop** interrupts the selected run. The BB thread keeps working if you close the tray, hang up or switch tabs. Returning to the map restores progress. **Interim** and **Result** open materials from that run. An idle thread without a final publication is marked separately. A delegated worker can address another map of the project by explicit `boardId`: addressed results use `flux_publish` with that `boardId` and `final: false`; `final: true` is accepted only on the originating map and closes the run.
 
 Choose **Canvas + BB** to let the voice assistant start, continue and stop BB tasks. The assistant can start multiple agents without another confirmation. They share the project checkout and use BB permissions. Choose **Canvas** to discuss existing results without giving the assistant control of BB agents.
 
@@ -115,19 +115,19 @@ Call audio travels directly between the Flux panel and OpenAI over WebRTC. Your 
 
 With canvas access the model can search local templates across threads, read their names and parameter descriptions, and insert copies into the shared map. Sharing sends a summary of the current level, selection, pointer, active scenarios and presentation. Map tools can read geometry, labels, links, diagram text, shared maps and saved drawings, including child levels. Snapshots are off by default. **Allow canvas snapshots** sends an image of the visible map, including temporary marks, when the assistant requests one or Flux detects a drawing issue. **Audio only** never sends snapshots and preserves your preference for the next canvas call. Web pages, form entries and BB chat are excluded. Only share diagrams you can send to OpenAI. End the call to stop sharing.
 
-Flux does not save raw call audio. By default it does not save transcripts. When you allow delegation, task instructions and follow-up messages become part of BB threads. Material saved during a call stays on this map.
+Flux does not save raw call audio. By default it does not save transcripts. When you allow delegation, task instructions and follow-up messages become part of BB threads. Material saved during a call stays on that map. The visible panel keeps its conversation across a map switch; switching finishes this panel's local recording before the next map loads, and dictation keeps the target captured when recording began.
 
 **Mute** disables microphone input and sends silence while the session stays open. Use the red button to end the call. Leaving the Flux tab or hiding the page also ends it. Flux ends calls after five minutes of silence. The provider may also end a session.
 
 ### Diagnostic sessions
 
-Open **Sessions** in the toolbar and choose **Start recording** before calling. The starting panel records voice transcripts, model context, tool inputs and results, warnings and frames. Shared map edits and task events on this thread are included even from other windows. In **BB & memory**, native canvas calls show the worker, arguments, result or error, and the linked map revision for edits. Parallel voice tools that share one change keep their individual call IDs and the same panel command ID. Input transcription on recorded Realtime calls uses `gpt-transcribe` and may incur additional API charges until hangup. Stopping recording stops local collection. Local recordings are independent of permission to send snapshots to OpenAI.
+Open **Sessions** in the toolbar and choose **Start recording** before calling. Sessions belong to the map: every thread linked to the map, the CLI, and its panels can read them even after threads are deleted; deleting the map erases them. Before recording starts the panel states that linked threads and agents can read saved recordings. Recording stays off by default and never grants consent to send snapshots. The starting panel records voice transcripts, model context, tool inputs and results, warnings and frames. Shared map edits and task events on the selected map are included even from other windows; raw arguments, results, context, errors, snapshots and list entries of another map never enter this map's recording. In **BB & memory**, native canvas calls show the worker, arguments, result or error, and the linked map revision for edits. Parallel voice tools that share one change keep their individual call IDs and the same panel command ID. Input transcription on recorded Realtime calls uses `gpt-transcribe` and may incur additional API charges until hangup. Stopping recording stops local collection. Local recordings are independent of permission to send snapshots to OpenAI.
 
 Choose a session to browse the event timeline. Filter by source, frames or issues. Search the displayed summaries and IDs. Compare the panel with **Before** or the exact **Tool PNG** where available. **Last panel** means the most recent recorded frame, not proof of what someone saw. Click a frame to zoom, open the event JSON for details, or follow a linked event or BB thread. Use Refresh to see new events while recording. Viewing never applies an edit.
 
 The Voice filter shows the transcript and separate playback, dictation and interruption events. Audio timing reflects the local signal and provider timestamps, not word-level playback. Camera-only movements are sampled after settling. Frames show a filtered SVG rendering, not the entire desktop. **Check BB run** looks up the current worker, matching requests and material IDs, including late publications. The BB thread remains the source for agent actions. Recording stops on a normal panel close or plugin restart. If a browser disconnects abruptly, stop the recording on the same map or wait for the recording limit.
 
-Agents in this thread can read saved data. Treat transcripts, map content, prompts and tool results as sensitive. Browser pages, form entries, raw audio, connection credentials and SDP are excluded. Material reads are referenced by ID and range. Removing a source cannot erase text already quoted in a recording. Stop and delete recordings in **Sessions**. Each is limited to one hour or 128 MiB of payload. Saved sessions stay until deleted or the thread is deleted.
+Agents and linked threads can read saved data by an active map selection. Treat transcripts, map content, prompts and tool results as sensitive. Browser pages, form entries, raw audio, connection credentials and SDP are excluded. Material reads are referenced by ID and range. Removing a source cannot erase text already quoted in a recording. Stop and delete recordings in **Sessions**. Each is limited to one hour or 128 MiB of payload. Saved sessions stay until deleted or until the map is deleted; deleting a thread keeps them.
 
 The audio engine adapts parts of [Voice Mode](https://github.com/steveafrost/bb-plugin-voice-mode/tree/v0.4.1) under the [MIT license](THIRD_PARTY_NOTICES.md).
 
@@ -154,6 +154,6 @@ npm run check
 bb plugin install .
 ```
 
-`npm run check` verifies formatting and types, runs ESLint and unit tests, and builds Flux. Use `npm run format:fix` to sort imports and format files. Run `npm run e2e` separately in a BB thread with Flux installed and Chrome available.
+`npm run check` verifies formatting and types, runs ESLint and synthetic unit tests, and builds Flux. Use `npm run format:fix` to sort imports and format files. Run `npm run e2e` separately in a BB thread with Flux installed and Chrome available; the browser layer needs the installed panel and is not replaced by unit checks.
 
 After rebuilding, run `bb plugin reload flux`. See the [Flux skill](skills/flux/SKILL.md) for canvas commands, scene data, and animation examples.

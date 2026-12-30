@@ -10,6 +10,7 @@ import {
   defaultPreferences,
   type VoicePreferences,
 } from "../../src/shared/voice-settings";
+import { createMap, threadSdk } from "../maps";
 import { voicePeer } from "./peer";
 
 test.use({
@@ -29,13 +30,18 @@ async function openFlux(
   preferences: Partial<VoicePreferences> = {},
   configured = true,
 ) {
+  const { BB_SERVER_URL: base, BB_THREAD_ID: id } = process.env;
+  if (!id || !base)
+    throw Error("Run this test in a BB thread with Flux installed");
   // Exercise the real settings RPCs without changing personal settings.
   const { bb, harness } = createFakePluginHost({
     pluginId: "flux",
     settings: { openaiApiKey: configured ? "test-only" : "" },
+    sdk: threadSdk(),
   });
   plugin(bb);
   page.on("close", () => void harness.lifecycle.dispose());
+  const { id: boardId } = await createMap(harness, id, "E2E");
   if (Object.keys(preferences).length)
     await harness.behavior.callRpc("saveVoiceSettings", {
       ...defaultPreferences,
@@ -46,6 +52,11 @@ async function openFlux(
     "saveVoiceSettings",
     "captureQueue",
     "boardFor",
+    "boards",
+    "openBoard",
+    "createBoard",
+    "renameBoard",
+    "deleteBoard",
     "startTrace",
     "sessions",
     "stopTrace",
@@ -63,9 +74,6 @@ async function openFlux(
     });
   }
 
-  const { BB_SERVER_URL: base, BB_THREAD_ID: id } = process.env;
-  if (!id || !base)
-    throw Error("Run this test in a BB thread with Flux installed");
   // Keep all microphone uploads and agent turns inside the test.
   await page.route("**/system/voice-transcription", (route) => route.abort());
   await page.route("**/threads/*/send", (route) => route.abort());
@@ -75,6 +83,7 @@ async function openFlux(
         ok: true,
         result: {
           ...demo,
+          boardId,
           rev: 1,
           canUndo: false,
           canRedo: false,

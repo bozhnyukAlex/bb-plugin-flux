@@ -22,6 +22,7 @@ import {
 } from "../../src/shared/voice-settings";
 import { architecture } from "../architecture";
 import { booking } from "../booking";
+import { threadSdk } from "../maps";
 import { voicePeer } from "./peer";
 
 test.use({
@@ -161,30 +162,33 @@ async function openPair(
   const { bb, harness } = createFakePluginHost({
     pluginId: "flux",
     settings: { openaiApiKey: "test-only" },
-    sdk: {
-      threads: {
-        get: async ({ threadId }) =>
-          threadId === worker.id
-            ? worker
-            : makeThreadResponse({ id: threadId }),
-        list: async () => [
-          { ...worker, hasPendingInteraction: true },
-          ...children,
-        ],
-        spawn: async ({ title }) => {
-          const child = makeThreadResponse({
-            id: "agent" + children.length,
-            title,
-            runtime: { displayStatus: "active", failure: null },
-          });
-          children.push(child);
-          return child;
-        },
+    sdk: threadSdk({
+      get: async ({ threadId }: { threadId: string }) =>
+        threadId === worker.id ? worker : makeThreadResponse({ id: threadId }),
+      list: async (args: { threadIds?: string[] } = {}) =>
+        args.threadIds
+          ? args.threadIds.map((id) =>
+              id === worker.id ? worker : makeThreadResponse({ id }),
+            )
+          : [{ ...worker, hasPendingInteraction: true }, ...children],
+      getPluginMetadata: async () => ({}),
+      spawn: async ({ title }: { title?: string }) => {
+        const child = makeThreadResponse({
+          id: "agent" + children.length,
+          title,
+          runtime: { displayStatus: "active", failure: null },
+        });
+        children.push(child);
+        return child;
       },
-    },
+    }),
   });
   plugin(bb);
   try {
+    const { id: boardId } = (await harness.behavior.callRpc("createBoard", {
+      thread: threadId,
+      name: "E2E",
+    })) as { id: string };
     await harness.behavior.callRpc("saveVoiceSettings", {
       ...defaultPreferences,
       mode: "canvas",
@@ -198,7 +202,12 @@ async function openPair(
       sockets.add(ws);
     });
     const read = async () =>
-      board.parse(await harness.behavior.callRpc("read", threadId));
+      board.parse(
+        await harness.behavior.callRpc("read", {
+          thread: threadId,
+          board: boardId,
+        }),
+      );
     let lostReply = false;
     let concurrentEdit: object | undefined;
     function broadcast(signals: number) {
@@ -220,7 +229,11 @@ async function openPair(
       if (method === "patch" && concurrentEdit) {
         const edit = concurrentEdit;
         concurrentEdit = undefined;
-        await harness.behavior.callRpc("patch", { threadId, edit });
+        await harness.behavior.callRpc("patch", {
+          thread: threadId,
+          board: boardId,
+          edit,
+        });
       }
       const result = await harness.behavior.callRpc(
         method,
@@ -234,7 +247,8 @@ async function openPair(
       await route.fulfill({ json: { ok: true, result } });
     });
     await harness.behavior.callRpc("patch", {
-      threadId,
+      thread: threadId,
+      board: boardId,
       edit: { rev: 0, ...initial },
     });
     const open = async (p: Page) => {
@@ -261,16 +275,17 @@ async function openPair(
       root,
       peer,
       read,
+      boardId,
       children,
       async edit(index: number, run: string, rev: number, group: string) {
         const signals = harness.inspection.realtimeSignals.length;
         const { id: threadId, projectId } = children[index];
-        const from = await harness.behavior.callRpc("boardFor", threadId);
-        expect(from).toBe(process.env.BB_THREAD_ID);
+        expect(await harness.behavior.callRpc("boardFor", threadId)).toBeNull();
         await harness.behavior.callAgentTool(
           "flux_edit_graph",
           {
             run,
+            boardId,
             rev,
             group,
             nodes: [
@@ -289,6 +304,7 @@ async function openPair(
           "flux_publish",
           {
             run,
+            boardId,
             entry: {
               title,
               body: "7 из 11",
@@ -511,9 +527,16 @@ async function openEmptyMap(page: Page, snapshots = false) {
   const { BB_SERVER_URL: base, BB_THREAD_ID: threadId } = process.env;
   if (!base || !threadId)
     throw Error("Run in a BB thread with Flux installed.");
-  const { bb, harness } = createFakePluginHost({ pluginId: "flux" });
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "flux",
+    sdk: threadSdk(),
+  });
   plugin(bb);
   page.on("close", () => void harness.lifecycle.dispose());
+  await harness.behavior.callRpc("createBoard", {
+    thread: threadId,
+    name: "E2E",
+  });
   await page.route("**/plugins/flux/rpc/**", async (route) => {
     const method = new URL(route.request().url()).pathname.split("/").pop();
     if (method === "layout") return route.continue();
@@ -529,7 +552,20 @@ async function openEmptyMap(page: Page, snapshots = false) {
       });
     if (method === "captureQueue" || method === "sessions")
       return route.fulfill({ json: { ok: true, result: [] } });
-    if (!method || !["read", "patch", "history", "boardFor"].includes(method))
+    if (
+      !method ||
+      ![
+        "read",
+        "patch",
+        "history",
+        "boardFor",
+        "boards",
+        "openBoard",
+        "createBoard",
+        "renameBoard",
+        "deleteBoard",
+      ].includes(method)
+    )
       return route.abort();
     const result = await harness.behavior.callRpc(
       method,

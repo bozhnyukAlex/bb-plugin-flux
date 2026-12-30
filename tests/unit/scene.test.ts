@@ -11,6 +11,7 @@ import { board } from "../../src/server/history";
 import { demo } from "../../src/shared/examples/demo";
 import { vectors } from "../../src/shared/examples/vectors";
 import { apply, empty, patch, scene } from "../../src/shared/scene";
+import { createMap, threadSdk } from "../maps";
 
 const first = apply(empty, patch.parse({ ...demo, rev: 0 }));
 test("moving a node preserves its data and links", () => {
@@ -323,17 +324,22 @@ test("chart and camera bounds do not depend on the engine argument limit", () =>
 });
 
 test("ten agent patches can be undone and redone individually across a reload", async () => {
-  let host = createFakePluginHost({ pluginId: "flux" });
+  let host = createFakePluginHost({ pluginId: "flux", sdk: threadSdk() });
   const threadId = "thr_drawing";
   try {
     plugin(host.bb);
+    const { id: boardId } = await createMap(host.harness, threadId);
     const versions = Array.from({ length: 10 }, (_, i) => ({
       ...vectors[0],
       layers: [{ id: "paint", shapes: [{ type: "circle", r: i + 1 }] }],
     }));
     for (const [rev, node] of versions.entries()) {
       const result = await host.harness.behavior.runCli(
-        ["patch", JSON.stringify({ rev, nodes: [node], say: "Drawing" })],
+        [
+          "patch",
+          boardId,
+          JSON.stringify({ rev, nodes: [node], say: "Drawing" }),
+        ],
         { threadId },
       );
       expect(result.exitCode).toBe(0);
@@ -341,7 +347,8 @@ test("ten agent patches can be undone and redone individually across a reload", 
     const step = async (rev: number, direction: "undo" | "redo") =>
       board.parse(
         await host.harness.behavior.callRpc("history", {
-          threadId,
+          thread: threadId,
+          board: boardId,
           edit: { rev, direction },
         }),
       );
@@ -359,29 +366,49 @@ test("ten agent patches can be undone and redone individually across a reload", 
       expect(s.canRedo).toBe(i !== 9);
     }
     expect(host.harness.inspection.realtimeSignals.at(-1)).toEqual({
-      channel: "change:" + threadId,
+      channel: "change:" + boardId,
       payload: { rev: 30, speak: false },
     });
-    const other = await host.harness.behavior.callRpc("read", "thr_other");
-    expect(other).toEqual({ ...empty, canUndo: false, canRedo: false });
+    const other = await createMap(host.harness, "thr_other");
+    expect(
+      await host.harness.behavior.callRpc("read", {
+        thread: "thr_other",
+        board: other.id,
+      }),
+    ).toEqual({ ...empty, boardId: other.id, canUndo: false, canRedo: false });
     await host.harness.behavior.emitThreadEvent("thread.deleted", {
       thread: makeThreadResponse({ id: threadId }),
     });
-    expect(await host.harness.behavior.callRpc("read", threadId)).toEqual(
-      other,
-    );
+    // The map survives deleting its thread; only the thread binding goes.
+    expect(
+      await host.harness.behavior.callRpc("read", {
+        thread: "thr_other",
+        board: boardId,
+      }),
+    ).toMatchObject({ rev: 30 });
+    expect(
+      await host.harness.behavior.callRpc("boardFor", threadId),
+    ).toBeNull();
   } finally {
     await host.harness.lifecycle.dispose();
   }
 });
 
 test("large maps support bulk creation, movement, deletion and undo", async () => {
-  const { bb, harness } = createFakePluginHost({ pluginId: "flux" });
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "flux",
+    sdk: threadSdk(),
+  });
   try {
     plugin(bb);
+    const { id: boardId } = await createMap(harness, "thr_large");
     const command = async (method: string, edit: object) =>
       board.parse(
-        await harness.behavior.callRpc(method, { threadId: "thr_large", edit }),
+        await harness.behavior.callRpc(method, {
+          thread: "thr_large",
+          board: boardId,
+          edit,
+        }),
       );
     const nodes = Array.from({ length: 128 }, (_, i) => ({
       ...first.nodes[0],
@@ -416,7 +443,10 @@ test("large maps support bulk creation, movement, deletion and undo", async () =
 });
 
 test("undo restores nested nodes, draw order and links after migrating a map", async () => {
-  const { bb, harness } = createFakePluginHost({ pluginId: "flux" });
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "flux",
+    sdk: threadSdk(),
+  });
   const threadId = "thr_old";
   try {
     const db = bb.storage.database();
@@ -428,10 +458,28 @@ test("undo restores nested nodes, draw order and links after migrating a map", a
       JSON.stringify(inside),
     );
     plugin(bb);
+    const boardId = (await harness.behavior.callRpc(
+      "boardFor",
+      threadId,
+    )) as string;
+    expect(boardId).toMatch(/^b_/);
+    expect(boardId).not.toBe(threadId);
     const command = async (method: string, edit: object) =>
-      board.parse(await harness.behavior.callRpc(method, { threadId, edit }));
-    expect(await harness.behavior.callRpc("read", threadId)).toEqual({
+      board.parse(
+        await harness.behavior.callRpc(method, {
+          thread: threadId,
+          board: boardId,
+          edit,
+        }),
+      );
+    expect(
+      await harness.behavior.callRpc("read", {
+        thread: threadId,
+        board: boardId,
+      }),
+    ).toEqual({
       ...inside,
+      boardId,
       canUndo: false,
       canRedo: false,
     });
@@ -448,6 +496,7 @@ test("undo restores nested nodes, draw order and links after migrating a map", a
     });
     expect(restored).toEqual({
       ...inside,
+      boardId,
       say: "Done",
       rev: 4,
       canUndo: false,
@@ -457,25 +506,34 @@ test("undo restores nested nodes, draw order and links after migrating a map", a
       rev: restored.rev,
       direction: "redo",
     });
-    expect(redone).toEqual({ ...removed, rev: 5 });
+    expect(redone).toEqual({ ...removed, rev: 5, boardId });
   } finally {
     await harness.lifecycle.dispose();
   }
 });
 
 test("no-ops and conflicts preserve redo until the next edit", async () => {
-  const { bb, harness } = createFakePluginHost({ pluginId: "flux" });
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "flux",
+    sdk: threadSdk(),
+  });
   try {
     plugin(bb);
     const threadId = "thr_branch";
+    const { id: boardId } = await createMap(harness, threadId);
     const edit = async (input: object) =>
       board.parse(
-        await harness.behavior.callRpc("patch", { threadId, edit: input }),
+        await harness.behavior.callRpc("patch", {
+          thread: threadId,
+          board: boardId,
+          edit: input,
+        }),
       );
     const step = async (rev: number, direction: "undo" | "redo") =>
       board.parse(
         await harness.behavior.callRpc("history", {
-          threadId,
+          thread: threadId,
+          board: boardId,
           edit: { rev, direction },
         }),
       );

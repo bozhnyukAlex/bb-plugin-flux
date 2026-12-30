@@ -2,29 +2,45 @@ import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { expect, test, vi } from "vitest";
 
 import plugin from "../../src/server";
+import { createMap, threadSdk } from "../maps";
 
 const threadId = "thr_map";
 const png = "iVBORw0KGgo=";
-function setup() {
-  const { bb, harness } = createFakePluginHost({ pluginId: "flux" });
+async function setup() {
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "flux",
+    sdk: threadSdk(),
+  });
   plugin(bb);
   const { behavior, lifecycle, inspection } = harness;
+  const { id: boardId } = await createMap(harness, threadId);
   return {
-    watch: (input = threadId) =>
-      behavior.experimental_watchRpc("captureQueue", { input }),
+    boardId,
+    watch: (board = boardId) =>
+      behavior.experimental_watchRpc("captureQueue", {
+        input: { thread: threadId, board },
+      }),
     run: (signal?: AbortSignal) =>
       behavior.runCli(["snapshot"], { threadId, signal }),
     tickets: async () =>
-      (await behavior.callRpc("captureQueue", threadId)) as string[],
-    reply: (ticket: string, data: string | null = png, board = threadId) =>
-      behavior.callRpc("frame", { threadId: board, ticket, png: data }),
+      (await behavior.callRpc("captureQueue", {
+        thread: threadId,
+        board: boardId,
+      })) as string[],
+    reply: (ticket: string, data: string | null = png, board = boardId) =>
+      behavior.callRpc("frame", {
+        thread: threadId,
+        board,
+        ticket,
+        png: data,
+      }),
     invalidations: inspection.experimental_rpcInvalidations,
     dispose: () => lifecycle.dispose(),
   };
 }
 
 test("snapshot requires a visible map in this thread and waits past five seconds", async () => {
-  const h = setup();
+  const h = await setup();
   vi.useFakeTimers();
   try {
     h.watch("other");
@@ -35,8 +51,10 @@ test("snapshot requires a visible map in this thread and waits past five seconds
     h.watch();
     const pending = h.run();
     const [ticket] = await h.tickets();
-    expect(h.invalidations).toContainEqual(["capture:" + threadId]);
-    await h.reply(ticket, png, "other");
+    expect(h.invalidations).toContainEqual([
+      "capture:" + threadId + ":" + h.boardId,
+    ]);
+    await expect(h.reply(ticket, png, "other")).rejects.toThrow(/unavailable/);
     await vi.advanceTimersByTimeAsync(60000);
     expect(await h.tickets()).toEqual([ticket]);
     await h.reply(ticket);
@@ -49,7 +67,7 @@ test("snapshot requires a visible map in this thread and waits past five seconds
 });
 
 test("cancel only the caller's ticket and ignore its late frame", async () => {
-  const h = setup();
+  const h = await setup();
   try {
     h.watch();
     const caller = new AbortController();
@@ -70,7 +88,7 @@ test("cancel only the caller's ticket and ignore its late frame", async () => {
 });
 
 test("closing the last panel or unloading Flux releases every waiting CLI", async () => {
-  const h = setup();
+  const h = await setup();
   try {
     const hide = h.watch();
     const pending = [h.run(), h.run()];
@@ -93,7 +111,7 @@ test("closing the last panel or unloading Flux releases every waiting CLI", asyn
 test.each([null, "broken"])(
   "render failure %s reaches the waiting CLI",
   async (data) => {
-    const h = setup();
+    const h = await setup();
     try {
       h.watch();
       const pending = h.run();

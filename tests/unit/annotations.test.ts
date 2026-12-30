@@ -14,6 +14,7 @@ import {
 import { demo } from "../../src/shared/examples/demo";
 import { diagramLayout } from "../../src/shared/layout/drawings";
 import { apply, empty, patch } from "../../src/shared/scene";
+import { createMap, threadSdk } from "../maps";
 
 const base = apply(empty, patch.parse({ ...demo, rev: 0 }));
 const note = {
@@ -160,14 +161,19 @@ test("case label, level and source are part of the drawing's identity", () => {
   ).toEqual([grouped]);
 });
 test("one save, delete with anchor, reload and undo/redo keep groups atomic", async () => {
-  let host = createFakePluginHost({ pluginId: "flux" });
+  let host = createFakePluginHost({ pluginId: "flux", sdk: threadSdk() });
   const threadId = "thr_drawings";
-  const send = async (method: string, edit: object) =>
-    board.parse(
-      await host.harness.behavior.callRpc(method, { threadId, edit }),
-    );
   try {
     plugin(host.bb);
+    const { id: boardId } = await createMap(host.harness, threadId);
+    const send = async (method: string, edit: object) =>
+      board.parse(
+        await host.harness.behavior.callRpc(method, {
+          thread: threadId,
+          board: boardId,
+          edit,
+        }),
+      );
     await send("patch", { rev: 0, ...demo });
     const groups: Annotation[] = [
       a,
@@ -180,7 +186,7 @@ test("one save, delete with anchor, reload and undo/redo keep groups atomic", as
     const saved = await send("patch", { rev: 1, addAnnotations: groups });
     expect(saved.annotations).toEqual(groups);
     expect(host.harness.inspection.realtimeSignals.at(-1)).toEqual({
-      channel: "change:" + threadId,
+      channel: "change:" + boardId,
       payload: { rev: 2, speak: false },
     });
     await expect(

@@ -7,28 +7,34 @@ import { expect, test } from "vitest";
 import plugin from "../../src/server";
 import { canvasBridge } from "../../src/server/canvas-tools";
 import { recording } from "../../src/shared/trace";
+import { createMap, threadSdk } from "../maps";
 
 test("session isolation, revisions, late frames, CLI pagination and cleanup", async () => {
   const { bb, harness: h } = createFakePluginHost({
     pluginId: "flux",
     agentSkillIds: ["flux"],
+    sdk: threadSdk(),
   });
   plugin(bb);
-  const board = "map",
+  const thread = "map",
     panel = crypto.randomUUID();
+  const { id: board } = await createMap(h, thread);
   const rpc = h.behavior.callRpc;
   const cli = async (...args: string[]) =>
-    (await h.behavior.runCli(args, { threadId: board })).stdout!;
+    (await h.behavior.runCli(args, { threadId: thread })).stdout!;
   try {
     expect(JSON.parse(await cli("sessions"))).toEqual([]);
-    const r = recording.parse(await rpc("startTrace", { board, panel }));
-    const key = { board, session: r.session };
-    await expect(rpc("startTrace", { board, panel })).rejects.toThrow();
+    const r = recording.parse(
+      await rpc("startTrace", { thread, board, panel }),
+    );
+    const key = { thread, board, session: r.session };
+    await expect(rpc("startTrace", { thread, board, panel })).rejects.toThrow();
     await expect(rpc("deleteTrace", key)).rejects.toThrow();
     await expect(rpc("trace", { ...key, board: "wrong" })).rejects.toThrow();
     const png = "iVBORw0KGgo=";
     const frame = {
       ...r,
+      thread,
       name: "frame",
       order: 1,
       at: 1,
@@ -39,7 +45,8 @@ test("session isolation, revisions, late frames, CLI pagination and cleanup", as
     await rpc("record", { ...frame, panel: crypto.randomUUID() });
     await rpc("record", frame);
     const change = {
-      threadId: board,
+      thread,
+      board,
       edit: {
         rev: 0,
         nodes: [
@@ -74,17 +81,22 @@ test("session isolation, revisions, late frames, CLI pagination and cleanup", as
       JSON.parse(await cli("trace", r.session, "--after", "100")).events,
     ).toHaveLength(3);
     await rpc("stopTrace", key);
-    const second = recording.parse(await rpc("startTrace", { board, panel }));
-    await rpc("record", frame);
-    expect(await rpc("trace", { board, session: second.session })).toHaveLength(
-      1,
+    const second = recording.parse(
+      await rpc("startTrace", { thread, board, panel }),
     );
+    await rpc("record", frame);
+    expect(
+      await rpc("trace", { thread, board, session: second.session }),
+    ).toHaveLength(1);
     await rpc("deleteTrace", key);
     await expect(rpc("traceImage", { ...key, seq: 2 })).rejects.toThrow();
     await h.behavior.emitThreadEvent("thread.deleted", {
-      thread: makeThreadResponse({ id: board }),
+      thread: makeThreadResponse({ id: thread }),
     });
-    expect(await rpc("sessions", board)).toEqual([]);
+    // Sessions belong to the map; another unbound thread cannot read them.
+    await expect(
+      rpc("sessions", { thread: "other-thread", board }),
+    ).rejects.toThrow(/Select this map/);
   } finally {
     await h.lifecycle.dispose();
   }
@@ -134,12 +146,12 @@ test("tool IDs join responses to dispatch and warnings survive a successful resu
 });
 
 test("late BB publications remain discoverable by run without extending a stopped trace", async () => {
-  const board = "map",
-    worker = makeThreadResponse({
-      id: "agent",
-      parentThreadId: board,
-      originPluginId: "flux",
-    });
+  const thread = "map";
+  const worker = makeThreadResponse({
+    id: "agent",
+    parentThreadId: thread,
+    originPluginId: "flux",
+  });
   let prompt = "";
   const { bb, harness: h } = createFakePluginHost({
     pluginId: "flux",
@@ -175,7 +187,7 @@ test("late BB publications remain discoverable by run without extending a stoppe
                   permissionMode: "readonly" as const,
                   source: "client/turn/requested" as const,
                 },
-                senderThreadId: board,
+                senderThreadId: thread,
                 target: { kind: "thread-start" as const },
               },
             })),
@@ -185,21 +197,25 @@ test("late BB publications remain discoverable by run without extending a stoppe
   });
   plugin(bb);
   try {
+    const { id: board } = await createMap(h, thread);
+    const { id: otherBoard } = await createMap(h, "other-thread");
     const rpc = h.behavior.callRpc;
     const { session } = recording.parse(
-      await rpc("startTrace", { board, panel: crypto.randomUUID() }),
+      await rpc("startTrace", { thread, board, panel: crypto.randomUUID() }),
     );
     const { run } = (await rpc("tasks", {
+      thread,
       board,
       request: "abc",
       command: { action: "start", prompt: "investigate" },
     })) as { run: string };
-    await rpc("stopTrace", { board, session });
-    const before = await rpc("trace", { board, session });
+    await rpc("stopTrace", { thread, board, session });
+    const before = await rpc("trace", { thread, board, session });
     await h.behavior.callAgentTool(
       "flux_publish",
       {
         run,
+        boardId: board,
         final: true,
         entry: {
           title: "Final",
@@ -210,9 +226,9 @@ test("late BB publications remain discoverable by run without extending a stoppe
       },
       { threadId: worker.id, projectId: worker.projectId },
     );
-    expect(await rpc("trace", { board, session })).toEqual(before);
+    expect(await rpc("trace", { thread, board, session })).toEqual(before);
     const result = await h.behavior.runCli(["trace", session, "--run", run], {
-      threadId: board,
+      threadId: thread,
     });
     expect(JSON.parse(result.stdout!)).toMatchObject({
       state: "complete",
@@ -222,7 +238,7 @@ test("late BB publications remain discoverable by run without extending a stoppe
     });
     expect(result.stdout).not.toContain("sensitive");
     await expect(
-      rpc("traceRun", { board: "another", session, run }),
+      rpc("traceRun", { thread, board: otherBoard, session, run }),
     ).rejects.toThrow();
   } finally {
     await h.lifecycle.dispose();

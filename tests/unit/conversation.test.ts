@@ -9,6 +9,7 @@ import {
   defaultPreferences,
   voiceChoice,
 } from "../../src/shared/voice-settings";
+import { createMap, threadSdk } from "../maps";
 
 const sessions: object[] = [];
 const offer = JSON.stringify({ type: "offer", sdp: "test-offer" });
@@ -40,7 +41,7 @@ class Provider {
   }
 }
 
-function setup(secret = key) {
+async function setup(secret = key) {
   vi.stubGlobal("WebSocket", Provider);
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
     expect(new Headers(init.headers).get("Authorization")).toBe(
@@ -68,13 +69,17 @@ function setup(secret = key) {
   const host = createFakePluginHost({
     pluginId: "flux",
     settings: { openaiApiKey: secret },
+    sdk: threadSdk(),
   });
   plugin(host.bb);
   const h = host.harness;
+  const { id: boardId } = await createMap(h, "map");
   return {
     ...h,
+    boardId,
     async open(route: string) {
-      const client = await h.behavior.experimental_openWebSocket(route);
+      const local = route.includes("thread=") ? route : route + "&thread=map";
+      const client = await h.behavior.experimental_openWebSocket(local);
       await client.receive(offer);
       await setImmediate();
       if (!client.closeCalls.length) {
@@ -97,7 +102,7 @@ afterEach(() => {
 });
 
 test("a missing key and unknown models fail before connecting", async () => {
-  const h = setup("");
+  const h = await setup("");
   try {
     expect(await h.behavior.callRpc("voiceSettings", null)).toEqual({
       configured: false,
@@ -115,7 +120,7 @@ test("a missing key and unknown models fail before connecting", async () => {
 });
 
 test("rejects unknown and Live-only voices before connecting to Realtime", async () => {
-  const h = setup();
+  const h = await setup();
   try {
     for (const voice of ["yomna", "unknown"]) {
       const client = await h.open(path.replace("marin", voice));
@@ -130,7 +135,7 @@ test("rejects unknown and Live-only voices before connecting to Realtime", async
 test.each(models)(
   "passes each built-in voice and Russian style instructions to %s",
   async (model) => {
-    const h = setup();
+    const h = await setup();
     try {
       const voices = voicesFor(model);
       expect(new Set(voices).size).toBe(model === "gpt-live-1.2" ? 48 : 10);
@@ -163,7 +168,7 @@ test.each(models)(
 test.each(models)(
   "attaches once to the negotiated %s session without relaying audio",
   async (model) => {
-    const h = setup();
+    const h = await setup();
     try {
       await h.behavior.callRpc("saveVoiceSettings", {
         ...defaultPreferences,
@@ -214,7 +219,7 @@ test.each(models)(
 );
 
 test("aborts pending negotiation when the panel disconnects", async () => {
-  const h = setup();
+  const h = await setup();
   try {
     let signal: AbortSignal | undefined;
     vi.stubGlobal(
@@ -225,7 +230,9 @@ test("aborts pending negotiation when the panel disconnects", async () => {
           signal.addEventListener("abort", () => reject(signal!.reason));
         }),
     );
-    const client = await h.behavior.experimental_openWebSocket(path);
+    const client = await h.behavior.experimental_openWebSocket(
+      path + "&thread=map",
+    );
     const pending = client.receive(offer);
     await vi.waitFor(() => expect(signal).toBeDefined());
     await client.close();
@@ -239,7 +246,7 @@ test("aborts pending negotiation when the panel disconnects", async () => {
 });
 
 test("rejects a second offer without creating a second paid session", async () => {
-  const h = setup();
+  const h = await setup();
   try {
     const client = await h.open(path);
     await client.receive(offer);
@@ -252,7 +259,7 @@ test("rejects a second offer without creating a second paid session", async () =
 });
 
 test("HTTP errors never disclose the key or start a sideband", async () => {
-  const h = setup();
+  const h = await setup();
   try {
     vi.stubGlobal("fetch", async () =>
       Response.json(
@@ -271,7 +278,7 @@ test("HTTP errors never disclose the key or start a sideband", async () => {
 });
 
 test("provider failures are sanitized and never cause a second connection", async () => {
-  const h = setup();
+  const h = await setup();
   try {
     const client = await h.open(path);
     sockets[0].emit("error", {
@@ -287,7 +294,7 @@ test("provider failures are sanitized and never cause a second connection", asyn
 });
 
 test.each(models)("an active %s call survives 30 minutes", async (model) => {
-  const h = setup();
+  const h = await setup();
   try {
     vi.useFakeTimers();
     const settings = { ...defaultPreferences, model };
@@ -309,7 +316,7 @@ test.each(models)("an active %s call survives 30 minutes", async (model) => {
 });
 
 test("timeout and silence release the upstream socket", async () => {
-  const h = setup();
+  const h = await setup();
   try {
     vi.useFakeTimers();
     const first = await h.open(path);
@@ -332,7 +339,7 @@ test("timeout and silence release the upstream socket", async () => {
 test.each([true, false])(
   "returns a tool result before the next response (Live = %s)",
   async (live) => {
-    const h = setup();
+    const h = await setup();
     try {
       await h.behavior.callRpc("saveVoiceSettings", {
         ...defaultPreferences,
@@ -456,7 +463,7 @@ test.each([true, false])(
 );
 
 test("rejects images without permission and discards a route after the view changes", async () => {
-  const h = setup();
+  const h = await setup();
   try {
     await h.behavior.callRpc("saveVoiceSettings", {
       ...defaultPreferences,
@@ -504,7 +511,7 @@ test("rejects images without permission and discards a route after the view chan
 });
 
 test("settings keep the API key private and reject invalid combinations", async () => {
-  const h = setup();
+  const h = await setup();
   try {
     const saved = {
       ...defaultPreferences,
@@ -539,7 +546,7 @@ test("settings keep the API key private and reject invalid combinations", async 
 test.each(models)(
   "saved canvas mode exposes memory and read-only task listing to %s",
   async (model) => {
-    const h = setup();
+    const h = await setup();
     try {
       const saved = { ...defaultPreferences, model, mode: "canvas" as const };
       const route = "/conversation?" + new URLSearchParams(voiceChoice(saved));
@@ -570,7 +577,7 @@ test.each(models)(
 );
 
 test("changes apply to the next call only and audio only never sends map data", async () => {
-  const h = setup();
+  const h = await setup();
   try {
     await h.behavior.callRpc("saveVoiceSettings", {
       ...defaultPreferences,
@@ -601,7 +608,7 @@ test("changes apply to the next call only and audio only never sends map data", 
 test.each([true, false])(
   "GPT-Live passes the independent executor and parallel flag (%s) to delegation",
   async (parallel) => {
-    const h = setup();
+    const h = await setup();
     try {
       const saved = {
         ...defaultPreferences,
@@ -627,7 +634,7 @@ test.each([true, false])(
   },
 );
 test("a rejected executor fails the active delegation without substituting a model", async () => {
-  const h = setup();
+  const h = await setup();
   try {
     const saved = {
       ...defaultPreferences,
@@ -660,8 +667,9 @@ test("a rejected executor fails the active delegation without substituting a mod
 test.each(models)(
   "only opt-in %s recordings persist transcripts, never SDP, audio or credentials",
   async (model) => {
-    const h = setup();
-    const board = "map",
+    const h = await setup();
+    const thread = "map",
+      board = h.boardId,
       panel = crypto.randomUUID();
     try {
       await h.behavior.callRpc("saveVoiceSettings", {
@@ -669,11 +677,12 @@ test.each(models)(
         model,
       });
       const binding = (await h.behavior.callRpc("startTrace", {
+        thread,
         board,
         panel,
       })) as { session: string };
       const client = await h.behavior.experimental_openWebSocket(
-        path.replace(models[0], model),
+        path.replace(models[0], model) + "&thread=map",
       );
       await client.receive(
         JSON.stringify({
@@ -709,7 +718,7 @@ test.each(models)(
           transcript: "ответ",
         });
       }
-      const query = { board, session: binding.session };
+      const query = { thread, board, session: binding.session };
       await h.behavior.callRpc("stopTrace", query);
       api.emit("session.output_transcript.delta", { delta: "AFTER" });
       await client.close();

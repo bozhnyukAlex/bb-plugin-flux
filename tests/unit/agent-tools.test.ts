@@ -11,9 +11,10 @@ import { overlaps } from "../../src/shared/layout/geometry";
 import { frameBox, frames } from "../../src/shared/organize";
 import { recording, traceRow } from "../../src/shared/trace";
 import { workspace } from "../../src/shared/work";
+import { createMap } from "../maps";
 
 const map = "source";
-function setup() {
+async function setup() {
   const agent = (id: string) =>
     makeThreadResponse({
       id,
@@ -26,7 +27,7 @@ function setup() {
     agentSkillIds: ["flux"],
     sdk: {
       threads: {
-        get: async ({ threadId }) => agent(threadId),
+        get: async ({ threadId }) => makeThreadResponse({ id: threadId }),
         spawn: async ({ prompt }) => {
           prompts.push(String(prompt));
           const child = agent("child" + children.length);
@@ -39,13 +40,15 @@ function setup() {
     },
   });
   plugin(bb);
+  const { id: mapId } = await createMap(h, map);
   const tool = async (
     name: string,
-    args: object,
+    args: Record<string, unknown>,
     threadId = map,
     projectId = agent(map).projectId,
   ) => {
-    const response = await h.behavior.callAgentTool("flux_" + name, args, {
+    const withBoard = "boardId" in args ? args : { ...args, boardId: mapId };
+    const response = await h.behavior.callAgentTool("flux_" + name, withBoard, {
       threadId,
       projectId,
     });
@@ -53,18 +56,22 @@ function setup() {
     return JSON.parse(response);
   };
   return {
+    mapId,
     h,
     tool,
     prompts,
-    read: async () => board.parse(await h.behavior.callRpc("read", map)),
+    read: async () =>
+      board.parse(
+        await h.behavior.callRpc("read", { thread: map, board: mapId }),
+      ),
   };
 }
 
 test("ordinary agent inspects the catalog and edits saved objects, links, groups and artwork with native tools", async () => {
-  const { h, tool, read } = setup();
+  const { mapId, h, tool, read } = await setup();
   try {
     expect(await tool("canvas", { action: "inspect" })).toMatchObject({
-      board: map,
+      boardId: mapId,
       rev: 0,
       nodes: [],
     });
@@ -78,7 +85,7 @@ test("ordinary agent inspects the catalog and edits saved objects, links, groups
       tool("edit_graph", { nodes: [{ id: "node", template: "service" }] }),
     ).rejects.toThrow(/rev/);
     await expect(
-      tool("canvas", { action: "inspect", board: "another" }),
+      tool("canvas", { action: "inspect", boardId: "another" }),
     ).rejects.toThrow();
     const graph = {
       rev: 0,
@@ -147,7 +154,7 @@ test("ordinary agent inspects the catalog and edits saved objects, links, groups
     await tool("edit_graph", { rev: 5, drop: [id] });
     expect((await read()).annotations ?? []).toHaveLength(0);
     expect(
-      await h.behavior.callRpc("changes", { threadId: map }),
+      await h.behavior.callRpc("changes", { thread: map, board: mapId }),
     ).toMatchObject(Array.from({ length: 6 }, () => ({ actor: "bb:" + map })));
   } finally {
     await h.lifecycle.dispose();
@@ -155,16 +162,17 @@ test("ordinary agent inspects the catalog and edits saved objects, links, groups
 });
 
 test("a worker shares the first path with voice and expands a manually moved node before closing the run", async () => {
-  const { h, tool, prompts, read } = setup();
+  const { mapId, h, tool, prompts, read } = await setup();
   const rpc = h.behavior.callRpc;
   try {
     const prompt = "Show how the client reaches the API, then open the API.";
     const { run } = (await rpc("tasks", {
-      board: map,
+      thread: map,
+      board: mapId,
       request: crypto.randomUUID(),
       command: { action: "start", prompt },
     })) as { run: string };
-    const [instructions, marker, , goal] = prompts[0].split("\n\n");
+    const [instructions, marker, , , goal] = prompts[0].split("\n\n");
     expect(instructions).toMatch(
       /Flux skill.*first verified relationship.*flux_publish/,
     );
@@ -189,12 +197,17 @@ test("a worker shares the first path with voice and expands a manually moved nod
       source: "client.ts",
       targets: first.ids,
     };
-    const { id } = await worker("publish", { final: false, entry });
-    expect(workspace.parse(await rpc("workspace", map)).tasks).toMatchObject([
-      { run, materialId: id },
-    ]);
+    const { id: materialId } = await worker("publish", { final: false, entry });
     expect(
-      await rpc("memory", { board: map, command: { action: "read", id } }),
+      workspace.parse(await rpc("workspace", { thread: map, board: mapId }))
+        .tasks,
+    ).toMatchObject([{ run, materialId }]);
+    expect(
+      await rpc("memory", {
+        thread: map,
+        board: mapId,
+        command: { action: "read", id: materialId },
+      }),
     ).toMatchObject({
       items: [{ run, final: false, targets: first.ids }],
       body: entry.body,
@@ -202,7 +215,8 @@ test("a worker shares the first path with voice and expands a manually moved nod
     expect((await read()).rev).toBe(first.rev);
 
     await rpc("patch", {
-      threadId: map,
+      thread: map,
+      board: mapId,
       edit: { rev: first.rev, move: [{ id: api, x: 900, y: 120 }] },
     });
     const inside = await worker("canvas", { action: "inspect", level: api });
@@ -218,7 +232,7 @@ test("a worker shares the first path with voice and expands a manually moved nod
       basis: "saved",
     });
     expect(await worker("canvas", { action: "review" })).toMatchObject({
-      board: map,
+      boardId: mapId,
       rev: next.rev,
       layout: { levels: 2, total: 0 },
     });
@@ -245,10 +259,11 @@ test("a worker shares the first path with voice and expands a manually moved nod
 });
 
 test("two workers share the source with a person and ordinary BB agent, stop blocks stale writes without undoing other work", async () => {
-  const { h, tool, read } = setup();
+  const { mapId, h, tool, read } = await setup();
   const task = async (command: object) =>
     (await h.behavior.callRpc("tasks", {
-      board: map,
+      thread: map,
+      board: mapId,
       command,
       request: crypto.randomUUID(),
     })) as { run: string };
@@ -261,8 +276,8 @@ test("two workers share the source with a person and ordinary BB agent, stop blo
       run,
       nodes: [{ id: "node", title: group, template: "service" }],
     });
-    expect(await h.behavior.callRpc("boardFor", "child0")).toBe(map);
-    expect(await h.behavior.callRpc("boardFor", "other")).toBe("other");
+    expect(await h.behavior.callRpc("boardFor", "child0")).toBeNull();
+    expect(await h.behavior.callRpc("boardFor", "other")).toBeNull();
     await expect(tool("edit_graph", edit("No run"), "child0")).rejects.toThrow(
       /active run/,
     );
@@ -277,7 +292,8 @@ test("two workers share the source with a person and ordinary BB agent, stop blo
       tool("edit_graph", edit("Cache", b.run), "child1"),
       tool("edit_graph", edit("Shared")),
       h.behavior.callRpc("patch", {
-        threadId: map,
+        thread: map,
+        board: mapId,
         edit: { rev: 0, title: "System" },
       }),
     ]);
@@ -288,9 +304,11 @@ test("two workers share the source with a person and ordinary BB agent, stop blo
     expect((await read()).title).toBe("System");
     expect(
       await tool("canvas", { action: "inspect", run: b.run }, "child1"),
-    ).toMatchObject({ board: map, rev: 4 });
+    ).toMatchObject({ boardId: mapId, rev: 4 });
     expect(
-      workspace.parse(await h.behavior.callRpc("workspace", map)).tasks,
+      workspace.parse(
+        await h.behavior.callRpc("workspace", { thread: map, board: mapId }),
+      ).tasks,
     ).toContainEqual(
       expect.objectContaining({ run: a.run, targets: auth.ids }),
     );
@@ -299,12 +317,12 @@ test("two workers share the source with a person and ordinary BB agent, stop blo
       tool("edit_graph", edit("Late", a.run), "child0"),
     ).rejects.toThrow(/active run/);
     await expect(
-      h.behavior.runCli(["patch", '{"rev":4,"title":"Late"}'], {
+      h.behavior.runCli(["patch", mapId, '{"rev":4,"title":"Late"}'], {
         threadId: "child0",
       }),
     ).resolves.toMatchObject({
       exitCode: 1,
-      stderr: expect.stringMatching(/native Flux/),
+      stderr: expect.stringMatching(/CLI patch is not available/),
     });
     await tool(
       "update_objects",
@@ -316,10 +334,12 @@ test("two workers share the source with a person and ordinary BB agent, stop blo
       "child1",
     );
     const history = (await h.behavior.callRpc("changes", {
-      threadId: map,
+      thread: map,
+      board: mapId,
     })) as { rev: number; actor: string }[];
     await h.behavior.callRpc("history", {
-      threadId: map,
+      thread: map,
+      board: mapId,
       edit: {
         rev: 5,
         direction: "undo",
@@ -329,25 +349,30 @@ test("two workers share the source with a person and ordinary BB agent, stop blo
     const final = await read();
     expect(final.nodes.map((n) => n.title).sort()).toEqual(["Redis", "Shared"]);
     expect(final.title).toBe("System");
-    expect(await h.behavior.callRpc("boardFor", "child0")).toBe(map);
+    expect(await h.behavior.callRpc("boardFor", "child0")).toBeNull();
   } finally {
     await h.lifecycle.dispose();
   }
 });
 
 test("native calls join the shared board trace by operation and run, including failed and stopped edits", async () => {
-  const { h, tool, read } = setup();
+  const { mapId, h, tool, read } = await setup();
   const rpc = h.behavior.callRpc;
   try {
     const { run } = (await rpc("tasks", {
-      board: map,
+      thread: map,
+      board: mapId,
       request: crypto.randomUUID(),
       command: { action: "start", prompt: "Inspect auth" },
     })) as { run: string };
     const { session } = recording.parse(
-      await rpc("startTrace", { board: map, panel: crypto.randomUUID() }),
+      await rpc("startTrace", {
+        thread: map,
+        board: mapId,
+        panel: crypto.randomUUID(),
+      }),
     );
-    const key = { board: map, session };
+    const key = { thread: map, board: mapId, session };
     await tool("canvas", { action: "search", option: "input" });
     await tool(
       "edit_graph",
@@ -374,7 +399,8 @@ test("native calls join the shared board trace by operation and run, including f
       ),
     ).rejects.toThrow();
     await rpc("tasks", {
-      board: map,
+      thread: map,
+      board: mapId,
       request: crypto.randomUUID(),
       command: { action: "stop", run },
     });
@@ -422,7 +448,9 @@ test("native calls join the shared board trace by operation and run, including f
         }),
       }),
     );
-    expect(await rpc("sessions", "child0")).toEqual([]);
+    await expect(
+      rpc("sessions", { thread: "child0", board: mapId }),
+    ).rejects.toThrow(/Select this map/);
     await tool("canvas", { action: "inspect" });
     expect(await rpc("trace", key)).toEqual(rows);
     expect((await read()).rev).toBe(1);
@@ -432,7 +460,7 @@ test("native calls join the shared board trace by operation and run, including f
 });
 
 test("review is scoped, compact and compares edits to the live revision through hide, undo and deletion", async () => {
-  const { h, tool, read } = setup();
+  const { mapId, h, tool, read } = await setup();
   const rpc = h.behavior.callRpc;
   try {
     const parent = (
@@ -498,7 +526,8 @@ test("review is scoped, compact and compares edits to the live revision through 
       changes: [{ ...overlap, change: "resolved" }],
     });
     await rpc("history", {
-      threadId: map,
+      thread: map,
+      board: mapId,
       edit: { rev: 4, direction: "undo" },
     });
     expect(await tool("canvas", { action: "review" })).toMatchObject({
@@ -506,7 +535,8 @@ test("review is scoped, compact and compares edits to the live revision through 
       layout: { total: 1 },
     });
     await rpc("patch", {
-      threadId: map,
+      thread: map,
+      board: mapId,
       edit: { rev: 5, move: [{ id: ids[1], x: 400, y: 0 }] },
     });
     expect(await tool("canvas", { action: "review" })).toMatchObject({
@@ -530,7 +560,7 @@ test("review is scoped, compact and compares edits to the live revision through 
 });
 
 test("failed diagnostics leave a native edit committed exactly once", async () => {
-  const { h, tool, read } = setup();
+  const { h, tool, read } = await setup();
   const fail = vi.spyOn(diagnostics, "diagnose").mockImplementationOnce(() => {
     throw Error("private diagnostic detail");
   });
@@ -553,7 +583,7 @@ test("failed diagnostics leave a native edit committed exactly once", async () =
 });
 
 test("flux_organize layout moves only the chosen area, keeps its center and is idempotent", async () => {
-  const { h, tool, read } = setup();
+  const { mapId, h, tool, read } = await setup();
   try {
     const start = await tool("edit_graph", {
       rev: 0,
@@ -598,7 +628,8 @@ test("flux_organize layout moves only the chosen area, keeps its center and is i
       tool("organize", { rev: result.rev, action: "layout", ids: ["missing"] }),
     ).rejects.toThrow(/visible/);
     await h.behavior.callRpc("history", {
-      threadId: map,
+      thread: map,
+      board: mapId,
       edit: { rev: result.rev, direction: "undo" },
     });
     expect((await read()).nodes).toEqual(before.nodes);

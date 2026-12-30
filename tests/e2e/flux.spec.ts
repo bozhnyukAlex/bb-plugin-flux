@@ -9,12 +9,8 @@ import { browserWindows } from "../../src/server/browser";
 import { board } from "../../src/server/history";
 import { demo } from "../../src/shared/examples/demo";
 import { vectors } from "../../src/shared/examples/vectors";
-import {
-  browserBar,
-  empty,
-  type Patch,
-  type Scene,
-} from "../../src/shared/scene";
+import { browserBar, type Patch, type Scene } from "../../src/shared/scene";
+import { createMap, threadSdk } from "../maps";
 import { calculator, scenario } from "../widgets";
 
 const isMac = process.platform === "darwin";
@@ -23,18 +19,34 @@ const redoLabel = isMac ? "Redo · ⇧⌘Z" : "Redo · Ctrl+Shift+Z";
 
 // Real RPC handlers and SQLite in an isolated host, never the user's scene.
 const test = baseTest.extend<{
-  flux: { current: Scene; patch: (edit: Patch) => Promise<void> };
+  flux: {
+    board: string;
+    current: Scene;
+    patch: (edit: Patch) => Promise<void>;
+  };
 }>({
   flux: async ({ page }, runTest) => {
-    const { bb, harness } = createFakePluginHost({ pluginId: "flux" });
+    const { bb, harness } = createFakePluginHost({
+      pluginId: "flux",
+      sdk: threadSdk(),
+    });
     try {
       plugin(bb);
+      const thread = process.env.BB_THREAD_ID ?? "e2e-thread";
+      const { id: boardId } = await createMap(harness, thread, "E2E");
       const flux = {
-        current: empty,
+        board: boardId,
+        current: board.parse(
+          await harness.behavior.callRpc("read", {
+            thread,
+            board: boardId,
+          }),
+        ),
         async patch(edit: Patch) {
           flux.current = board.parse(
             await harness.behavior.callRpc("patch", {
-              threadId: process.env.BB_THREAD_ID,
+              thread,
+              board: boardId,
               edit,
             }),
           );
@@ -87,7 +99,8 @@ test("the visible map watches CLI requests on BB's socket and returns a PNG", as
           target?.kind === "plugin-read" &&
           target.pluginId === "flux" &&
           target.method === "captureQueue" &&
-          target.read.input === threadId
+          target.read.input.thread === threadId &&
+          target.read.input.board === flux.board
         )
           changes.push(event.type);
       }
@@ -96,6 +109,7 @@ test("the visible map watches CLI requests on BB's socket and returns a PNG", as
   await page.route("**/plugins/flux/rpc/captureQueue", (route) =>
     route.fulfill({ json: { ok: true, result: [ticket] } }),
   );
+  // The panel's real board selection is enough for the frame ticket check.
   await page.goto(new URL("/threads/" + threadId, base).href, {
     waitUntil: "domcontentloaded",
   });
@@ -105,7 +119,8 @@ test("the visible map watches CLI requests on BB's socket and returns a PNG", as
   const frame = page.waitForRequest("**/plugins/flux/rpc/frame");
   await toggle.click();
   expect((await frame).postDataJSON()).toMatchObject({
-    threadId,
+    thread: threadId,
+    board: flux.board,
     ticket,
     png: expect.stringMatching(/^iVBORw0KGgo/),
   });
