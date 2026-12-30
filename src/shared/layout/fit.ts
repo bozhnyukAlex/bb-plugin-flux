@@ -1,5 +1,5 @@
+import { envelope, type Placed } from "./composition";
 import { type Box, overlaps, type Point } from "./geometry";
-type Placed = Box & { id: string };
 type Side = "above" | "below" | "left" | "right";
 export const gap = 64;
 // Treat a new connected component as a rigid group when fitting it among
@@ -10,11 +10,8 @@ export function fitGroup(
   target: Point,
   side?: Side,
 ) {
-  const x = Math.min(...group.map((n) => n.x - n.width / 2)),
-    y = Math.min(...group.map((n) => n.y - n.height / 2));
-  const width = Math.max(...group.map((n) => n.x + n.width / 2)) - x;
-  const height = Math.max(...group.map((n) => n.y + n.height / 2)) - y;
-  const center = { x: x + width / 2, y: y + height / 2 };
+  const center = envelope(group);
+  const { width, height } = center;
   const xs = new Set([target.x]),
     ys = new Set([target.y]);
   for (const n of fixed) {

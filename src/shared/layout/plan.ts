@@ -16,7 +16,12 @@ export const plan = z.strictObject({
     .array(z.strictObject({ ...dimensions, x: z.number(), y: z.number() }))
     .optional(),
   nodes: z.array(
-    z.strictObject({ id, ...dimensions, at: placement.optional() }),
+    z.strictObject({
+      id,
+      ...dimensions,
+      area: z.int().nonnegative().optional(),
+      at: placement.optional(),
+    }),
   ),
   links: z.array(z.strictObject({ id, from: id, to: id, ...dimensions })),
 });
@@ -62,6 +67,10 @@ export function layoutPlan(
     nodes.delete(id);
     edges.delete(id);
   }
+  // Share group membership, never names or contents.
+  const areas = new Map<string, number>();
+  for (const n of nodes.values())
+    if (n.group && !areas.has(n.group)) areas.set(n.group, areas.size);
   return {
     obstacles: [
       ...view.obstacles,
@@ -78,6 +87,7 @@ export function layoutPlan(
       const { width, height } = bounds(n);
       return {
         id: n.id,
+        ...(n.group && { area: areas.get(n.group) }),
         width,
         height,
         ...(at.has(n.id) ? { at: at.get(n.id)! } : {}),
