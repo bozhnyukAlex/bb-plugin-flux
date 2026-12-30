@@ -57,6 +57,7 @@ export function useScene({
   const connection = useRealtimeConnectionState();
   const [scene, setScene] = useState<BoardState>();
   const pending = useRef<Promise<BoardState | undefined> | null>(null);
+  const lastCommit = useRef<BoardState | undefined>(undefined);
 
   const accept = useCallback(
     (next: BoardState) =>
@@ -150,8 +151,17 @@ export function useScene({
     });
     const previous = pending.current;
     const request = (async () => {
-      const current = previous ? await previous : scene;
+      let current = previous ? await previous : scene;
       if (!current) return;
+      // The queue can drain before React renders the acknowledgement. Only
+      // advance a shortcut past the visible revision for our own writes.
+      if (
+        typeof edit === "string" &&
+        !target &&
+        lastCommit.current &&
+        lastCommit.current.rev > current.rev
+      )
+        current = lastCommit.current;
       if (edit === "undo" && !target && !current.canUndo) return current;
       if (edit === "redo" && !current.canRedo) return current;
       report("");
@@ -175,6 +185,7 @@ export function useScene({
         rev: next.rev,
         durationMs: Math.round(performance.now() - started),
       });
+      lastCommit.current = next;
       accept(next);
       return response;
     })()
@@ -196,6 +207,7 @@ export function useScene({
             JSON.stringify(sceneSchema.strip().parse(current))
           ) {
             emit?.("verified", { operation, rev: current.rev });
+            lastCommit.current = current;
             return current;
           }
         }

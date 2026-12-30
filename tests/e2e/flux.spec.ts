@@ -370,13 +370,14 @@ test("embedded Chrome supports input, scrolling, resizing without reloading and 
       return;
     }
     if (req.url === "/") visits++;
+    // Sample the scrolled content itself, without waiting for a scroll
+    // handler to repaint a second frame in the screencast.
     res.end(`<!doctype html><style>
-      html{background:#ff0000;height:3000px}html:has(input:valid){background:#00ff00}
-      html.scrolled:has(input:valid){background:#0000ff}input{width:240px;height:60px}
+      html{background:#ff0000}html:has(input:valid){background:#00ff00}
+      input{width:240px;height:60px}
       a{display:block;width:180px;height:60px}
-      </style><input required pattern="flux"><a href="/next">Next</a><script>
-      onscroll=()=>document.documentElement.classList.toggle('scrolled',scrollY>0)
-      </script>`);
+      main{position:absolute;inset:200px 0 auto;height:2800px;background:#0000ff}
+      </style><input required pattern="flux"><a href="/next">Next</a><main></main>`);
   });
   await new Promise<void>((resolve) => site.listen(0, "127.0.0.1", resolve));
   try {
@@ -425,16 +426,23 @@ test("embedded Chrome supports input, scrolling, resizing without reloading and 
           (x, i, channels) => x > 200 && channels[(i + 1) % 3] < 50,
         );
       });
+    // A cold second Chrome process can take longer than a frame update.
+    await expect(canvas).toHaveAttribute("width", String(node.width), {
+      timeout: 15_000,
+    });
     await expect.poll(color).toBe(0);
     const box = (await canvas.boundingBox())!;
     await page.mouse.click(box.x + box.width * 0.1, box.y + box.height * 0.1);
     await page.keyboard.type("flux");
     await expect.poll(color).toBe(1);
     await page.keyboard.press("ControlOrMeta+z");
+    // The pre-undo frame is also green. Observe undo before testing redo.
+    await expect.poll(color).toBe(0);
     await page.keyboard.press("ControlOrMeta+Shift+z");
     await expect.poll(color).toBe(1);
     expect(flux.current.rev).toBe(1);
     const initial = await root.locator(".flux-zoom").innerText();
+    await canvas.hover();
     await page.mouse.wheel(0, 200);
     await expect.poll(color).toBe(2);
     await expect(root.locator(".flux-zoom")).toHaveText(initial);
@@ -457,7 +465,7 @@ test("embedded Chrome supports input, scrolling, resizing without reloading and 
     await expect(canvas).toHaveAttribute("width", String(resized.width));
     expect(flux.current.nodes[0]).toEqual(resized);
     await expect.poll(color).toBe(2);
-    await page.mouse.move(box.x + 20, box.y + 20);
+    await canvas.hover();
     await page.mouse.wheel(0, -500);
     await expect.poll(color).toBe(1);
     expect(visits).toBe(1);
