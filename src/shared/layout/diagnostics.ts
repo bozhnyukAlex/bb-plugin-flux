@@ -1,7 +1,6 @@
 import type { MapData } from "../view";
-import { type Box, overlaps } from "./geometry";
+import { type Box, intersects, overlaps } from "./geometry";
 import { crosses, type Segment, segments, sharedLength } from "./quality";
-import { intersects } from "./routing";
 
 type Kind =
   | "node_overlap"

@@ -26,7 +26,17 @@ export function sharedLength(a: Segment, b: Segment) {
   return Math.max(0, end - start);
 }
 
-export function crosses(a: Segment, b: Segment) {
+// Include endpoints during route selection so sliding an intersection
+// onto a bend cannot hide it. Review counts only transverse crossings.
+export function crosses(a: Segment, b: Segment, includeEnds = false) {
+  if (includeEnds)
+    return (
+      a.horizontal !== b.horizontal &&
+      a.start <= b.line &&
+      b.line <= a.end &&
+      b.start <= a.line &&
+      a.line <= b.end
+    );
   return (
     a.horizontal !== b.horizontal &&
     a.start < b.line &&
@@ -69,6 +79,7 @@ export type Quality = {
   sharedPairs: number;
   sharedLength: number;
   crossings: number;
+  crowded: number;
   bends: number;
   length: number;
 };
@@ -80,6 +91,7 @@ export function compareQuality(a: Quality, b: Quality) {
     a.sharedPairs - b.sharedPairs ||
     a.sharedLength - b.sharedLength ||
     a.crossings - b.crossings ||
+    a.crowded - b.crowded ||
     a.bends - b.bends ||
     a.length - b.length
   );

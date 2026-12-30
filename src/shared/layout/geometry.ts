@@ -90,3 +90,28 @@ export function cardContent(n: Extract<Item, { kind: "vector" }>) {
     height: icon + title.length * 23 + detail.length * 19 + 26,
   };
 }
+
+export function intersects(a: Point, b: Point, r: Box, pad = 0) {
+  return (
+    Math.min(a.x, b.x) < r.x + r.width / 2 + pad &&
+    Math.max(a.x, b.x) > r.x - r.width / 2 - pad &&
+    Math.min(a.y, b.y) < r.y + r.height / 2 + pad &&
+    Math.max(a.y, b.y) > r.y - r.height / 2 - pad
+  );
+}
+export function simplify(points: Point[]) {
+  const result: Point[] = [];
+  for (const point of points) {
+    const a = result.at(-2),
+      b = result.at(-1);
+    if (b && b.x === point.x && b.y === point.y) continue;
+    if (
+      a &&
+      b &&
+      ((a.x === b.x && b.x === point.x) || (a.y === b.y && b.y === point.y))
+    )
+      result.pop();
+    result.push({ x: point.x, y: point.y });
+  }
+  return result;
+}

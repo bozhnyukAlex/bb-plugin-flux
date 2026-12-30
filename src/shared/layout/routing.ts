@@ -4,11 +4,15 @@ import {
   type Box,
   halfHeight,
   halfWidth,
+  intersects,
   labelSize,
   overlaps,
   type Point,
   rowY,
+  simplify,
 } from "./geometry";
+import { improveRoutes } from "./optimize";
+export { intersects } from "./geometry";
 
 type Label = Box & { lines: string[] };
 type Port = Point & { exit: Point; horizontal: boolean; offset: number };
@@ -28,14 +32,6 @@ const midpoint = (a: Point, b: Point) => ({
   x: (a.x + b.x) / 2,
   y: (a.y + b.y) / 2,
 });
-export function intersects(a: Point, b: Point, r: Box, pad = 0) {
-  return (
-    Math.min(a.x, b.x) < r.x + r.width / 2 + pad &&
-    Math.max(a.x, b.x) > r.x - r.width / 2 - pad &&
-    Math.min(a.y, b.y) < r.y + r.height / 2 + pad &&
-    Math.max(a.y, b.y) > r.y - r.height / 2 - pad
-  );
-}
 function hits(points: Point[], box: Box, pad = 0) {
   return points.some((p, i) => i > 0 && intersects(points[i - 1], p, box, pad));
 }
@@ -106,23 +102,6 @@ function ports(nodes: Map<string, Item>, links: Link[]) {
         : { x, y: n.y + sign * (h + 12) };
       result.set(n.id + ":" + id, { x, y, exit, horizontal, offset });
     });
-  }
-  return result;
-}
-
-function simplify(points: Point[]) {
-  const result: Point[] = [];
-  for (const point of points) {
-    const a = result.at(-2),
-      b = result.at(-1);
-    if (b && distance(b, point) === 0) continue;
-    if (
-      a &&
-      b &&
-      ((a.x === b.x && b.x === point.x) || (a.y === b.y && b.y === point.y))
-    )
-      result.pop();
-    result.push({ x: point.x, y: point.y });
   }
   return result;
 }
@@ -261,10 +240,13 @@ function connect(s: Port, t: Port, boxes: Obstacle[], l: Link): Route {
       path: "",
       warning: l.id + " has no clear port. Move overlapping objects apart.",
     };
-  const points = simplify([{ x, y }, ...line, end]);
+  return polyline(simplify([{ x, y }, ...line, end]), [s.exit, t.exit]);
+}
+
+function polyline(points: Point[], exits: [Point, Point]): Route {
   return {
     ...anchor(points),
-    exits: [s.exit, t.exit],
+    exits,
     points,
     path: points.map(({ x, y }, i) => (i ? " L" : "M") + x + " " + y).join(""),
   };
@@ -356,6 +338,9 @@ export function routeGraph(
           hits(old.points, b, 14) || (old.label && overlaps(old.label, b, 8)),
       );
     routes.set(l.id, keep ? old : connect(s, t, boxes, l));
+  }
+  for (const [id, points] of improveRoutes(links, routes, boxes)) {
+    routes.set(id, polyline(points, routes.get(id)!.exits!));
   }
   const occupied: Box[] = [...boxes];
   for (const l of links) {

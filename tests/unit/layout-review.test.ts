@@ -45,7 +45,7 @@ function review(scene: Scene, parent?: string) {
   return reviewLayout(scene, mapView(scene, parent), { subtree: true });
 }
 
-test("Flux architecture investigation detects both merged paths, including indirect rerouting", () => {
+test("Flux architecture investigation separates both merged paths without moving any objects", () => {
   // Actual dimensions and connections from the two affected levels. Omit
   // artwork, captions and the six unrelated subgraphs from the recording.
   const row = (names: string[], y: number, parent?: string) =>
@@ -76,22 +76,17 @@ test("Flux architecture investigation detects both merged paths, including indir
       "chat:human:main dictate:panel:main standard:main:native delegated:worker:native commit:native:scene work:channel:tasks materials:channel:memory launch:tasks:worker publish:worker:tasks save:tasks:memory",
     ),
   });
-  const pair = {
-    kind: "shared_segment",
-    ids: ["realtime", "view"],
-    severity: "warning",
-  };
-  expect(delta(empty, first)).toMatchObject({
-    status: "clear",
-    total: 0,
-    changes: [],
-  });
-  expect(delta(first, second)).toMatchObject({
-    changes: [{ ...pair, change: "new", length: 23 }],
-  });
-  expect(delta(second, third)).toMatchObject({
-    changes: [{ ...pair, change: "worse", previousLength: 23, length: 34.5 }],
-  });
+  for (const [a, b] of [
+    [empty, first],
+    [first, second],
+    [second, third],
+  ]) {
+    expect(delta(a, b)).toMatchObject({
+      status: "clear",
+      total: 0,
+      changes: [],
+    });
+  }
   const nested = apply(third, {
     rev: 3,
     nodes: [
@@ -105,26 +100,32 @@ test("Flux architecture investigation detects both merged paths, including indir
       "nav:dispatch:canvasTool art:dispatch:marks mutate:dispatch:graph present:canvasTool:local temp:marks:local persist:marks:shared graphPatch:graph:shared info:local:result drawn:shared:result",
     ),
   });
-  const inner = {
-    kind: "shared_segment",
-    ids: ["nav", "temp"],
-    severity: "warning",
-    length: 11.5,
-  };
   expect(delta(third, nested, "channel")).toMatchObject({
     level: "channel",
-    changes: [{ ...inner, change: "new" }],
+    total: 0,
+    changes: [],
   });
-  expect(delta(third, nested)).toMatchObject({ total: 1, changes: [] });
+  expect(delta(third, nested)).toMatchObject({ total: 0, changes: [] });
   expect(review(nested)).toMatchObject({
     levels: 2,
-    total: 2,
+    total: 0,
     crossings: 0,
-    issues: [
-      { ...pair, level: null, length: 34.5 },
-      { ...inner, level: "channel" },
-    ],
+    issues: [],
   });
+  for (const [level, ids] of [
+    [undefined, ["realtime", "view"]],
+    ["channel", ["nav", "temp"]],
+  ] as const) {
+    const { network } = mapView(nested, level);
+    expect(network.routes.size).toBe(level ? 9 : 19);
+    for (const id of ids)
+      expect(network.routes.get(id)?.points).toHaveLength(4);
+    for (const { id, x, y } of nested.nodes.filter((n) => n.parent === level)) {
+      expect(network.boxes).toContainEqual(
+        expect.objectContaining({ id, x, y }),
+      );
+    }
+  }
   const moved = apply(nested, {
     rev: 4,
     move: [{ id: "voice", x: 862, y: 0 }],
@@ -132,12 +133,9 @@ test("Flux architecture investigation detects both merged paths, including indir
   expect(delta(nested, moved)).toMatchObject({
     total: 0,
     status: "clear",
-    changes: [{ ...pair, change: "resolved" }],
+    changes: [],
   });
-  expect(review(moved)).toMatchObject({
-    total: 1,
-    issues: [{ ...inner, level: "channel" }],
-  });
+  expect(review(moved)).toMatchObject({ total: 0, issues: [] });
   const final = apply(moved, {
     rev: 5,
     move: moved.nodes
@@ -145,7 +143,7 @@ test("Flux architecture investigation detects both merged paths, including indir
       .map(({ id, x, y }) => ({ id, x, y: y === 285 ? 265 : 530 })),
   });
   expect(delta(moved, final, "channel")).toMatchObject({
-    changes: [{ ...inner, change: "resolved" }],
+    changes: [],
   });
   expect(review(final)).toMatchObject({
     levels: 2,
@@ -177,6 +175,37 @@ function paths() {
   };
   return { view, line, issues: () => [...diagnose(view).issues.values()] };
 }
+test("review reports new, worsened, unchanged and resolved segments even if routing cannot separate them", () => {
+  function state(rev: number, length: number) {
+    const { view, line } = paths();
+    line("out", [0, 0], [60, 0]);
+    line("back", [120, 0], [60 - length, 0]);
+    return { ...view, rev };
+  }
+  const pair = {
+    kind: "shared_segment",
+    ids: ["back", "out"],
+    severity: "warning",
+  };
+  const changes = (from: number, to: number) =>
+    reviewEdit(
+      null,
+      "saved",
+      () => state(0, from),
+      () => state(1, to),
+    );
+  expect(changes(0, 23)).toMatchObject({
+    changes: [{ ...pair, change: "new", length: 23 }],
+  });
+  expect(changes(23, 34.5)).toMatchObject({
+    changes: [{ ...pair, change: "worse", previousLength: 23, length: 34.5 }],
+  });
+  expect(changes(34.5, 34.5)).toMatchObject({ total: 1, changes: [] });
+  expect(changes(34.5, 0)).toMatchObject({
+    total: 0,
+    changes: [{ ...pair, change: "resolved", length: 34.5 }],
+  });
+});
 test("shared paths count length once per pair and exclude exits, touches and transverse crossings", () => {
   const { view, line, issues } = paths();
   line("out", [0, 0], [20, 0], [50, 0]);
