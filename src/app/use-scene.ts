@@ -148,9 +148,7 @@ export function useScene({
           }),
       base: typeof edit === "string" ? scene?.rev : edit.rev,
     });
-    return enqueue(scene, edit, target, (current) =>
-      commit(current).catch(recover),
-    );
+    return enqueue(scene, edit, (current) => commit(current).catch(recover));
     async function commit(current: BoardState) {
       if (edit === "undo" && !target && !current.canUndo) return current;
       if (edit === "redo" && !current.canRedo) return current;

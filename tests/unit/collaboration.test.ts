@@ -32,14 +32,41 @@ function setup() {
     db: bb.storage.database(),
   };
 }
-test("only consecutive shortcuts can advance past the rendered revision", async () => {
+test("undo waits for a local save even if the visible scene has no undo step yet", async () => {
+  const { store, dispose } = setup();
+  try {
+    const enqueue = createEditQueue();
+    const visible = store.state(map);
+    const edit = { rev: 0, nodes: [node("local")] };
+    const saved = store.commit(map, edit);
+    let confirm!: () => void;
+    const reply = new Promise<typeof saved>((resolve) => {
+      confirm = () => resolve(saved);
+    });
+    const saving = enqueue(visible, edit, () => reply);
+    const undo = enqueue(visible, "undo", async (base) => {
+      if (!base.canUndo) return base;
+      return store.commit(map, { rev: base.rev, direction: "undo" });
+    });
+    confirm();
+    await saving;
+    await expect(undo).resolves.toMatchObject({
+      rev: 2,
+      nodes: [],
+      canRedo: true,
+    });
+  } finally {
+    await dispose();
+  }
+});
+test("rapid shortcuts follow confirmed history but stop at an unseen peer edit", async () => {
   const { store, dispose } = setup();
   try {
     const enqueue = createEditQueue();
     const first = node("first");
     const visible = store.commit(map, { rev: 0, nodes: [first] });
     const step = (direction: "undo" | "redo") =>
-      enqueue(visible, direction, undefined, async ({ rev }) =>
+      enqueue(visible, direction, async ({ rev }) =>
         store.commit(map, { rev, direction }),
       );
     // The panel has not rendered again, even after the first request drains.
@@ -49,12 +76,12 @@ test("only consecutive shortcuts can advance past the rendered revision", async 
     const rendered = store.state(map);
     store.commit(map, { rev: 3, nodes: [node("peer", 400)] });
     const unchanged = { rev: rendered.rev, nodes: [first] };
-    await enqueue(rendered, unchanged, undefined, async () =>
+    await enqueue(rendered, unchanged, async () =>
       store.commit(map, unchanged),
     );
     expect(store.read(map).rev).toBe(5);
     await expect(
-      enqueue(rendered, "undo", undefined, async ({ rev }) =>
+      enqueue(rendered, "undo", async ({ rev }) =>
         store.commit(map, { rev, direction: "undo" }),
       ),
     ).rejects.toThrow(/map has changed/);
