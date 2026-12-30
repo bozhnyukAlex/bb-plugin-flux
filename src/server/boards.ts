@@ -283,14 +283,15 @@ export function createBoards(
   }
   function bind(thread: string, board: string, p: string, generation?: number) {
     const existing = db
-      .prepare<[string], { generation: number }>(
-        "SELECT generation FROM board_bindings WHERE thread=?",
+      .prepare<[string], { board: string; generation: number }>(
+        "SELECT board,generation FROM board_bindings WHERE thread=?",
       )
       .get(thread);
     if (
       generation !== undefined &&
       existing &&
-      generation < existing.generation
+      (generation < existing.generation ||
+        (generation === existing.generation && existing.board !== board))
     )
       return false;
     db.prepare(
@@ -329,7 +330,7 @@ export function createBoards(
     if (
       generation !== undefined &&
       existing &&
-      generation < existing.generation
+      generation <= existing.generation
     )
       throw Error("Map selection is stale.");
     const id = "b_" + randomUUID();
@@ -375,15 +376,24 @@ export function createBoards(
           db.prepare("SELECT 1 FROM board_tombstones WHERE board=?").get(board)
         )
           throw Error("Map already deleted.");
+        // Stale rows from superseded workers do not keep a map deleted after
+        // a later run of the same worker already finished.
+        const live = `r.state IN (${activeSql}) AND (
+          r.worker IS NULL OR r.id = (
+            SELECT l.id FROM runs l
+            WHERE l.board=r.board AND l.worker=r.worker
+            ORDER BY l.rowid DESC LIMIT 1
+          )
+        )`;
         const active = db
           .prepare(
-            `SELECT id FROM runs WHERE board=? AND state IN (${activeSql}) LIMIT 1`,
+            `SELECT r.id FROM runs r WHERE r.board=? AND ${live} LIMIT 1`,
           )
           .get(board) as { id: string } | undefined;
         const pair = db
           .prepare(
             `SELECT a.run FROM board_run_access a JOIN runs r ON r.id=a.run
-           WHERE a.board=? AND r.state IN (${activeSql}) LIMIT 1`,
+           WHERE a.board=? AND ${live} LIMIT 1`,
           )
           .get(board) as { run: string } | undefined;
         if (active || pair)

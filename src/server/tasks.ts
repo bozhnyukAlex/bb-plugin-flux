@@ -289,21 +289,22 @@ export function createTasks(
       Date.now(),
       caller,
     );
-    if (worker && prev) {
+    if (
+      worker &&
+      prev &&
+      [
+        "running",
+        "queued",
+        "stopping",
+        "unconfirmed",
+        "stop unconfirmed",
+      ].includes(prev.state)
+    ) {
       db.prepare(
         `INSERT OR IGNORE INTO board_run_access(run,board,at)
          SELECT ?,board,at FROM board_run_access WHERE run=?`,
       ).run(id, prev.id);
-      if (
-        [
-          "running",
-          "queued",
-          "stopping",
-          "unconfirmed",
-          "stop unconfirmed",
-        ].includes(prev.state)
-      )
-        update(prev, "superseded", "Replaced by follow-up");
+      update(prev, "superseded", "Replaced by follow-up");
     }
     log(board, "bb.request", {
       worker,
@@ -355,15 +356,19 @@ export function createTasks(
       if (!boardId)
         throw Error("Specify the target map ID for this Flux call.");
       await boards.authorize(worker, boardId, project);
-      boards.allow(run!.id, boardId);
+      // Waiting for a Delete can overlap a follow-up or completion.
+      const current = id ? get.get(id) : bound.get(worker);
+      if (!activeRun(current, worker, project, id))
+        throw Error("Use the active run ID for this delegated Flux thread.");
+      boards.allow(current!.id, boardId);
       return {
         board: boardId,
-        run: run!,
+        run: current!,
         writer: {
           actor: "bb:" + worker,
           worker,
           project,
-          run: run!.id,
+          run: current!.id,
         },
       };
     }

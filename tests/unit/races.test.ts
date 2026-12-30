@@ -5,6 +5,7 @@ import {
 import { expect, test, vi } from "vitest";
 
 import plugin from "../../src/server";
+import { board } from "../../src/server/history";
 import { workspace } from "../../src/shared/work";
 import { createMap, threadSdk } from "../maps";
 
@@ -422,6 +423,157 @@ test("flux_publish on a new map waits for a Delete that started first", async ()
         .prepare("SELECT count(*) AS n FROM board_run_access WHERE board=?")
         .get(B.id),
     ).toEqual({ n: 0 });
+  } finally {
+    await h.lifecycle.dispose();
+  }
+});
+
+test("a delayed rejected Delete does not let a superseded run access its target map", async () => {
+  const children: ReturnType<typeof makeThreadResponse>[] = [];
+  let gateOwner = false;
+  let releaseOwner: (() => void) | undefined;
+  let arrived: (() => void) | undefined;
+  const ownerStarted = new Promise<void>((resolve) => {
+    arrived = resolve;
+  });
+  const host = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk({
+      get: async ({ threadId }: { threadId: string }) => {
+        if (threadId === "owner" && gateOwner) {
+          gateOwner = false;
+          arrived?.();
+          await new Promise<void>((resolve) => {
+            releaseOwner = resolve;
+          });
+        }
+        return makeThreadResponse({ id: threadId, projectId: "p1" });
+      },
+      list: async (
+        args: { threadIds?: string[]; parentThreadId?: string } = {},
+      ) => {
+        if (args.threadIds)
+          return children.filter((child) => args.threadIds!.includes(child.id));
+        if (args.parentThreadId)
+          return children.filter(
+            (child) => child.parentThreadId === args.parentThreadId,
+          );
+        return children;
+      },
+      spawn: async (args: { parentThreadId?: string }) => {
+        const child = makeThreadResponse({
+          id: "worker" + children.length,
+          projectId: "p1",
+          parentThreadId: args.parentThreadId,
+          originPluginId: "flux",
+        });
+        children.push(child);
+        return child;
+      },
+      getPluginMetadata: async () => ({}),
+      send: async () => ({
+        ok: true,
+        delivery: "sent" as const,
+        messageSequence: 1,
+      }),
+      stop: async () => ({ ok: true }),
+    }),
+  });
+  plugin(host.bb);
+  const h = host.harness;
+  const rpc = h.behavior.callRpc;
+  try {
+    const A = await createMap(h, "owner", "A");
+    const B = await createMap(h, "owner", "B");
+    await rpc("patch", {
+      thread: "owner",
+      board: B.id,
+      edit: {
+        rev: 0,
+        nodes: [
+          {
+            id: "seed",
+            kind: "service",
+            title: "Seed",
+            color: "ice",
+            x: 0,
+            y: 0,
+          },
+        ],
+      },
+    });
+    const first = (await rpc("tasks", {
+      thread: "owner",
+      board: A.id,
+      request: crypto.randomUUID(),
+      command: { action: "start", prompt: "Work A" },
+    })) as { run: string };
+    await vi.waitFor(async () => {
+      const tasks = workspace.parse(
+        await rpc("workspace", { thread: "owner", board: A.id }),
+      ).tasks;
+      expect(tasks[0]?.bound).toBe(true);
+    });
+    await rpc("tasks", {
+      thread: "owner",
+      board: B.id,
+      request: crypto.randomUUID(),
+      command: { action: "start", prompt: "Work B" },
+    });
+    await vi.waitFor(async () => {
+      const tasks = workspace.parse(
+        await rpc("workspace", { thread: "owner", board: B.id }),
+      ).tasks;
+      expect(tasks[0]?.bound).toBe(true);
+    });
+    gateOwner = true;
+    const deletion = rpc("deleteBoard", { thread: "owner", board: B.id });
+    await ownerStarted;
+    let inspectionSettled = false;
+    const inspection = h.behavior
+      .callAgentTool(
+        "flux_canvas",
+        { run: first.run, boardId: B.id, action: "inspect" },
+        { threadId: "worker0", projectId: "p1" },
+      )
+      .finally(() => {
+        inspectionSettled = true;
+      });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(inspectionSettled).toBe(false);
+    const follow = (await rpc("tasks", {
+      thread: "owner",
+      board: A.id,
+      request: crypto.randomUUID(),
+      command: {
+        action: "send_message",
+        run: first.run,
+        prompt: "Continue",
+      },
+    })) as { run: string };
+    expect(follow.run).not.toBe(first.run);
+    const db = host.bb.storage.database();
+    await vi.waitFor(() => {
+      expect(
+        db.prepare("SELECT state FROM runs WHERE id=?").get(first.run),
+      ).toEqual({ state: "superseded" });
+    });
+    releaseOwner?.();
+    await expect(deletion).rejects.toThrow(/Stop active tasks/);
+    await expect(inspection).rejects.toThrow(/active run/);
+    expect(
+      db
+        .prepare(
+          "SELECT count(*) AS n FROM board_run_access WHERE run=? AND board=?",
+        )
+        .get(first.run, B.id),
+    ).toEqual({ n: 0 });
+    expect(
+      board
+        .parse(await rpc("read", { thread: "owner", board: B.id }))
+        .nodes.map((node) => node.id),
+    ).toEqual(["seed"]);
   } finally {
     await h.lifecycle.dispose();
   }

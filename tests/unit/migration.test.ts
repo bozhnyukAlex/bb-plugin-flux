@@ -1331,3 +1331,77 @@ test("deleting a migrated map does not re-import it after restart", async () => 
     await host.harness.lifecycle.dispose();
   }
 });
+
+test("a migrated map with an old running run and a completed latest run is deletable after restart", async () => {
+  const host = legacyHost(async ({ threadIds }) =>
+    (threadIds ?? ["stale-runs"]).map((id) =>
+      makeThreadResponse({ id, projectId: "p1" }),
+    ),
+  );
+  const db = host.bb.storage.database();
+  host.bb.storage.migrate(db, oldMigrations);
+  db.prepare("INSERT INTO scenes VALUES(?,?)").run(
+    "stale-runs",
+    listedScene("Stale runs"),
+  );
+  const insert = db.prepare(
+    "INSERT INTO runs(id,board,request,project,worker,title,targets,created,state) VALUES(?,?,?,?,?,?,?,?,?)",
+  );
+  insert.run(
+    "00000000-0000-4000-8000-000000000501",
+    "stale-runs",
+    "r1",
+    "p1",
+    "worker",
+    "Old",
+    "[]",
+    10,
+    "running",
+  );
+  insert.run(
+    "00000000-0000-4000-8000-000000000502",
+    "stale-runs",
+    "r2",
+    "p1",
+    "worker",
+    "Latest",
+    "[]",
+    20,
+    "complete",
+  );
+  plugin(host.bb);
+  let current = host;
+  try {
+    let board = "";
+    await vi.waitFor(async () => {
+      const fresh = current.bb.storage.database();
+      const row = fresh
+        .prepare("SELECT state,board FROM board_legacy WHERE key='stale-runs'")
+        .get() as { state: string; board: string };
+      expect(row.state).toBe("migrated");
+      board = row.board;
+    });
+    current = await host.harness.lifecycle.reload(plugin);
+    const fresh = current.bb.storage.database();
+    expect(
+      fresh.prepare("SELECT board,state,worker FROM runs ORDER BY rowid").all(),
+    ).toEqual([
+      { board, state: "running", worker: "worker" },
+      { board, state: "complete", worker: "worker" },
+    ]);
+    await expect(
+      current.harness.behavior.callRpc("deleteBoard", {
+        thread: "stale-runs",
+        board,
+      }),
+    ).resolves.toBeNull();
+    await expect(
+      current.harness.behavior.callRpc("read", {
+        thread: "stale-runs",
+        board,
+      }),
+    ).rejects.toThrow(/unavailable/);
+  } finally {
+    await current.harness.lifecycle.dispose();
+  }
+});

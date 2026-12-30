@@ -15,6 +15,16 @@ import {
 import type { rpcContract } from "../../server";
 import type { Emit, Recording, TraceSession } from "../../shared/trace";
 
+type StartClaim = {
+  board: string;
+  startedAt: number;
+  cancelled: boolean;
+  session?: string;
+  request?: Promise<Recording>;
+  settling?: Promise<Recording | undefined>;
+  error?: unknown;
+};
+
 export function useTrace(
   thread: string,
   board: string,
@@ -30,11 +40,7 @@ export function useTrace(
   const id = useRef(0);
   const boardRef = useRef(board);
   boardRef.current = board;
-  const starting = useRef<{
-    promise: Promise<Recording>;
-    board: string;
-    cancelled: boolean;
-  } | null>(null);
+  const claim = useRef<StartClaim | null>(null);
   const refresh = useCallback(async () => {
     if (!board) return;
     const request = ++id.current;
@@ -138,26 +144,69 @@ export function useTrace(
     },
     [rpc, report, thread],
   );
+  const settle = useCallback(
+    async (pending: StartClaim): Promise<Recording | undefined> => {
+      if (pending.session)
+        return { board: pending.board, panel, session: pending.session };
+      if (pending.settling) return pending.settling;
+      const request = pending.request;
+      if (!request) return undefined;
+      const task = (async () => {
+        try {
+          const started = await request;
+          pending.request = undefined;
+          pending.session = started.session;
+          pending.error = undefined;
+          return started;
+        } catch (error) {
+          pending.error = error;
+          // An accepted start may lose its reply; check the board before
+          // allowing a switch away from it.
+          const list = await rpc.call("sessions", {
+            thread,
+            board: pending.board,
+          });
+          pending.request = undefined;
+          const active = list.find(
+            (session) =>
+              session.ended === null && session.started >= pending.startedAt,
+          );
+          if (!active) return undefined;
+          pending.session = active.id;
+          pending.error = undefined;
+          return { board: pending.board, panel, session: active.id };
+        } finally {
+          pending.settling = undefined;
+        }
+      })();
+      pending.settling = task;
+      return task;
+    },
+    [panel, rpc, thread],
+  );
   const stopOwn = useCallback(async () => {
-    const pending = starting.current;
-    if (pending) {
-      pending.cancelled = true;
-      let started: Recording;
-      try {
-        started = await pending.promise;
-      } catch {
-        if (starting.current === pending) starting.current = null;
-        return;
-      }
-      if (starting.current === pending) starting.current = null;
-      await stopSession(started);
-      setOwner(undefined);
+    const pending = claim.current;
+    if (!pending) return;
+    pending.cancelled = true;
+    const started = await settle(pending);
+    if (!started) {
+      if (claim.current === pending) claim.current = null;
       return;
     }
-    if (!owner) return;
-    await stopSession(owner);
-    setOwner(undefined);
-  }, [owner, starting, stopSession]);
+    setOwner((current) =>
+      current?.board === started.board && current.session === started.session
+        ? current
+        : started,
+    );
+    // Keep ownership until the server confirms this recording ended.
+    await stopSession(started);
+    if (claim.current === pending) claim.current = null;
+    setOwner((current) =>
+      current?.board === started.board && current.session === started.session
+        ? undefined
+        : current,
+    );
+  }, [settle, stopSession]);
   async function control(
     action: "start" | "stop" | "delete",
     session?: string,
@@ -168,36 +217,46 @@ export function useTrace(
     try {
       if (action === "start") {
         const requested = board;
-        const task = {
-          promise: rpc.call("startTrace", {
+        const pending: StartClaim = {
+          board: requested,
+          startedAt: Date.now(),
+          cancelled: false,
+          request: rpc.call("startTrace", {
             thread,
             board: requested,
             panel,
           }),
-          board: requested,
-          cancelled: false,
         };
-        starting.current = task;
-        try {
-          const started = await task.promise;
-          if (starting.current === task) starting.current = null;
-          if (task.cancelled) return;
-          if (boardRef.current !== requested) {
-            // The panel moved to another map while the request was in flight.
-            await stopSession(started).catch(() => {});
-            return;
-          }
-          setOwner(started);
-        } catch (error) {
-          if (starting.current === task) starting.current = null;
-          throw error;
+        claim.current = pending;
+        const started = await settle(pending);
+        if (!started) {
+          if (claim.current === pending) claim.current = null;
+          throw pending.error ?? Error("Recording update failed.");
         }
-      } else if (session)
+        pending.session = started.session;
+        if (pending.cancelled) return;
+        if (boardRef.current !== requested) {
+          // The panel moved to another map while the request was in flight.
+          try {
+            await stopSession(started);
+            if (claim.current === pending) claim.current = null;
+          } catch {
+            // Keep the claim so a later switch retries stopping A.
+          }
+          return;
+        }
+        setOwner(started);
+      } else if (session) {
         await rpc.call(action === "stop" ? "stopTrace" : "deleteTrace", {
           thread,
           board,
           session,
         });
+        if (claim.current?.session === session) claim.current = null;
+        setOwner((current) =>
+          current?.session === session ? undefined : current,
+        );
+      }
       await refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Recording update failed.");

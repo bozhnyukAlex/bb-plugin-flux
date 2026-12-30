@@ -65,8 +65,12 @@ export function plan(
     target: Scene,
     commands: Parameters<typeof planDrawings>[0],
   ) {
-    if (commands.some((command) => command.temporary === true))
-      throw Error("Temporary drawings are not saved on this map.");
+    if (
+      commands.some(
+        (command) => command.temporary === true || command.action === "clear",
+      )
+    )
+      throw Error("Temporary drawings and clear are not saved on this map.");
     const marks = projection(target, level);
     if (marks.view.cases.some((c) => c.ambiguous))
       throw Error("Choose an unambiguous scenario.");

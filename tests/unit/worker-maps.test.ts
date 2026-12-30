@@ -875,6 +875,70 @@ test("a follow-up supersedes the old run and releases both maps after the last r
   }
 });
 
+test("a follow-up after a completed run does not inherit map access pairs", async () => {
+  const { host, h, rpc, tool, start, bound } = setup({
+    owner: "p1",
+    worker0: "p1",
+  });
+  const current = host;
+  try {
+    const A = await createMap(h, "owner", "A");
+    const B = await createMap(h, "owner", "B");
+    const first = await start(A.id, "First run");
+    await bound(A.id);
+    await tool(
+      "canvas",
+      { run: first, boardId: B.id, action: "inspect" },
+      "worker0",
+    );
+    await tool(
+      "publish",
+      { run: first, boardId: A.id, entry: entry("Final"), final: true },
+      "worker0",
+    );
+    const follow = (await rpc("tasks", {
+      thread: "owner",
+      board: A.id,
+      request: crypto.randomUUID(),
+      command: { action: "send_message", run: first, prompt: "Continue" },
+    })) as { run: string };
+    expect(follow.run).not.toBe(first);
+    await vi.waitFor(async () => {
+      const tasks = workspace.parse(
+        await rpc("workspace", { thread: "owner", board: A.id }),
+      ).tasks;
+      expect(tasks.find((task) => task.run === follow.run)).toMatchObject({
+        bound: true,
+        outcome: "no final result",
+      });
+    });
+    const db = current.bb.storage.database();
+    expect(
+      db
+        .prepare("SELECT count(*) AS n FROM board_run_access WHERE run=?")
+        .get(follow.run),
+    ).toEqual({ n: 0 });
+    // R2 only works on A, so B can be deleted while R2 stays active on A.
+    await expect(
+      rpc("deleteBoard", { thread: "owner", board: B.id }),
+    ).resolves.toBeNull();
+    await expect(
+      rpc("deleteBoard", { thread: "owner", board: A.id }),
+    ).rejects.toThrow(/Stop active tasks/);
+    await expect(rpc("read", { thread: "owner", board: B.id })).rejects.toThrow(
+      /unavailable/,
+    );
+    const inspected = await tool(
+      "canvas",
+      { run: follow.run, boardId: A.id, action: "inspect" },
+      "worker0",
+    );
+    expect(inspected).toMatchObject({ boardId: A.id });
+  } finally {
+    await current.harness.lifecycle.dispose();
+  }
+});
+
 test("follow-up after an unconfirmed stop keeps every map pair blocked until confirmed", async () => {
   const children: ReturnType<typeof makeThreadResponse>[] = [];
   let stopFails = true;

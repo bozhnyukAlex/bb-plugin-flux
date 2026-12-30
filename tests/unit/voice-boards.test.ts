@@ -1043,6 +1043,50 @@ test("combined voice edits on a hidden map keep all marks, graph changes and rev
       (await rpc("changes", { thread: "t1", board: B.id })) as unknown[],
     ).toHaveLength(historyBeforeMixed.length);
 
+    // Clear only affects temporary drawings; on a hidden map it is rejected
+    // with the whole merged group, including a saved put.
+    const clearMixed = await runCalls(
+      [
+        {
+          name: "annotate",
+          callId: "clear-saved",
+          args: {
+            action: "put",
+            groups: ["g8"],
+            parts: [ring("seed")],
+            boardId: B.id,
+            rev: 3,
+          },
+        },
+        {
+          name: "annotate",
+          callId: "clear-temp",
+          args: {
+            action: "clear",
+            groups: [],
+            parts: [],
+            boardId: B.id,
+            rev: 3,
+          },
+        },
+      ],
+      2,
+    );
+    expect(clearMixed.get("clear-saved")?.ok).toBe(false);
+    expect(clearMixed.get("clear-temp")?.ok).toBe(false);
+    expect(clearMixed.get("clear-saved")?.error).toMatch(/Temporary|clear/);
+    expect(clearMixed.get("clear-temp")?.error).toMatch(/Temporary|clear/);
+    current = await sceneB();
+    expect(current.rev).toBe(3);
+    expect(current.annotations?.map((a) => a.id).sort()).toEqual([
+      "g1",
+      "g2",
+      "g3",
+    ]);
+    expect(
+      (await rpc("changes", { thread: "t1", board: B.id })) as unknown[],
+    ).toHaveLength(historyBeforeMixed.length);
+
     // A concurrent change to another field is merged on the observed base.
     const changesBefore = (await rpc("changes", {
       thread: "t1",
