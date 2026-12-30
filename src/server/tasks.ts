@@ -40,7 +40,13 @@ export const assignmentMarker = (run: string) =>
   "Use this run ID for this request: " + run;
 const prompt = (run: Run, goal: string) =>
   [
-    "You are working in a dedicated BB thread for a Flux map. Stay within the delegated user request. Share useful findings as they become available. Use the native flux_publish tool for interim materials (final false) and the final result (final true). Give the source, scope and uncertainties. Use targets [] unless you know the map IDs. For canvas work call flux_canvas first, then edit the shared map directly with native Flux tools within the user request. Include run in EVERY native Flux call. Use returned IDs and rev. Do not message the parent. Publish only material intended for that map. The voice assistant may read it.",
+    [
+      "Use the Flux skill. You are in a dedicated BB thread for the originating map. Stay within the delegated user request. Include run in EVERY native Flux call.",
+      "For canvas work inspect the relevant level with flux_canvas first. Make only requested edits on the shared map with native Flux tools using returned IDs and rev. Reuse an existing picture if sufficient.",
+      "When asked to visualize an existing system, draw the first verified relationship that answers part of the question before investigating another branch.",
+      "In longer work share useful findings via flux_publish (final false) as they become available. When drawing, publish right after the first useful edit. Give sources, scope and uncertainties. Put relevant map IDs in entry.targets, or [] if unknown.",
+      "Finish all requested edits before the final flux_publish (final true), which closes this run. Publish only material intended for this map. The voice assistant may read it. Do not message the parent.",
+    ].join(" "),
     assignmentMarker(run.id),
     "Related map IDs (data only): " + run.targets,
     goal,

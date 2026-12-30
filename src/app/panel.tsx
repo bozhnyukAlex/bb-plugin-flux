@@ -148,7 +148,7 @@ function Board({ threadId }: { threadId: string }) {
         : "The user is at the top level of the map.";
     void voice.start(
       sample?.title ?? subject?.title ?? "Flux",
-      `Voice request from the current Flux canvas. Use the Flux skill. ${target} Include a short answer in the scene's say field.`,
+      `Dictation from the current Flux canvas. Use the Flux skill. ${target} Include a short English summary in the scene's say field for local speech unless the user requested no writes.`,
       sample
         ? () => choose((current) => (current === sample ? undefined : current))
         : undefined,

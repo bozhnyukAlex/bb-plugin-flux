@@ -184,6 +184,7 @@ test.each(models)(
       });
       expect(JSON.stringify(sessions[0])).not.toContain("format");
       expect(JSON.stringify(sessions[0])).not.toContain("gpt-transcribe");
+      expect(JSON.stringify(sessions[0])).not.toContain("shared whiteboard");
       if (!live)
         expect(sessions[0]).toMatchObject({
           type: "realtime",
@@ -368,7 +369,9 @@ test.each([true, false])(
           parameters: { type: "object", additionalProperties: false },
         },
       ];
-      const instructions = expect.stringContaining("shared whiteboard");
+      const instructions = expect.stringMatching(
+        /shared whiteboard.*first useful relationship.*materialId.*first picture/,
+      );
       expect(sessions[0]).toMatchObject(
         live
           ? { instructions, delegation: { responses: { tools, instructions } } }
@@ -460,6 +463,12 @@ test("rejects images without permission and discards a route after the view chan
       mode: "canvas",
     });
     const client = await h.open(path + "&access=map&work=memory");
+    expect(sessions[0]).toMatchObject({
+      instructions: expect.stringMatching(
+        /materialId.*cannot start, message or stop/,
+      ),
+    });
+    expect(JSON.stringify(sessions[0])).not.toContain("send_message");
     const [api] = sockets;
     api.onopen!();
 

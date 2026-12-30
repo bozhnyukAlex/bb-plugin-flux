@@ -184,7 +184,9 @@ test("keeps the original target, focus and fullscreen when BB queues a request",
         { type: "text", text, mentions: [] },
         {
           type: "text",
-          text: expect.stringContaining("gateway"),
+          text: expect.stringMatching(
+            /Flux skill.*gateway.*say field.*no writes/,
+          ),
           mentions: [],
           visibility: "agent-only",
         },

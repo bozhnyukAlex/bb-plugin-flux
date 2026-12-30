@@ -19,13 +19,15 @@ function setup() {
       runtime: { displayStatus: "active", failure: null },
     });
   const children: ReturnType<typeof agent>[] = [];
+  const prompts: string[] = [];
   const { bb, harness: h } = createFakePluginHost({
     pluginId: "flux",
     agentSkillIds: ["flux"],
     sdk: {
       threads: {
         get: async ({ threadId }) => agent(threadId),
-        spawn: async () => {
+        spawn: async ({ prompt }) => {
+          prompts.push(String(prompt));
           const child = agent("child" + children.length);
           children.push(child);
           return child;
@@ -52,6 +54,7 @@ function setup() {
   return {
     h,
     tool,
+    prompts,
     read: async () => board.parse(await h.behavior.callRpc("read", map)),
   };
 }
@@ -145,6 +148,86 @@ test("ordinary agent inspects the catalog and edits saved objects, links, groups
     expect(
       await h.behavior.callRpc("changes", { threadId: map }),
     ).toMatchObject(Array.from({ length: 6 }, () => ({ actor: "bb:" + map })));
+  } finally {
+    await h.lifecycle.dispose();
+  }
+});
+
+test("a worker shares the first path with voice and expands a manually moved node before closing the run", async () => {
+  const { h, tool, prompts, read } = setup();
+  const rpc = h.behavior.callRpc;
+  try {
+    const prompt = "Show how the client reaches the API, then open the API.";
+    const { run } = (await rpc("tasks", {
+      board: map,
+      request: crypto.randomUUID(),
+      command: { action: "start", prompt },
+    })) as { run: string };
+    const [instructions, marker, , goal] = prompts[0].split("\n\n");
+    expect(instructions).toMatch(
+      /Flux skill.*first verified relationship.*flux_publish/,
+    );
+    expect(marker).toContain(run);
+    expect(goal).toBe(prompt);
+
+    const worker = (name: string, args: object) =>
+      tool(name, { run, ...args }, "child0");
+    const { rev } = await worker("canvas", { action: "inspect" });
+    const first = await worker("edit_graph", {
+      rev,
+      nodes: [
+        { id: "client", template: "screen", title: "Client" },
+        { id: "api", template: "service", title: "API" },
+      ],
+      links: [{ id: "request", from: "client", to: "api" }],
+    });
+    const api = first.links[0].to;
+    const entry = {
+      title: "Request",
+      body: "The client calls the API.",
+      source: "client.ts",
+      targets: first.ids,
+    };
+    const { id } = await worker("publish", { final: false, entry });
+    expect(workspace.parse(await rpc("workspace", map)).tasks).toMatchObject([
+      { run, materialId: id },
+    ]);
+    expect(
+      await rpc("memory", { board: map, command: { action: "read", id } }),
+    ).toMatchObject({
+      items: [{ run, final: false, targets: first.ids }],
+      body: entry.body,
+    });
+    expect((await read()).rev).toBe(first.rev);
+
+    await rpc("patch", {
+      threadId: map,
+      edit: { rev: first.rev, move: [{ id: api, x: 900, y: 120 }] },
+    });
+    const inside = await worker("canvas", { action: "inspect", level: api });
+    const edit = {
+      rev: inside.rev,
+      level: api,
+      nodes: [{ id: "router", template: "service", title: "Router" }],
+    };
+    const next = await worker("edit_graph", edit);
+    await worker("publish", {
+      final: true,
+      entry: {
+        ...entry,
+        body: "Requests reach the router.",
+        targets: next.ids,
+      },
+    });
+    await expect(
+      worker("edit_graph", { ...edit, rev: next.rev }),
+    ).rejects.toThrow(/active run/);
+    expect((await read()).nodes).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: api, x: 900, y: 120 }),
+        expect.objectContaining({ parent: api, title: "Router" }),
+      ]),
+    );
   } finally {
     await h.lifecycle.dispose();
   }
