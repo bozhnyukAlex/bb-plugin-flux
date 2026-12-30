@@ -20,6 +20,7 @@ import {
   defaultPreferences,
   type VoicePreferences,
 } from "../../src/shared/voice-settings";
+import { architecture } from "../architecture";
 import { booking } from "../booking";
 import { voicePeer } from "./peer";
 
@@ -1884,5 +1885,75 @@ test("voice layout arranges a selection on both panels in one reversible step", 
     await expect.poll(async () => (await read()).nodes).toEqual(changed.nodes);
   } finally {
     await dispose();
+  }
+});
+
+test("the built layout keeps an incremental architecture readable in both panel sizes", async ({
+  page,
+}) => {
+  const root = await openEmptyMap(page);
+  const { command } = await call(page);
+  const map = root.locator(".flux-map");
+  let prior: Record<string, string | null> = {};
+  for (const edit of architecture) {
+    const result = await command({ action: "graph", edit });
+    expect(result).toMatchObject({ ok: true, layout: { total: 0 } });
+    expect(
+      await command({ action: "review", targets: [], option: "" }),
+    ).toMatchObject({
+      ok: true,
+      layout: { total: 0, crossings: 0 },
+    });
+    const positions = await map
+      .locator("[data-node]")
+      .evaluateAll((elements) =>
+        Object.fromEntries(
+          elements.map((n) => [
+            n.getAttribute("data-node"),
+            n.getAttribute("transform"),
+          ]),
+        ),
+      );
+    expect(positions).toMatchObject(prior);
+    prior = positions;
+  }
+  await expect(map.locator("[data-node]")).toHaveCount(12);
+  await expect(map.locator("[data-link] [data-label]")).toHaveCount(19);
+  for (const width of ["wide", "narrow"]) {
+    if (width === "narrow")
+      await root.getByLabel("Toggle full screen / Esc").click();
+    await root.getByLabel("Fit all").click();
+    await expect
+      .poll(() =>
+        map.evaluate((svg) => {
+          const frame = svg.getBoundingClientRect();
+          const boxes = Array.from(
+            svg.querySelectorAll(
+              "[data-link] [data-label] rect, [data-node] [data-decoration]",
+            ),
+            (e) => e.getBoundingClientRect(),
+          );
+          return {
+            shown: boxes.length,
+            clear: boxes.every(
+              (a, i) =>
+                a.left >= frame.left &&
+                a.right <= frame.right &&
+                a.top >= frame.top &&
+                a.bottom <= frame.bottom &&
+                boxes
+                  .slice(0, i)
+                  .every(
+                    (b) =>
+                      a.left >= b.right ||
+                      a.right <= b.left ||
+                      a.top >= b.bottom ||
+                      a.bottom <= b.top,
+                  ),
+            ),
+          };
+        }),
+      )
+      .toEqual({ shown: 31, clear: true });
   }
 });

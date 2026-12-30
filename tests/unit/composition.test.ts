@@ -7,6 +7,7 @@ import { diagnose } from "../../src/shared/layout/diagnostics";
 import { overlaps } from "../../src/shared/layout/geometry";
 import { place } from "../../src/shared/layout/place";
 import { layoutPlan, plan } from "../../src/shared/layout/plan";
+import { extent, fitScale } from "../../src/shared/layout/viewport";
 import { empty, type Item } from "../../src/shared/scene";
 import { mapView } from "../../src/shared/view";
 import { architecture } from "../architecture";
@@ -150,4 +151,70 @@ test("a long, isolated chain folds into rows with adjacent endpoints", () => {
     expect(
       Math.abs(n.x - points[i].x) + Math.abs(n.y - points[i].y),
     ).toBeLessThan(300);
+});
+
+test("layout improves the old wide Flux overview and keeps an already readable one", () => {
+  const old = [
+    [-661, 0],
+    [-223, 0],
+    [206, 0],
+    [661, 0],
+    [641, -199],
+    [1123, -199],
+    [1534, -199],
+    [-314, 199],
+    [115, 236],
+    [-314, 398],
+    [115, 472],
+    [579, 472],
+  ];
+  let scene = empty;
+  for (const edit of architecture) {
+    const v = mapView(scene, undefined);
+    scene = planEdit(
+      scene,
+      v,
+      undefined,
+      edit,
+      place(layoutPlan(v, edit)),
+    ).scene;
+  }
+  const organize = {
+    action: "update" as const,
+    organize: [
+      { action: "layout" as const, ids: scene.nodes.map((n) => n.id) },
+    ],
+  };
+  const good = mapView(scene, undefined);
+  expect(
+    planEdit(
+      scene,
+      good,
+      undefined,
+      organize,
+      place(layoutPlan(good, organize)),
+    ).scene.nodes,
+  ).toEqual(scene.nodes);
+  const wide = {
+    ...scene,
+    nodes: scene.nodes.map((n, i) => ({ ...n, x: old[i][0], y: old[i][1] })),
+  };
+  const v = mapView(wide, undefined);
+  expect(diagnose(v).crossings).toBeGreaterThan(0);
+  const next = planEdit(
+    wide,
+    v,
+    undefined,
+    organize,
+    place(layoutPlan(v, organize)),
+  ).scene;
+  const result = mapView(next, undefined);
+  expect(diagnose(result).crossings).toBe(0);
+  expect([...diagnose(result).issues.values()]).toEqual([]);
+  expect(
+    fitScale(extent(next.nodes, result.network.routes), {
+      width: 1440,
+      height: 812,
+    }),
+  ).toBeGreaterThan(0.8);
 });

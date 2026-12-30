@@ -2,15 +2,20 @@ import type { GraphEdit } from "../src/shared/scene";
 
 // The three increments of an agent's Flux overview. Keep the actual caption
 // sizes and topology, without stored IDs, coordinates or drawing assets.
-function batch(ids: string[], edges: [string, string, string][]): GraphEdit {
+function batch(
+  cards: [string, string, string][],
+  edges: [string, string, string][],
+): GraphEdit {
   return {
     action: "update",
-    nodes: ids.map((id) => ({
+    nodes: cards.map(([id, title, detail]) => ({
       id,
-      title: id,
+      title,
+      detail,
+      frame: "compact",
       kind: "vector",
       width: 208,
-      height: 135,
+      height: 96,
       color: "ice",
       layers: [{ id: "mark", shapes: [{ type: "circle", r: 10 }] }],
     })),
@@ -24,7 +29,12 @@ function batch(ids: string[], edges: [string, string, string][]): GraphEdit {
 }
 export const architecture = [
   batch(
-    ["human", "panel", "voice", "executor"],
+    [
+      ["human", "Человек", "Выбирает режим\nГоворит и правит"],
+      ["panel", "Панель Flux", "Микрофон, звук\nХолст и указатель"],
+      ["voice", "Голос OpenAI", "Realtime 2.1\nили GPT-Live 1.2"],
+      ["executor", "Responses", "Только GPT-Live\nс доступом к карте"],
+    ],
     [
       ["human", "panel", "Запрос и выбор"],
       ["panel", "voice", "WebRTC ↔ звук"],
@@ -32,7 +42,11 @@ export const architecture = [
     ],
   ),
   batch(
-    ["bridge", "channel", "scene"],
+    [
+      ["bridge", "Бэкенд Flux", "Сессия OpenAI\nПрава и аргументы"],
+      ["channel", "Клиент карты", "В панели Flux\nВид и команды"],
+      ["scene", "Общая карта", "Граф и рисунки\nrev · Undo / Redo"],
+    ],
     [
       ["voice", "bridge", "Realtime · вызов"],
       ["executor", "bridge", "Вызов через Live"],
@@ -43,7 +57,13 @@ export const architecture = [
     ],
   ),
   batch(
-    ["main", "native", "worker", "tasks", "memory"],
+    [
+      ["main", "Агент треда", "BB · своя карта\nБез run"],
+      ["native", "API карты BB", "flux_canvas\nи правки flux_*"],
+      ["worker", "Агент задачи", "BB · другой тред\nСвязь по run"],
+      ["tasks", "Задачи BB", "Статус и запуск\nУправление по run"],
+      ["memory", "Память карты", "Версии и источники\nВне Undo / Redo"],
+    ],
     [
       ["human", "main", "Чат BB"],
       ["panel", "main", "Диктовка → текст"],

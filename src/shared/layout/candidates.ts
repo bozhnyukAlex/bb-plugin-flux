@@ -111,36 +111,43 @@ export function candidates(
     const fit = tryFit(group, blocked, target);
     if (fit) options.push(fit);
   }
-  // Unlinked selections can fill a grid.
-  // A long single flow can turn at row ends without losing adjacency.
-  // Limit this alternative to a single rank per column.
+  // Fold a wide flow at row ends. Rank order works for chains, while
+  // creation order often keeps a branch next to the path it explains.
   if (
     !rigid &&
     !ctx.attach.length &&
-    ((!ctx.links.length && group.length > 1) ||
-      (group.length >= 6 &&
-        new Set(group.map((n) => n.x)).size === group.length))
+    group.length > 1 &&
+    (!ctx.links.length ||
+      (group.length >= 6 && center.width > 2 * center.height))
   ) {
-    const order = [...group].sort((a, b) => a.x - b.x);
     const dx =
       Math.max(...group.map((n) => n.width)) +
       gap +
       Math.max(0, ...ctx.links.map((l) => l.width));
     const dy =
       Math.max(...group.map((n) => n.height)) +
-      gap +
+      2 * gap +
       Math.max(0, ...ctx.links.map((l) => l.height));
     const columns = Math.max(
       2,
       Math.ceil(Math.sqrt((group.length * 1.6 * dy) / dx)),
     );
-    const folded = order.map((n, i) => {
-      const row = Math.floor(i / columns),
-        col = i % columns;
-      return { ...n, x: dx * (row % 2 ? columns - 1 - col : col), y: dy * row };
-    });
-    const fit = tryFit(folded, blocked, origin);
-    if (fit) options.push(fit);
+    function fold(order: Placed[], width: number) {
+      const folded = order.map((n, i) => {
+        const row = Math.floor(i / width),
+          col = i % width;
+        return { ...n, x: dx * (row % 2 ? width - 1 - col : col), y: dy * row };
+      });
+      const fit = tryFit(folded, blocked, origin);
+      if (fit) options.push(fit);
+    }
+    const ranked = [...group].sort((a, b) => a.x - b.x || a.y - b.y);
+    fold(ranked, columns);
+    if (ctx.links.length && group.length <= 24) {
+      for (const width of [columns - 1, columns, columns + 1]) {
+        if (width >= 2 && width < group.length) fold(group, width);
+      }
+    }
   }
   if (
     !rigid &&
