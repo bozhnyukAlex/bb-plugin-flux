@@ -24,6 +24,7 @@ import {
 } from "../shared/scene";
 import type { Emit } from "../shared/trace";
 import { renderFrame } from "./canvas/snapshot";
+import { createEditQueue } from "./edit-queue";
 
 type CommitResult = BoardState & { prior?: Scene };
 
@@ -56,8 +57,7 @@ export function useScene({
   const rpc = useRpc<typeof rpcContract>();
   const connection = useRealtimeConnectionState();
   const [scene, setScene] = useState<BoardState>();
-  const pending = useRef<Promise<BoardState | undefined> | null>(null);
-  const lastCommit = useRef<BoardState | undefined>(undefined);
+  const [enqueue] = useState(createEditQueue);
 
   const accept = useCallback(
     (next: BoardState) =>
@@ -119,8 +119,7 @@ export function useScene({
       void capture().catch(report);
     }
   }, [canCapture, tickets, threadId, svg, rpc, report]);
-  // Chain rapid shortcuts to the result of our previous edit. Keep the
-  // original revision of a drag so it cannot overwrite a concurrent change.
+  // Keep the original revision of a drag so it cannot overwrite a concurrent change.
   function send(
     edit: Patch | HistoryStep["direction"],
     actor: "voice" | "user" = "user",
@@ -149,19 +148,10 @@ export function useScene({
           }),
       base: typeof edit === "string" ? scene?.rev : edit.rev,
     });
-    const previous = pending.current;
-    const request = (async () => {
-      let current = previous ? await previous : scene;
-      if (!current) return;
-      // The queue can drain before React renders the acknowledgement. Only
-      // advance a shortcut past the visible revision for our own writes.
-      if (
-        typeof edit === "string" &&
-        !target &&
-        lastCommit.current &&
-        lastCommit.current.rev > current.rev
-      )
-        current = lastCommit.current;
+    return enqueue(scene, edit, target, (current) =>
+      commit(current).catch(recover),
+    );
+    async function commit(current: BoardState) {
       if (edit === "undo" && !target && !current.canUndo) return current;
       if (edit === "redo" && !current.canRedo) return current;
       report("");
@@ -185,40 +175,33 @@ export function useScene({
         rev: next.rev,
         durationMs: Math.round(performance.now() - started),
       });
-      lastCommit.current = next;
       accept(next);
       return response;
-    })()
-      .catch(async (e) => {
-        emit?.("unconfirmed", { operation }, "warning");
-        const current = await read().catch(report);
-        emit?.("reread", { operation, rev: current?.rev });
-        // Confirm a lost reply only if the entire requested change is visible.
+    }
+    async function recover(e: unknown) {
+      emit?.("unconfirmed", { operation }, "warning");
+      const current = await read().catch(report);
+      emit?.("reread", { operation, rev: current?.rev });
+      // Confirm a lost reply only if the entire requested change is visible.
+      if (
+        typeof edit !== "string" &&
+        scene &&
+        current &&
+        current.rev === edit.rev + 1 &&
+        scene.rev === edit.rev
+      ) {
+        const expected = apply(scene, edit);
         if (
-          typeof edit !== "string" &&
-          scene &&
-          current &&
-          current.rev === edit.rev + 1 &&
-          scene.rev === edit.rev
+          JSON.stringify(expected) ===
+          JSON.stringify(sceneSchema.strip().parse(current))
         ) {
-          const expected = apply(scene, edit);
-          if (
-            JSON.stringify(expected) ===
-            JSON.stringify(sceneSchema.strip().parse(current))
-          ) {
-            emit?.("verified", { operation, rev: current.rev });
-            lastCommit.current = current;
-            return current;
-          }
+          emit?.("verified", { operation, rev: current.rev });
+          return current;
         }
-        report(e);
-        return undefined;
-      })
-      .finally(() => {
-        if (pending.current === request) pending.current = null;
-      });
-    pending.current = request;
-    return request;
+      }
+      report(e);
+      return undefined;
+    }
   }
 
   return { scene, send, connected: connection === "connected" };

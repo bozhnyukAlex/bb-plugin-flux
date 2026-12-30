@@ -1,6 +1,7 @@
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { expect, test } from "vitest";
 
+import { createEditQueue } from "../../src/app/edit-queue";
 import { sceneStore } from "../../src/server/history";
 import { planEdit } from "../../src/shared/edit";
 import { bounds, overlaps } from "../../src/shared/layout/geometry";
@@ -31,6 +32,37 @@ function setup() {
     db: bb.storage.database(),
   };
 }
+test("only consecutive shortcuts can advance past the rendered revision", async () => {
+  const { store, dispose } = setup();
+  try {
+    const enqueue = createEditQueue();
+    const first = node("first");
+    const visible = store.commit(map, { rev: 0, nodes: [first] });
+    const step = (direction: "undo" | "redo") =>
+      enqueue(visible, direction, undefined, async ({ rev }) =>
+        store.commit(map, { rev, direction }),
+      );
+    // The panel has not rendered again, even after the first request drains.
+    await step("undo");
+    await step("redo");
+    expect(store.read(map).rev).toBe(3);
+    const rendered = store.state(map);
+    store.commit(map, { rev: 3, nodes: [node("peer", 400)] });
+    const unchanged = { rev: rendered.rev, nodes: [first] };
+    await enqueue(rendered, unchanged, undefined, async () =>
+      store.commit(map, unchanged),
+    );
+    expect(store.read(map).rev).toBe(5);
+    await expect(
+      enqueue(rendered, "undo", undefined, async ({ rev }) =>
+        store.commit(map, { rev, direction: "undo" }),
+      ),
+    ).rejects.toThrow(/map has changed/);
+    expect(store.read(map).nodes.map((n) => n.id)).toEqual(["first", "peer"]);
+  } finally {
+    await dispose();
+  }
+});
 test("a move and rename on the same base survive, two moves conflict, and a selective undo preserves unrelated work", async () => {
   const { store: s, dispose } = setup();
   try {
