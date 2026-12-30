@@ -1,0 +1,535 @@
+import { randomUUID } from "node:crypto";
+
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
+
+import { type BoardInfo, boardName } from "../shared/boards";
+
+export const boardMigrations = [
+  `CREATE TABLE boards (
+     id TEXT PRIMARY KEY, project TEXT NOT NULL, name TEXT NOT NULL,
+     archived INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL,
+     last_activity INTEGER NOT NULL
+   )`,
+  "CREATE INDEX boards_project ON boards(project, created)",
+  `CREATE TABLE board_bindings (
+     thread TEXT PRIMARY KEY, board TEXT NOT NULL, project TEXT NOT NULL
+   )`,
+  "CREATE INDEX board_bindings_board ON board_bindings(board)",
+  `CREATE TABLE board_legacy (
+     key TEXT PRIMARY KEY, state TEXT NOT NULL, project TEXT, board TEXT,
+     reason TEXT, at INTEGER NOT NULL
+   )`,
+  "CREATE TABLE board_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+  `CREATE TABLE board_facts (
+     thread TEXT PRIMARY KEY, project TEXT, deleted INTEGER NOT NULL DEFAULT 0,
+     at INTEGER NOT NULL
+   )`,
+  `CREATE TABLE board_run_access (
+     run TEXT NOT NULL, board TEXT NOT NULL, at INTEGER NOT NULL,
+     PRIMARY KEY(run, board)
+   )`,
+  "CREATE TABLE board_tombstones (board TEXT PRIMARY KEY, at INTEGER NOT NULL)",
+  `CREATE TABLE worker_roles (
+     thread TEXT PRIMARY KEY, project TEXT, at INTEGER NOT NULL
+   )`,
+  "ALTER TABLE runs ADD COLUMN initiator TEXT",
+];
+
+type Db = ReturnType<BbPluginApi["storage"]["database"]>;
+
+const legacyTables = [
+  ["scenes", "thread"],
+  ["history", "thread"],
+  ["changes", "thread"],
+  ["materials", "board"],
+  ["watching", "board"],
+  ["runs", "board"],
+  ["recordings", "board"],
+] as const;
+
+export function initializeLegacySnapshot(db: Db) {
+  if (db.prepare("SELECT 1 FROM board_meta WHERE key='legacy_snapshot'").get())
+    return;
+  db.transaction(() => {
+    if (
+      db.prepare("SELECT 1 FROM board_meta WHERE key='legacy_snapshot'").get()
+    )
+      return;
+    const keys = db
+      .prepare(
+        legacyTables
+          .map(([table, column]) => `SELECT ${column} AS key FROM ${table}`)
+          .join(" UNION "),
+      )
+      .all() as { key: string }[];
+    const insert = db.prepare(
+      "INSERT OR IGNORE INTO board_legacy(key,state,at) VALUES(?,'pending',?)",
+    );
+    const now = Date.now();
+    for (const { key } of keys) insert.run(key, now);
+    db.prepare(
+      "INSERT INTO board_meta(key,value) VALUES('legacy_snapshot',?)",
+    ).run(String(now));
+  })();
+}
+
+type ThreadRow = {
+  id: string;
+  projectId: string;
+  visibility?: string;
+  archivedAt?: number | null;
+  deletedAt?: number | null;
+};
+
+const liveStates = [
+  "starting",
+  "running",
+  "queued",
+  "stopping",
+  "stop unconfirmed",
+  "unconfirmed",
+];
+const activeSql = liveStates.map((s) => "'" + s + "'").join(",");
+
+export function createBoards(
+  bb: BbPluginApi,
+  erase: {
+    scene(board: string): void;
+    work(board: string): void;
+    trace(board: string): void;
+  },
+) {
+  const db = bb.storage.database();
+  const api = bb.sdk.threads;
+  initializeLegacySnapshot(db);
+
+  // The synchronous deletion fact is recorded before any async reconciliation.
+  bb.events.on("thread.deleted", ({ thread }) => {
+    const project =
+      "projectId" in thread && typeof thread.projectId === "string"
+        ? thread.projectId
+        : null;
+    const prior = db
+      .prepare<[string], { project: string | null }>(
+        "SELECT project FROM board_facts WHERE thread=?",
+      )
+      .get(thread.id);
+    db.prepare(
+      `INSERT INTO board_facts(thread,project,deleted,at) VALUES(?,?,1,?)
+       ON CONFLICT(thread) DO UPDATE SET
+         project=coalesce(excluded.project, board_facts.project),
+         deleted=1, at=excluded.at`,
+    ).run(thread.id, project ?? prior?.project ?? null, Date.now());
+    // Deleting a BB thread removes only its own binding. The map stays.
+    db.prepare("DELETE FROM board_bindings WHERE thread=?").run(thread.id);
+  });
+
+  const ready = migrateLegacy(bb, db).catch((error) => {
+    bb.log.error(
+      "Flux legacy map migration stopped before completion: " +
+        (error instanceof Error ? error.name : "unknown error"),
+    );
+    throw error;
+  });
+  // Avoid an unhandled rejection when no operation awaits the barrier.
+  ready.catch(() => {});
+
+  const publish = (project?: string) => {
+    if (project) bb.realtime.publish("boards:" + project, null);
+  };
+  const deletions = new Map<string, Promise<void>>();
+  function row(id: string) {
+    return db
+      .prepare<
+        [string],
+        {
+          id: string;
+          project: string;
+          name: string;
+          archived: number;
+          created: number;
+          last_activity: number;
+        }
+      >("SELECT * FROM boards WHERE id=?")
+      .get(id);
+  }
+  function info(id: string, selected: string | null): BoardInfo | undefined {
+    const r = row(id);
+    if (!r) return;
+    return {
+      id: r.id,
+      name: r.name,
+      archived: !!r.archived,
+      selected: selected === r.id,
+      createdAt: r.created,
+      lastActivity: r.last_activity,
+    };
+  }
+  function selected(thread: string, includeReady = false): string | null {
+    void includeReady;
+    const binding = db
+      .prepare<[string], { board: string; project: string }>(
+        "SELECT board,project FROM board_bindings WHERE thread=?",
+      )
+      .get(thread);
+    if (!binding) return null;
+    const item = row(binding.board);
+    return item && item.project === binding.project ? binding.board : null;
+  }
+  async function project(thread: string) {
+    try {
+      const t = await api.get({ threadId: thread });
+      if (t.deletedAt) throw Error("Thread is unavailable.");
+      return t.projectId;
+    } catch {
+      throw Error("Thread is unavailable.");
+    }
+  }
+  async function authorize(
+    thread: string,
+    board: string,
+    knownProject?: string,
+    ownDeletion = false,
+  ) {
+    await ready;
+    if (!ownDeletion) {
+      const pending = deletions.get(board);
+      if (pending) await pending;
+    }
+    if (db.prepare("SELECT 1 FROM board_tombstones WHERE board=?").get(board))
+      throw Error("Map unavailable.");
+    const p = knownProject ?? (await project(thread));
+    // Recheck after the async project lookup so a concurrent Delete wins.
+    if (db.prepare("SELECT 1 FROM board_tombstones WHERE board=?").get(board))
+      throw Error("Map unavailable.");
+    const r = row(board);
+    if (!r || r.project !== p) throw Error("Map unavailable.");
+    return r.project;
+  }
+  async function bound(thread: string, board: string) {
+    await authorize(thread, board);
+    if (selected(thread) !== board)
+      throw Error(
+        "Select this map in the thread before accessing sessions or snapshots.",
+      );
+    return board;
+  }
+  function bind(thread: string, board: string, p: string) {
+    db.prepare("INSERT OR REPLACE INTO board_bindings VALUES(?,?,?)").run(
+      thread,
+      board,
+      p,
+    );
+  }
+  async function listProject(p: string, selectedThread: string) {
+    await ready;
+    const current = selected(selectedThread);
+    const rows = db
+      .prepare<[string], { id: string }>(
+        "SELECT id FROM boards WHERE project=? ORDER BY created, rowid",
+      )
+      .all(p);
+    return rows.map((r) => info(r.id, current)!).filter(Boolean);
+  }
+  async function list(thread: string) {
+    await ready;
+    const p = await project(thread);
+    return listProject(p, thread);
+  }
+  async function create(thread: string, name?: string) {
+    await ready;
+    const p = await project(thread);
+    const id = "b_" + randomUUID();
+    const now = Date.now();
+    const title = boardName.parse(name ?? "Untitled map");
+    db.prepare(
+      "INSERT INTO boards(id,project,name,archived,created,last_activity) VALUES(?,?,?,0,?,?)",
+    ).run(id, p, title, now, now);
+    bind(thread, id, p);
+    publish(p);
+    return info(id, id)!;
+  }
+  async function open(thread: string, board: string) {
+    await ready;
+    const p = await project(thread);
+    const r = row(board);
+    if (!r || r.project !== p) throw Error("Map unavailable.");
+    bind(thread, board, p);
+    publish(p);
+    return info(board, board)!;
+  }
+  async function rename(thread: string, board: string, name: string) {
+    await authorize(thread, board);
+    const title = boardName.parse(name);
+    db.prepare("UPDATE boards SET name=? WHERE id=?").run(title, board);
+    publish(row(board)?.project);
+    return null;
+  }
+  function touch(board: string) {
+    const r = row(board);
+    if (!r) return;
+    db.prepare("UPDATE boards SET last_activity=? WHERE id=?").run(
+      Date.now(),
+      board,
+    );
+  }
+  async function remove(thread: string, board: string) {
+    const task = (async () => {
+      await authorize(thread, board, undefined, true);
+      const p = row(board)!.project;
+      db.transaction(() => {
+        if (
+          db.prepare("SELECT 1 FROM board_tombstones WHERE board=?").get(board)
+        )
+          throw Error("Map already deleted.");
+        const active = db
+          .prepare(
+            `SELECT id FROM runs WHERE board=? AND state IN (${activeSql}) LIMIT 1`,
+          )
+          .get(board) as { id: string } | undefined;
+        const pair = db
+          .prepare(
+            `SELECT a.run FROM board_run_access a JOIN runs r ON r.id=a.run
+           WHERE a.board=? AND r.state IN (${activeSql}) LIMIT 1`,
+          )
+          .get(board) as { run: string } | undefined;
+        if (active || pair)
+          throw Error("Stop active tasks on this map before deleting it.");
+        db.prepare("INSERT INTO board_tombstones(board,at) VALUES(?,?)").run(
+          board,
+          Date.now(),
+        );
+        db.prepare("DELETE FROM board_bindings WHERE board=?").run(board);
+        db.prepare(
+          "DELETE FROM board_run_access WHERE board=? OR run IN (SELECT id FROM runs WHERE board=?)",
+        ).run(board, board);
+        db.prepare("DELETE FROM runs WHERE board=?").run(board);
+        db.prepare("DELETE FROM boards WHERE id=?").run(board);
+      })();
+      erase.trace(board);
+      erase.work(board);
+      erase.scene(board);
+      publish(p);
+    })();
+    const running = task.catch(() => {});
+    deletions.set(board, running);
+    try {
+      await task;
+      return null;
+    } finally {
+      if (deletions.get(board) === running) deletions.delete(board);
+    }
+  }
+  function runBoard(run: string) {
+    return (
+      db
+        .prepare<[string], { board: string }>(
+          "SELECT board FROM runs WHERE id=?",
+        )
+        .get(run)?.board ?? null
+    );
+  }
+  function pairs(run: string) {
+    return db
+      .prepare<[string], { board: string }>(
+        "SELECT board FROM board_run_access WHERE run=? ORDER BY at",
+      )
+      .all(run)
+      .map((r) => r.board);
+  }
+  function allow(run: string, board: string) {
+    db.prepare(
+      "INSERT OR IGNORE INTO board_run_access(run,board,at) VALUES(?,?,?)",
+    ).run(run, board, Date.now());
+  }
+  function allowed(run: string, board: string) {
+    const r = db
+      .prepare<[string], { board: string }>("SELECT board FROM runs WHERE id=?")
+      .get(run);
+    if (r?.board === board) return true;
+    return !!db
+      .prepare("SELECT 1 FROM board_run_access WHERE run=? AND board=?")
+      .get(run, board);
+  }
+  function role(thread: string) {
+    return !!db
+      .prepare("SELECT 1 FROM worker_roles WHERE thread=?")
+      .get(thread);
+  }
+  function markWorker(thread: string, projectId?: string | null) {
+    db.prepare(
+      "INSERT OR IGNORE INTO worker_roles(thread,project,at) VALUES(?,?,?)",
+    ).run(thread, projectId ?? null, Date.now());
+  }
+  function deleting(board: string) {
+    return !!db
+      .prepare("SELECT 1 FROM board_tombstones WHERE board=?")
+      .get(board);
+  }
+  return {
+    db,
+    ready,
+    selected,
+    project,
+    authorize,
+    bound,
+    list,
+    listProject,
+    create,
+    open,
+    rename,
+    touch,
+    remove,
+    row,
+    runBoard,
+    pairs,
+    allow,
+    allowed,
+    role,
+    markWorker,
+    deleting,
+  };
+}
+
+export async function migrateLegacy(bb: BbPluginApi, db: Db) {
+  const api = bb.sdk.threads;
+  const pending = db
+    .prepare<[], { key: string }>(
+      "SELECT key FROM board_legacy WHERE state='pending' ORDER BY rowid",
+    )
+    .all();
+  if (!pending.length) return;
+  const keys = pending.map((r) => r.key);
+  const keySet = new Set(keys);
+  const threads = new Map<string, ThreadRow>();
+  for (let i = 0; i < keys.length; i += 200) {
+    const chunk = keys.slice(i, i + 200);
+    try {
+      const rows = await api.list({
+        threadIds: chunk,
+        includeHidden: true,
+        limit: chunk.length,
+      });
+      for (const row of rows as ThreadRow[]) {
+        if (row && keySet.has(row.id)) threads.set(row.id, row);
+      }
+    } catch {
+      // Absence from a failed listing is not evidence of deletion.
+    }
+  }
+  const runProject = new Map<string, string>();
+  for (const key of keys) {
+    const rows = db
+      .prepare<[string], { project: string }>(
+        "SELECT DISTINCT project FROM runs WHERE board=?",
+      )
+      .all(key);
+    if (rows.length === 1) runProject.set(key, rows[0].project);
+    else if (rows.length > 1) runProject.set(key, "__conflict__");
+  }
+  const fact = db.prepare<
+    [string],
+    { project: string | null; deleted: number }
+  >("SELECT project,deleted FROM board_facts WHERE thread=?");
+  const worker = db.prepare("SELECT 1 FROM runs WHERE worker=? LIMIT 1");
+  const insertBoard = db.prepare(
+    "INSERT INTO boards(id,project,name,archived,created,last_activity) VALUES(?,?,?,0,?,?)",
+  );
+  const bind = db.prepare(
+    "INSERT OR REPLACE INTO board_bindings(thread,board,project) VALUES(?,?,?)",
+  );
+  const sceneTitle = db.prepare<[string], { body: string }>(
+    "SELECT body FROM scenes WHERE thread=?",
+  );
+  const lastAt = db.prepare<[string], { at: number | null }>(
+    "SELECT max(at) AS at FROM changes WHERE thread=?",
+  );
+  const close = db.prepare(
+    "UPDATE board_legacy SET state='closed',reason=?,at=? WHERE key=? AND state='pending'",
+  );
+  const updates = legacyTables.map(([table, column]) =>
+    db.prepare(`UPDATE ${table} SET ${column}=? WHERE ${column}=?`),
+  );
+
+  for (const key of keys) {
+    const listed = threads.get(key);
+    const factRow = fact.get(key);
+    const projects = new Set<string>();
+    if (listed?.projectId) projects.add(listed.projectId);
+    const rp = runProject.get(key);
+    if (rp && rp !== "__conflict__") projects.add(rp);
+    if (factRow?.project) projects.add(factRow.project);
+    if (runProject.get(key) === "__conflict__" || projects.size !== 1) {
+      close.run(
+        projects.size > 1 ? "conflict" : "unconfirmed",
+        Date.now(),
+        key,
+      );
+      bb.log.warn(
+        projects.size > 1
+          ? "Flux kept a conflicting legacy map closed; project membership was not proven."
+          : "Flux kept an unconfirmed legacy map closed; project membership was not proven.",
+      );
+      continue;
+    }
+    const project = [...projects][0];
+    let migrated = false;
+    db.transaction(() => {
+      const current = db
+        .prepare<[string], { state: string }>(
+          "SELECT state FROM board_legacy WHERE key=?",
+        )
+        .get(key);
+      if (current?.state !== "pending") return;
+      const liveFact = fact.get(key);
+      if (liveFact?.project && liveFact.project !== project) {
+        close.run("conflict", Date.now(), key);
+        return;
+      }
+      const isWorker =
+        !!worker.get(key) ||
+        db.prepare("SELECT 1 FROM worker_roles WHERE thread=?").get(key);
+      const liveThread =
+        !!listed &&
+        !listed.deletedAt &&
+        !liveFact?.deleted &&
+        listed.visibility !== "hidden" &&
+        !isWorker;
+      const id = "b_" + randomUUID();
+      let name = "Untitled map";
+      const saved = sceneTitle.get(key);
+      if (saved) {
+        try {
+          const body = JSON.parse(saved.body);
+          if (typeof body?.title === "string" && body.title.trim())
+            name = body.title.trim().slice(0, 200);
+        } catch {
+          // Keep the default name for malformed legacy JSON.
+        }
+      }
+      const now = Date.now();
+      insertBoard.run(id, project, name, now, lastAt.get(key)?.at ?? now);
+      // Preserve the old initiator key before moving runs to the new map ID.
+      db.prepare(
+        "UPDATE runs SET initiator=coalesce(initiator, board) WHERE board=?",
+      ).run(key);
+      for (const update of updates) update.run(id, key);
+      if (liveThread) bind.run(key, id, project);
+      db.prepare(
+        "UPDATE board_legacy SET state='migrated',project=?,board=?,at=? WHERE key=?",
+      ).run(project, id, now, key);
+      migrated = true;
+    })();
+    if (!migrated) {
+      const state = db
+        .prepare<[string], { state: string }>(
+          "SELECT state FROM board_legacy WHERE key=?",
+        )
+        .get(key)?.state;
+      if (state === "closed")
+        bb.log.warn(
+          "Flux kept an unconfirmed legacy map closed; project membership was not proven.",
+        );
+    }
+  }
+}

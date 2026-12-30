@@ -13,6 +13,7 @@ import {
   type Scene,
   scene,
 } from "../shared/scene";
+import { boardMigrations } from "./boards";
 import { changedIds, reconcile } from "./reconcile";
 import { traceMigrations } from "./trace";
 import { workMigrations } from "./work";
@@ -38,6 +39,7 @@ export type Writer = {
 };
 export type HistoryStep = z.infer<typeof historyStep>;
 export const board = scene.safeExtend({
+  boardId: z.string(),
   canUndo: z.boolean(),
   canRedo: z.boolean(),
 });
@@ -129,6 +131,7 @@ export function sceneStore(storage: BbPluginApi["storage"]) {
     )`,
     "ALTER TABLE changes ADD COLUMN ids TEXT NOT NULL DEFAULT '[]'",
     "ALTER TABLE changes ADD COLUMN operation TEXT NOT NULL DEFAULT 'edit'",
+    ...boardMigrations,
   ]);
   const get = db.prepare<[string], { body: string }>(
     "SELECT body FROM scenes WHERE thread=?",
@@ -166,7 +169,12 @@ export function sceneStore(storage: BbPluginApi["storage"]) {
   }
   function state(threadId: string, s = read(threadId)): BoardState {
     const flags = available.get({ thread: threadId })!;
-    return { ...s, canUndo: !!flags.canUndo, canRedo: !!flags.canRedo };
+    return {
+      ...s,
+      boardId: threadId,
+      canUndo: !!flags.canUndo,
+      canRedo: !!flags.canRedo,
+    };
   }
 
   const record = db.prepare(
@@ -200,17 +208,35 @@ export function sceneStore(storage: BbPluginApi["storage"]) {
     checkRevision(snapshot, rev);
     return snapshot;
   }
-  const active = db.prepare<
-    [string, string, string],
-    { id: string; state: string }
-  >(
-    "SELECT id,state FROM runs WHERE board=? AND worker=? AND project=? ORDER BY rowid DESC LIMIT 1",
+  const runById = db.prepare<
+    [string],
+    {
+      id: string;
+      board: string;
+      worker: string | null;
+      project: string;
+      state: string;
+    }
+  >("SELECT id,board,worker,project,state FROM runs WHERE id=?");
+  const latestRun = db.prepare<[string, string], { id: string }>(
+    "SELECT id FROM runs WHERE board=? AND worker=? ORDER BY rowid DESC LIMIT 1",
+  );
+  const runPair = db.prepare<[string, string], { board: string }>(
+    "SELECT board FROM board_run_access WHERE run=? AND board=?",
   );
   function assertActive(threadId: string, writer: Writer) {
     if (!writer.run) return;
-    const run = active.get(threadId, writer.worker!, writer.project!);
-    if (run?.id !== writer.run || !["running", "queued"].includes(run.state))
+    const run = runById.get(writer.run);
+    if (
+      !run ||
+      run.worker !== writer.worker ||
+      run.project !== writer.project ||
+      !["running", "queued"].includes(run.state) ||
+      latestRun.get(run.board, writer.worker!)?.id !== run.id
+    )
       throw Error("This agent run is no longer active on this map.");
+    if (threadId !== run.board && !runPair.get(run.id, threadId))
+      throw Error("This agent run is not allowed on this map.");
   }
   const commit = db.transaction(
     (

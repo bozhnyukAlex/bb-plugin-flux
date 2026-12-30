@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
+import { boardInfo } from "../shared/boards";
 import {
   type Activity,
   type Heading,
@@ -16,29 +17,58 @@ import {
   watchCommand,
   workspace,
 } from "../shared/work";
+import type { createBoards } from "./boards";
 import { createTasks, taskMigrations } from "./tasks";
 import type { Log } from "./trace";
 
 export const workContract = {
-  boardFor: { input: thread, output: thread },
+  boardFor: { input: thread, output: thread.nullable() },
+  boards: { input: thread, output: z.array(boardInfo) },
+  openBoard: {
+    input: z.strictObject({ thread, board: thread }),
+    output: boardInfo,
+  },
+  createBoard: {
+    input: z.strictObject({
+      thread,
+      name: boardInfo.shape.name.optional(),
+    }),
+    output: boardInfo,
+  },
+  renameBoard: {
+    input: z.strictObject({
+      thread,
+      board: thread,
+      name: boardInfo.shape.name,
+    }),
+    output: z.null(),
+  },
+  deleteBoard: {
+    input: z.strictObject({ thread, board: thread }),
+    output: z.null(),
+  },
   tasks: { input: taskRequest, output: taskResult },
-  workspace: { input: thread, output: workspace },
+  workspace: {
+    input: z.strictObject({ thread, board: thread }),
+    output: workspace,
+  },
   candidates: {
     input: thread,
     output: z.array(z.object({ id: thread, title: z.string() })),
   },
   watch: { input: watchCommand, output: z.null() },
   remember: {
-    input: z.strictObject({ board: thread, entry: material }),
-    output: z.uuid(),
+    input: z.strictObject({ thread, board: thread, entry: material }),
+    output: z.strictObject({ boardId: thread, id: z.uuid() }),
   },
   forget: {
-    input: z.strictObject({ board: thread, id: z.uuid() }),
+    input: z.strictObject({ thread, board: thread, id: z.uuid() }),
     output: z.null(),
   },
   memory: {
-    input: z.strictObject({ board: thread, command: memoryCommand }),
+    input: z.strictObject({ thread, board: thread, command: memoryCommand }),
     output: z.object({
+      boardId: thread,
       items: z.array(workspace.shape.materials.element).optional(),
       body: z.string().optional(),
       next: z.number().optional(),
@@ -55,7 +85,11 @@ export const workMigrations = [
 ];
 
 type Watch = { worker: string; targets: string };
-export function createWork(bb: BbPluginApi, log: Log) {
+export function createWork(
+  bb: BbPluginApi,
+  log: Log,
+  boards: ReturnType<typeof createBoards>,
+) {
   const db = bb.storage.database();
   const api = bb.sdk.threads;
   const notify = (board: string) => bb.realtime.publish("work:" + board, null);
@@ -117,12 +151,12 @@ export function createWork(bb: BbPluginApi, log: Log) {
     if (!run) notify(board);
     return id;
   }
-  function memory(board: string, command: MemoryCommand) {
+  function memory(board: string, author: string, command: MemoryCommand) {
     const { action, entry, id, query, offset = 0 } = command;
     if (action === "remember") {
       if (!entry)
         throw Error("Supply entry with title, body, source and targets.");
-      return { id: publish(board, board, "voice", entry) };
+      return { id: publish(board, author, "voice", entry) };
     }
     if (action === "read") {
       if (!id) throw Error("Use a material id from search.");
@@ -187,12 +221,6 @@ export function createWork(bb: BbPluginApi, log: Log) {
   ] as const) {
     bb.events.on(name, ({ thread }) => changed(thread.id));
   }
-  bb.events.on("thread.deleted", ({ thread: { id } }) => {
-    const parents = watchers.all(id);
-    db.prepare("DELETE FROM watching WHERE board=? OR worker=?").run(id, id);
-    db.prepare("DELETE FROM materials WHERE board=?").run(id);
-    for (const { board } of parents) notify(board);
-  });
 
   const jobs = createTasks(
     bb,
@@ -200,6 +228,7 @@ export function createWork(bb: BbPluginApi, log: Log) {
     notify,
     (board, worker, entry, run, final) =>
       publish(board, worker, "agent", entry, run, final),
+    boards,
   );
   async function activity(board: string) {
     await jobs.reconcile(board);
@@ -257,15 +286,56 @@ export function createWork(bb: BbPluginApi, log: Log) {
     read,
     publish,
     jobs,
+    eraseBoard(board: string) {
+      const parents = watchers.all(board);
+      db.prepare("DELETE FROM watching WHERE board=?").run(board);
+      db.prepare("DELETE FROM materials WHERE board=?").run(board);
+      notify(board);
+      for (const { board: parent } of parents) notify(parent);
+    },
     rpc: {
-      boardFor: async (id: string) => jobs.boardFor(id),
-      tasks: async (req: z.infer<typeof taskRequest>) =>
-        req.command.action === "list"
-          ? { tasks: (await activity(req.board)).tasks }
-          : jobs.command(req),
-      workspace: activity,
-      async candidates(board: string) {
-        const { projectId } = await api.get({ threadId: board });
+      boardFor: async (id: string) => {
+        await boards.ready;
+        return boards.selected(id);
+      },
+      boards: (id: string) => boards.list(id),
+      openBoard: ({
+        thread,
+        board,
+      }: z.infer<typeof workContract.openBoard.input>) =>
+        boards.open(thread, board),
+      createBoard: ({
+        thread,
+        name,
+      }: z.infer<typeof workContract.createBoard.input>) =>
+        boards.create(thread, name),
+      renameBoard: ({
+        thread,
+        board,
+        name,
+      }: z.infer<typeof workContract.renameBoard.input>) =>
+        boards.rename(thread, board, name),
+      deleteBoard: ({
+        thread,
+        board,
+      }: z.infer<typeof workContract.deleteBoard.input>) =>
+        boards.remove(thread, board),
+      tasks: async (req: z.infer<typeof taskRequest>) => {
+        if (req.command.action === "list") {
+          await boards.authorize(req.thread, req.board);
+          return { tasks: (await activity(req.board)).tasks };
+        }
+        return jobs.command(req);
+      },
+      workspace: async ({
+        thread,
+        board,
+      }: z.infer<typeof workContract.workspace.input>) => {
+        await boards.authorize(thread, board);
+        return activity(board);
+      },
+      async candidates(threadId: string) {
+        const { projectId } = await api.get({ threadId });
         const all: { id: string; title: string }[] = [];
         for (let offset = 0; ; offset += 100) {
           const rows = await api.list({ projectId, limit: 100, offset });
@@ -279,14 +349,16 @@ export function createWork(bb: BbPluginApi, log: Log) {
         }
       },
       async watch({
+        thread,
         board,
         worker,
         watch,
         targets,
       }: z.infer<typeof watchCommand>) {
+        await boards.authorize(thread, board);
         if (watch) {
           const [owner, t] = await Promise.all(
-            [board, worker].map((threadId) => api.get({ threadId })),
+            [thread, worker].map((threadId) => api.get({ threadId })),
           );
           if (
             t.projectId !== owner.projectId ||
@@ -315,9 +387,29 @@ export function createWork(bb: BbPluginApi, log: Log) {
         });
         return null;
       },
-      remember: ({ board, entry }: { board: string; entry: Material }) =>
-        publish(board, board, "user", entry),
-      forget({ board, id }: { board: string; id: string }) {
+      remember: async ({
+        thread,
+        board,
+        entry,
+      }: {
+        thread: string;
+        board: string;
+        entry: Material;
+      }) => {
+        await boards.authorize(thread, board);
+        const id = publish(board, thread, "user", entry);
+        return { boardId: board, id };
+      },
+      forget: async ({
+        thread,
+        board,
+        id,
+      }: {
+        thread: string;
+        board: string;
+        id: string;
+      }) => {
+        await boards.authorize(thread, board);
         current(board, id);
         db.prepare(
           `WITH RECURSIVE versions(id) AS (
@@ -328,8 +420,18 @@ export function createWork(bb: BbPluginApi, log: Log) {
         notify(board);
         return null;
       },
-      memory: ({ board, command }: { board: string; command: MemoryCommand }) =>
-        memory(board, command),
+      memory: async ({
+        thread,
+        board,
+        command,
+      }: {
+        thread: string;
+        board: string;
+        command: MemoryCommand;
+      }) => {
+        await boards.authorize(thread, board);
+        return { boardId: board, ...memory(board, thread, command) };
+      },
     },
     memory,
   };

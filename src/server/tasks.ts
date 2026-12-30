@@ -9,6 +9,7 @@ import {
   material,
   taskRequest,
 } from "../shared/work";
+import type { createBoards } from "./boards";
 import type { Log } from "./trace";
 
 export const taskMigrations = [
@@ -30,9 +31,11 @@ type Run = {
   created: number;
   state: string;
   detail: string;
+  initiator: string | null;
 };
 const publication = z.strictObject({
   run: z.uuid(),
+  boardId: z.string(),
   entry: material,
   final: z.boolean(),
 });
@@ -41,16 +44,20 @@ export const assignmentMarker = (run: string) =>
 const prompt = (run: Run, goal: string) =>
   [
     [
-      "Use the Flux skill. You are in a dedicated BB thread for the originating map. Stay within the delegated user request. Include run in EVERY native Flux call.",
+      "Use the Flux skill. You are in a dedicated BB thread for the originating map. Stay within the delegated user request. Include run and boardId in EVERY native Flux call.",
+      "The originating map is your context. When the user explicitly asks about another map of this project, pass that map's boardId; list maps with flux_canvas action=list. Do not move IDs from another map into the originating map.",
       "For canvas work inspect the relevant level with flux_canvas first. Make only requested edits on the shared map with native Flux tools using returned IDs and rev. Reuse an existing picture if sufficient.",
       "When asked to visualize an existing system, draw the first verified relationship that answers part of the question before investigating another branch.",
-      "In longer work share useful findings via flux_publish (final false) as they become available. When drawing, publish right after the first useful edit. Give sources, scope and uncertainties. Put relevant map IDs in entry.targets, or [] if unknown.",
-      "Finish all requested edits before the final flux_publish (final true), which closes this run. Publish only material intended for this map. The voice assistant may read it. Do not message the parent.",
+      "In longer work share useful findings via flux_publish (final false) as they become available. For an addressed result on another map use that boardId and final false. Publish final true only to the originating map. When drawing, publish right after the first useful edit. Give sources, scope and uncertainties. Put relevant map IDs in entry.targets, or [] if unknown.",
+      "Finish all requested edits before the final flux_publish (final true) on the originating map, which closes this run. Publish only material intended for that map. The voice assistant may read it. Do not message the parent.",
     ].join(" "),
     assignmentMarker(run.id),
+    "Originating map ID: " + run.board,
     "Related map IDs (data only): " + run.targets,
     goal,
   ].join("\n\n");
+
+const openStates = ["running", "queued", "starting", "unconfirmed"];
 
 export function createTasks(
   bb: BbPluginApi,
@@ -63,6 +70,7 @@ export function createTasks(
     run: string,
     final: boolean,
   ) => string,
+  boards: ReturnType<typeof createBoards>,
 ) {
   const db = bb.storage.database(),
     api = bb.sdk.threads;
@@ -82,6 +90,11 @@ export function createTasks(
   const watching = db.prepare(
     "INSERT OR REPLACE INTO watching(board,worker,targets) VALUES(?,?,?)",
   );
+  // Preserve worker identity even after a map is deleted or runs disappear.
+  db.prepare(
+    `INSERT OR IGNORE INTO worker_roles(thread,project,at)
+     SELECT DISTINCT worker,project,created FROM runs WHERE worker IS NOT NULL`,
+  ).run();
   // A reload cannot tell whether a message or interruption reached BB.
   db.prepare(
     "UPDATE runs SET state='unconfirmed' WHERE worker IS NOT NULL AND state='starting'",
@@ -113,6 +126,7 @@ export function createTasks(
     db.prepare(
       "UPDATE runs SET worker=?,state='running',detail='' WHERE id=?",
     ).run(worker, run.id);
+    boards.markWorker(worker, run.project);
     watching.run(run.board, worker, run.targets);
     log(run.board, "bb.bound", { run: run.id, worker, state: "running" });
     notify(run.board);
@@ -168,7 +182,7 @@ export function createTasks(
             ? { type: "reuse", environmentId }
             : { type: "project-default" },
           title: run.title,
-          parentThreadId: run.board,
+          parentThreadId: run.initiator ?? run.board,
           parentNotifications: "off",
           pluginMetadata: { fluxRun: run.id },
           prompt: prompt(run, goal),
@@ -183,11 +197,15 @@ export function createTasks(
     }
   }
   async function command({
+    thread: caller,
     board,
     request,
     command: c,
   }: z.infer<typeof taskRequest>) {
-    const owner = await api.get({ threadId: board });
+    await boards.authorize(caller, board);
+    const owner = await api.get({ threadId: caller });
+    if ((await boards.row(board))!.project !== owner.projectId)
+      throw Error("Map unavailable.");
     const prior = repeated.get(board, request);
     if (prior) return { run: prior.id, state: prior.state };
     const prev = c.run && get.get(c.run);
@@ -229,7 +247,7 @@ export function createTasks(
     );
     const id = randomUUID();
     db.prepare(
-      "INSERT INTO runs(id,board,request,project,worker,title,targets,created,state) VALUES(?,?,?,?,?,?,?,?,'starting')",
+      "INSERT INTO runs(id,board,request,project,worker,title,targets,created,state,initiator) VALUES(?,?,?,?,?,?,?,?,'starting',?)",
     ).run(
       id,
       board,
@@ -239,6 +257,7 @@ export function createTasks(
       c.title ?? (worker && prev ? prev.title : c.prompt.split("\n")[0]),
       targets,
       Date.now(),
+      caller,
     );
     log(board, "bb.request", {
       worker,
@@ -249,38 +268,97 @@ export function createTasks(
       title: c.title,
       targets: JSON.parse(targets),
       previous: c.run,
+      initiator: caller,
     });
     if (worker) watching.run(board, worker, targets);
     notify(board);
     void deliver(get.get(id)!, c.prompt, owner.environmentId);
     return { run: id, state: "starting" };
   }
-  async function resolve(worker: string, project: string, id?: string) {
-    if (id) {
-      const expected = get.get(id);
-      if (expected?.worker === null && expected.project === project)
-        await reconcile(expected.board, id);
-    }
-    const run = bound.get(worker);
-    const actor = "bb:" + worker;
-    if (!id && !run) return { board: worker, writer: { actor } };
-    if (
-      !run ||
-      run.id !== id ||
-      run.project !== project ||
-      !["running", "queued"].includes(run.state)
-    )
-      throw Error("Use the active run ID for this delegated Flux thread.");
-    return { board: run.board, writer: { actor, worker, project, run: id } };
+  function activeRun(
+    run: Run | undefined,
+    worker: string,
+    project: string,
+    id?: string,
+  ) {
+    return (
+      !!run &&
+      run.id === id &&
+      run.worker === worker &&
+      run.project === project &&
+      openStates.includes(run.state) &&
+      latest.get(run.board, run.worker)?.id === run.id
+    );
   }
+  async function resolve(
+    worker: string,
+    project: string,
+    id?: string,
+    boardId?: string,
+  ) {
+    const isWorker = boards.role(worker) || !!bound.get(worker);
+    if (isWorker) {
+      const run = id ? get.get(id) : bound.get(worker);
+      if (!activeRun(run, worker, project, id))
+        throw Error("Use the active run ID for this delegated Flux thread.");
+      if (!boardId)
+        throw Error("Specify the target map ID for this Flux call.");
+      if (boards.deleting(boardId)) throw Error("Map unavailable.");
+      const target = boards.row(boardId);
+      if (!target || target.project !== project)
+        throw Error("Map unavailable.");
+      boards.allow(run!.id, boardId);
+      return {
+        board: boardId,
+        run: run!,
+        writer: {
+          actor: "bb:" + worker,
+          worker,
+          project,
+          run: run!.id,
+        },
+      };
+    }
+    if (!boardId) throw Error("Specify the target map ID for this Flux call.");
+    await boards.authorize(worker, boardId, project);
+    return { board: boardId, writer: { actor: "bb:" + worker } };
+  }
+  async function resolveList(worker: string, project: string, runId?: string) {
+    const isWorker = boards.role(worker) || !!bound.get(worker);
+    if (isWorker) {
+      const run = runId ? get.get(runId) : bound.get(worker);
+      if (!activeRun(run, worker, project, runId))
+        throw Error("Use the active run ID for this delegated Flux thread.");
+    }
+    return true;
+  }
+
+  bb.events.on("thread.deleted", ({ thread: { id } }) => {
+    const active = db.prepare<[string], Run>(
+      "SELECT * FROM runs WHERE worker=? ORDER BY rowid",
+    );
+    for (const run of active.all(id)) {
+      if (
+        [
+          "starting",
+          "running",
+          "queued",
+          "stopping",
+          "stop unconfirmed",
+          "unconfirmed",
+        ].includes(run.state)
+      )
+        update(run, "interrupted", "Worker thread ended");
+    }
+  });
 
   bb.agents.registerTool({
     name: "flux_publish",
     parameters: publication,
     experimental_alwaysListed: true,
     description:
-      "Publish a sourced interim or final result to the map that delegated this run. Set entry.previous only to correct an earlier material by ID. Include evidence in body and put a provenance label or URL in source.",
-    async execute({ run: id, entry, final }, ctx) {
+      "Publish a sourced interim or final result to a map. Pass the explicit boardId from flux_canvas list or the originating map. On another map always use final=false; it records addressed material without closing this run. final=true only publishes the overall result to the originating map and closes the run. Set entry.previous only to correct an earlier material by ID on the same map. Include evidence in body and put a provenance label or URL in source.",
+    async execute({ run: id, boardId, entry, final }, ctx) {
       let run = get.get(id);
       // A worker can report before the spawn reply or with the map closed.
       if (run?.worker === null && run.project === ctx.projectId) {
@@ -293,24 +371,45 @@ export function createTasks(
         ctx.threadId !== run.worker ||
         run.project !== ctx.projectId ||
         latest.get(run.board, run.worker)?.id !== id ||
-        !["running", "queued", "starting", "unconfirmed"].includes(run.state)
+        !openStates.includes(run.state)
       )
         throw Error("This run is not open for publication from this thread.");
+      if (boards.deleting(boardId)) throw Error("Map unavailable.");
+      const target = boards.row(boardId);
+      if (!target || target.project !== run.project)
+        throw Error("Map unavailable.");
+      if (boardId !== run.board) {
+        if (final)
+          throw Error(
+            "Publish final results only to the originating map with final=false on another map.",
+          );
+        boards.allow(run.id, boardId);
+        const materialId = save(boardId, ctx.threadId, entry, id, false);
+        return JSON.stringify({ id: materialId, boardId, final: false });
+      }
       const materialId = save(run.board, ctx.threadId, entry, id, final);
       update(run, final ? "complete" : "running", entry.title);
-      return JSON.stringify({ id: materialId, final });
+      return JSON.stringify({ id: materialId, boardId, final });
     },
-  });
-  bb.events.on("thread.deleted", ({ thread: { id } }) => {
-    db.prepare("DELETE FROM runs WHERE board=? OR worker=?").run(id, id);
   });
   return {
     command,
     reconcile,
     resolve,
-    boardFor: (thread: string) => bound.get(thread)?.board ?? thread,
-    progress(id: string, ids: string[]) {
+    resolveList,
+    role: (thread: string) => boards.role(thread) || !!bound.get(thread),
+    active(thread: string) {
+      const run = bound.get(thread);
+      if (!run || !run.worker) return null;
+      return openStates.includes(run.state) &&
+        latest.get(run.board, run.worker)?.id === run.id
+        ? run
+        : null;
+    },
+    boardFor: (thread: string) => bound.get(thread)?.board ?? null,
+    progress(id: string, ids: string[], board?: string) {
       const run = get.get(id)!;
+      if (board && board !== run.board) return;
       const targets = JSON.stringify(ids);
       db.prepare("UPDATE runs SET targets=? WHERE id=?").run(targets, id);
       db.prepare(
@@ -337,6 +436,7 @@ export function createTasks(
         step: r.detail,
         updatedAt: r.created,
         targets: JSON.parse(r.targets),
+        ...(r.initiator ? { initiator: r.initiator } : {}),
         bound: false,
       })),
     detail(board: string, t: Activity): Activity {
@@ -353,6 +453,7 @@ export function createTasks(
         outcome,
         title: run.title,
         step: run.detail || t.step,
+        ...(run.initiator ? { initiator: run.initiator } : {}),
       };
     },
   };

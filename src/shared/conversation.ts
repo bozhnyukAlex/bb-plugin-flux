@@ -91,6 +91,7 @@ export const actions = [
   "next",
   "slower",
   "snapshot",
+  "list",
 ] as const;
 export type Command = {
   action: (typeof actions)[number];
@@ -101,6 +102,7 @@ export type CanvasRequest = {
   type: "command";
   id: string;
   version: number;
+  boardId?: string;
   command:
     | Command
     | { action: "tasks"; edit: TaskCommand; request: string }

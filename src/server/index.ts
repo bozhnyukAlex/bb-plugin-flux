@@ -7,13 +7,21 @@ import { captureContract, captureTags } from "../shared/capture";
 import { vectors } from "../shared/examples/vectors";
 import { place } from "../shared/layout/place";
 import { plan, positions } from "../shared/layout/plan";
-import { customId, customTemplate } from "../shared/library/catalog";
+import { reviewEdit, reviewLayout } from "../shared/layout/review";
+import { builtins, customId, customTemplate } from "../shared/library/catalog";
 import { type Patch, patch, scene } from "../shared/scene";
+import { mapView } from "../shared/view";
 import { voicePreferences } from "../shared/voice-settings";
 import { material, memoryCommand, thread } from "../shared/work";
-import { registerAgentTools } from "./agent-tools";
+import {
+  plan as planChange,
+  projection,
+  registerAgentTools,
+} from "./agent-tools";
+import { createBoards } from "./boards";
 import { registerBrowser } from "./browser";
 import { registerConversation } from "./conversation";
+import { lookup } from "./editor";
 import {
   board,
   changeRow,
@@ -22,6 +30,7 @@ import {
   sceneStore,
   type Writer,
 } from "./history";
+import { changedIds } from "./reconcile";
 import { createTrace, snapshot as mapSnapshot, traceContract } from "./trace";
 import { createWork, workContract } from "./work";
 export const rpcContract = defineRpcContract({
@@ -40,10 +49,14 @@ export const rpcContract = defineRpcContract({
   saveTemplate: { input: customTemplate, output: z.null() },
   removeTemplate: { input: customId, output: z.null() },
   layout: { input: plan, output: positions },
-  read: { input: thread, output: board },
+  read: {
+    input: z.strictObject({ thread, board: thread }),
+    output: board,
+  },
   patch: {
     input: z.strictObject({
-      threadId: thread,
+      thread,
+      board: thread,
       operation: z.uuid().optional(),
       edit: patch,
       actor: z.enum(["voice", "user"]).optional(),
@@ -52,14 +65,16 @@ export const rpcContract = defineRpcContract({
   },
   changes: {
     input: z.strictObject({
-      threadId: thread,
+      thread,
+      board: thread,
       before: z.number().int().positive().optional(),
     }),
     output: z.array(changeRow),
   },
   history: {
     input: z.strictObject({
-      threadId: thread,
+      thread,
+      board: thread,
       operation: z.uuid().optional(),
       edit: historyStep,
     }),
@@ -67,7 +82,8 @@ export const rpcContract = defineRpcContract({
   },
   frame: {
     input: z.strictObject({
-      threadId: thread,
+      thread,
+      board: thread,
       ticket: z.uuid(),
       png: z.string().nullable(),
     }),
@@ -78,9 +94,19 @@ export const rpcContract = defineRpcContract({
 export default function plugin(bb: BbPluginApi) {
   const store = sceneStore(bb.storage);
   const { read, state, commit, remove, changes } = store;
-  bb.events.on("thread.deleted", ({ thread }) => remove(thread.id));
-  const trace = createTrace(bb, read);
-  const work = createWork(bb, trace.log);
+  const owners: {
+    trace?: ReturnType<typeof createTrace>;
+    work?: ReturnType<typeof createWork>;
+  } = {};
+  const boards = createBoards(bb, {
+    scene: remove,
+    trace: (b) => owners.trace?.eraseBoard(b),
+    work: (b) => owners.work?.eraseBoard(b),
+  });
+  const trace = createTrace(bb, read, boards);
+  owners.trace = trace;
+  const work = createWork(bb, trace.log, boards);
+  owners.work = work;
   registerBrowser(bb, read);
   const kv = bb.storage.kv;
   const prefix = "template:";
@@ -91,28 +117,123 @@ export default function plugin(bb: BbPluginApi) {
       .filter((value) => value !== undefined)
       .map((value) => customTemplate.parse(value));
   }
-  const voice = registerConversation(bb, library, trace.writer);
+  const savedFactory = (thread: string, project: string) => ({
+    async list() {
+      return { boards: await boards.listProject(project, thread) };
+    },
+    async canvas(
+      boardId: string,
+      action: string,
+      targets: string[],
+      option: string,
+    ) {
+      if (action === "search" || action === "describe")
+        return lookup([...builtins, ...(await library())], action, option);
+      if (action === "list")
+        return { boards: await boards.listProject(project, thread) };
+      await boards.authorize(thread, boardId, project);
+      const s = store.read(boardId);
+      const { view, saved: marks } = projection(s);
+      if (action === "review")
+        return {
+          boardId,
+          rev: s.rev,
+          layout: reviewLayout(s, view, { subtree: option === "subtree" }),
+        };
+      if (action === "inspect") {
+        if (targets.length > 1) throw Error("Inspect one visible target.");
+        const id = targets[0];
+        const data = id
+          ? (view.inspect(id) ?? marks.find((a) => a.id === id))
+          : {
+              ...view.describe(),
+              drawings: marks.map(({ id, title, parts }) => ({
+                id,
+                title,
+                parts: parts.map((p) => p.kind),
+              })),
+            };
+        if (!data) throw Error("Unknown object on this level.");
+        return { boardId, rev: s.rev, ...data };
+      }
+      throw Error("Unknown canvas action.");
+    },
+    async change(boardId: string, change: Parameters<typeof planChange>[2]) {
+      await boards.authorize(thread, boardId, project);
+      const current = store.read(boardId);
+      const context = projection(current);
+      const content = planChange(current, context, change, (source, quote) =>
+        work.read(boardId, source.slice(7)).body.includes(quote),
+      );
+      const result = write(
+        boardId,
+        content,
+        { actor: "bb:" + thread },
+        "voice",
+        randomUUID(),
+      );
+      const ids = changedIds(current, result);
+      const edited = new Set(ids);
+      return {
+        boardId,
+        rev: result.rev,
+        ids,
+        nodes: result.nodes
+          .filter((n) => edited.has(n.id))
+          .map(({ id, title, x, y, group }) => ({ id, title, x, y, group })),
+        links: result.links.filter((l) => edited.has(l.id)),
+        ...(change.action === "graph"
+          ? {
+              layout: reviewEdit(
+                null,
+                "saved",
+                () => context.view,
+                () => mapView(result, undefined),
+              ),
+            }
+          : {}),
+      };
+    },
+    async memory(
+      boardId: string,
+      command: import("../shared/work").MemoryCommand,
+    ) {
+      await boards.authorize(thread, boardId, project);
+      return work.rpc.memory({ thread, board: boardId, command });
+    },
+    async tasks(
+      boardId: string,
+      request: string,
+      command: import("../shared/work").TaskCommand,
+    ) {
+      await boards.authorize(thread, boardId, project);
+      return work.rpc.tasks({ thread, board: boardId, request, command });
+    },
+  });
+  const voice = registerConversation(bb, library, trace.writer, savedFactory);
 
   function write(
-    threadId: string,
+    boardId: string,
     edit: Patch | HistoryStep,
     writer: Writer = { actor: "user" },
     source = "panel",
     operation?: string,
   ) {
-    const emit = trace.writer(threadId);
+    const emit = trace.writer(boardId);
     const meta = {
       source,
       actor: writer.actor,
       worker: writer.worker,
       run: writer.run,
+      boardId,
       target: "direction" in edit ? edit.target : undefined,
       operation,
       base: edit.rev,
       direction: "direction" in edit ? edit.direction : undefined,
     };
     try {
-      const next = applyEdit(threadId, edit, writer);
+      const next = applyEdit(boardId, edit, writer);
+      if (next.rev !== edit.rev || "layout" in edit) boards.touch(boardId);
       if (emit)
         emit(next.rev === edit.rev ? "map.unchanged" : "map.saved", {
           ...meta,
@@ -133,7 +254,7 @@ export default function plugin(bb: BbPluginApi) {
     }
   }
   function applyEdit(
-    threadId: string,
+    boardId: string,
     edit: Patch | HistoryStep,
     writer: Writer,
   ) {
@@ -143,13 +264,13 @@ export default function plugin(bb: BbPluginApi) {
           if (
             p.kind === "note" &&
             p.source.startsWith("memory:") &&
-            !work.read(threadId, p.source.slice(7)).body.includes(p.quote)
+            !work.read(boardId, p.source.slice(7)).body.includes(p.quote)
           )
             throw Error("Quote does not match the saved material.");
         }
-    const next = commit(threadId, edit, writer);
+    const next = commit(boardId, edit, writer);
     if (next.rev === edit.rev) return next;
-    bb.realtime.publish("change:" + threadId, {
+    bb.realtime.publish("change:" + boardId, {
       rev: next.rev,
       speak: "say" in edit && Boolean(edit.say),
     });
@@ -160,18 +281,21 @@ export default function plugin(bb: BbPluginApi) {
     bb,
     store,
     work,
+    boards,
     library,
     trace,
-    (board, patch, writer, operation) =>
-      write(board, patch, writer, "agent", operation),
+    (boardId, patch, writer, operation) =>
+      write(boardId, patch, writer, "agent", operation),
   );
 
-  // One watch per thread, shared by all visible panels. The first reply
-  // settles the ticket. Late replies cannot complete a different request.
+  // One watch per visible panel map. The first reply settles the ticket.
+  // Late replies cannot complete a different request or another map.
   type Finish = (result: string | Error) => void;
   const panels = new Map<string, Map<string, Finish>>();
-  function snapshot(threadId: string, signal?: AbortSignal) {
-    const queue = panels.get(threadId);
+  const panelKey = (threadId: string, boardId: string) =>
+    threadId + ":" + boardId;
+  function snapshot(threadId: string, boardId: string, signal?: AbortSignal) {
+    const queue = panels.get(panelKey(threadId, boardId));
     if (!queue)
       throw Error("Open the Flux tab in this thread to take a snapshot.");
     if (signal?.aborted) throw Error("Snapshot cancelled.");
@@ -183,12 +307,16 @@ export default function plugin(bb: BbPluginApi) {
         signal?.removeEventListener("abort", cancel);
         if (result instanceof Error) reject(result);
         else resolve(result);
-        if (panels.has(threadId))
-          bb.rpc.experimental_invalidate(captureTags(threadId));
+        if (panels.has(panelKey(threadId, boardId)))
+          bb.rpc.experimental_invalidate(
+            captureTags({ thread: threadId, board: boardId }),
+          );
       };
       signal?.addEventListener("abort", cancel, { once: true });
       queue.set(ticket, finish);
-      bb.rpc.experimental_invalidate(captureTags(threadId));
+      bb.rpc.experimental_invalidate(
+        captureTags({ thread: threadId, board: boardId }),
+      );
     });
   }
   bb.rpc.register(rpcContract, {
@@ -209,32 +337,57 @@ export default function plugin(bb: BbPluginApi) {
       return null;
     },
     layout: async (input) => place(input),
-    read: async (threadId) => state(threadId),
-    changes: async ({ threadId, before }) => changes(threadId, before),
-    history: async ({ threadId, edit, operation }) =>
-      write(threadId, edit, undefined, "panel", operation),
-    patch: async ({ threadId, edit, actor, operation }) => {
+    read: async ({ thread: caller, board: boardId }) => {
+      await boards.authorize(caller, boardId);
+      return state(boardId);
+    },
+    changes: async ({ thread: caller, board: boardId, before }) => {
+      await boards.authorize(caller, boardId);
+      return changes(boardId, before);
+    },
+    history: async ({ thread: caller, board: boardId, edit, operation }) => {
+      await boards.authorize(caller, boardId);
+      return write(
+        boardId,
+        edit,
+        { actor: "bb:" + caller },
+        "panel",
+        operation,
+      );
+    },
+    patch: async ({
+      thread: caller,
+      board: boardId,
+      edit,
+      actor,
+      operation,
+    }) => {
+      await boards.authorize(caller, boardId);
       // Only a rebased voice edit needs the missing baseline on the panel.
       // Keep it outside the saved scene, broadcasts and diagnostic recording.
       const prior =
         actor === "voice" &&
         (edit.nodes || edit.links || edit.move || edit.drop)
-          ? read(threadId)
+          ? read(boardId)
           : undefined;
       const next = write(
-        threadId,
+        boardId,
         edit,
-        { actor: actor ?? "user" },
+        { actor: actor === "voice" ? "voice" : "bb:" + caller },
         "panel",
         operation,
       );
       return prior && prior.rev !== edit.rev ? { ...next, prior } : next;
     },
-    captureQueue: async (threadId) => [...(panels.get(threadId)?.keys() ?? [])],
-    frame: async ({ threadId, ticket, png }) => {
-      const finish = panels.get(threadId)?.get(ticket);
+    captureQueue: async ({ thread: caller, board: boardId }) => {
+      await boards.bound(caller, boardId);
+      return [...(panels.get(panelKey(caller, boardId))?.keys() ?? [])];
+    },
+    frame: async ({ thread: caller, board: boardId, ticket, png }) => {
+      await boards.bound(caller, boardId);
+      const finish = panels.get(panelKey(caller, boardId))?.get(ticket);
       if (!finish) return null;
-      // Reject the CLI request too if the panel could not produce a valid PNG.
+      // Reject the request too if the panel could not produce a valid PNG.
       if (png && png.length > 2500000)
         finish(Error("The snapshot exceeds the PNG size limit."));
       else if (!png || !/^iVBORw0KGgo[A-Za-z0-9+/=]+$/.test(png))
@@ -243,15 +396,26 @@ export default function plugin(bb: BbPluginApi) {
       return null;
     },
   });
-  bb.rpc.experimental_whileWatched("captureQueue", (read, signal) => {
-    if (!("input" in read) || signal.aborted) return;
-    const threadId = thread.parse(read.input);
+  bb.rpc.experimental_whileWatched("captureQueue", async (input, signal) => {
+    if (!("input" in input) || signal.aborted) return;
+    const parsed = z
+      .strictObject({ thread, board: thread })
+      .safeParse(input.input);
+    if (!parsed.success) return;
+    const { thread: caller, board: boardId } = parsed.data;
+    try {
+      await boards.bound(caller, boardId);
+    } catch {
+      return;
+    }
+    if (signal.aborted) return;
+    const key = panelKey(caller, boardId);
     const queue = new Map<string, Finish>();
-    panels.set(threadId, queue);
+    panels.set(key, queue);
     signal.addEventListener(
       "abort",
       () => {
-        panels.delete(threadId);
+        if (panels.get(key) === queue) panels.delete(key);
         for (const finish of queue.values())
           finish(
             Error("The Flux panel disconnected before the snapshot was ready."),
@@ -262,28 +426,31 @@ export default function plugin(bb: BbPluginApi) {
   });
   bb.cli.register({
     name: "flux",
-    summary: "Manage the shared canvas for this thread. See the Flux skill.",
+    summary:
+      "Manage the project's Flux maps. Pass an explicit map ID for map content. See the Flux skill.",
     commands: [
       {
         name: "sessions",
-        summary: "List recent diagnostic recordings for this map",
+        summary:
+          "List recent diagnostic recordings for this thread's selected map",
         usage: "bb flux sessions",
       },
       {
         name: "trace",
-        summary: "Inspect recorded Flux events and frames",
+        summary: "Inspect recorded Flux events and frames of the selected map",
         usage:
           "bb flux trace ID [--json] [--errors] [--after SEQ] | --event SEQ | --image SEQ | --run RUN",
       },
       {
         name: "remember",
-        summary: "Store a sourced material outside map history",
-        usage: "bb flux remember '<JSON>'",
+        summary: "Store a sourced material on a map outside map history",
+        usage: "bb flux remember BOARD_ID '<JSON>'",
       },
       {
         name: "memory",
-        summary: "Find or read this map’s materials",
-        usage: "bb flux memory [query] | memory --id ID [offset]",
+        summary: "Find or read materials on a map",
+        usage:
+          "bb flux memory BOARD_ID [query] | memory BOARD_ID --id ID [offset]",
       },
       {
         name: "vector",
@@ -293,93 +460,150 @@ export default function plugin(bb: BbPluginApi) {
       },
       {
         name: "read",
-        summary: "Read the scene and its revision as JSON",
-        usage: "bb flux read",
+        summary: "Read a map's scene and revision as JSON",
+        usage: "bb flux read BOARD_ID",
       },
       {
         name: "patch",
-        summary: "Edit objects by ID",
-        usage: 'bb flux patch \'{"rev":1,"move":[{"id":"api","x":20,"y":0}]}\'',
+        summary: "Edit objects by ID on an explicit map",
+        usage:
+          'bb flux patch BOARD_ID \'{"rev":1,"move":[{"id":"api","x":20,"y":0}]}\'',
       },
       {
         name: "snapshot",
-        summary: "Capture the visible map as a Base64-encoded PNG",
+        summary:
+          "Capture the selected map's visible panel as a Base64-encoded PNG",
         usage: "bb flux snapshot | base64 -D > scene.png",
       },
     ],
     async run(argv, ctx) {
       const worker = thread.parse(ctx.threadId);
-      const threadId = work.jobs.boardFor(worker);
-      const [cmd, arg] = argv;
-      if (worker !== threadId && (cmd === "patch" || cmd === "remember"))
-        throw Error(
-          "Use native Flux tools with your active run ID for delegated writes.",
-        );
-      if (cmd === "sessions" || cmd === "trace")
-        return { exitCode: 0, stdout: await trace.cli(threadId, argv) };
-      if (cmd === "remember" && argv.length === 2) {
+      await boards.ready;
+      const [cmd, ...rest] = argv;
+      const isWorker = work.jobs.role(worker);
+      async function authorizeContent(boardId: string) {
+        if (isWorker) {
+          const run = work.jobs.active(worker);
+          if (!run)
+            throw Error(
+              "Delegated Flux threads require an active run ID for map content.",
+            );
+          await work.jobs.resolve(worker, run.project, run.id, boardId);
+          return;
+        }
+        await boards.authorize(worker, boardId);
+      }
+      if (cmd === "sessions" || cmd === "trace") {
+        if (cmd === "sessions" && rest.length)
+          throw Error("Usage: bb flux sessions");
+        if (cmd === "trace" && rest.length < 1)
+          throw Error("Usage: bb flux trace ID [options]");
+        const selected = boards.selected(worker);
+        if (!selected)
+          throw Error("Select a map in this thread before reading sessions.");
+        await boards.bound(worker, selected);
+        return { exitCode: 0, stdout: await trace.cli(selected, argv) };
+      }
+      if (cmd === "remember") {
+        if (isWorker)
+          throw Error(
+            "CLI remember is not available in a delegated Flux thread. Use flux_publish.",
+          );
+        if (rest.length !== 2)
+          throw Error("Usage: bb flux remember BOARD_ID '<JSON>'");
+        const [boardId, json] = rest;
+        await authorizeContent(boardId);
         const id = work.publish(
-          threadId,
-          threadId,
+          boardId,
+          worker,
           "agent",
-          material.parse(JSON.parse(arg)),
+          material.parse(JSON.parse(json)),
         );
-        return { exitCode: 0, stdout: JSON.stringify({ id }) };
+        return { exitCode: 0, stdout: JSON.stringify({ boardId, id }) };
       }
       if (cmd === "memory") {
+        if (rest.length < 1)
+          throw Error(
+            "Usage: bb flux memory BOARD_ID [query] | memory BOARD_ID --id ID [offset]",
+          );
+        const [boardId, ...args] = rest;
+        await authorizeContent(boardId);
         const result = work.memory(
-          threadId,
+          boardId,
+          worker,
           memoryCommand.parse(
-            arg === "--id"
-              ? { action: "read", id: argv[2], offset: Number(argv[3] ?? 0) }
-              : { action: "search", query: arg, offset: Number(argv[2] ?? 0) },
+            args[0] === "--id"
+              ? { action: "read", id: args[1], offset: Number(args[2] ?? 0) }
+              : {
+                  action: "search",
+                  query: args[0],
+                  offset: Number(args[1] ?? 0),
+                },
           ),
         );
-        return { exitCode: 0, stdout: JSON.stringify(result) };
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({ boardId, ...result }),
+        };
       }
-      if (cmd === "vector" && argv.length <= 2) {
-        const result = arg
-          ? vectors.find((v) => v.id === arg)
+      if (cmd === "vector" && rest.length <= 1) {
+        const id = rest[0];
+        const result = id
+          ? vectors.find((v) => v.id === id)
           : vectors.map(({ id, title, detail }) => ({ id, title, detail }));
         if (!result)
           return {
             exitCode: 1,
             stderr:
               "Unknown example " +
-              arg +
+              id +
               ". Run bb flux vector to list examples.",
           };
         return { exitCode: 0, stdout: JSON.stringify(result) };
       }
-      if (cmd === "read" && argv.length === 1) {
-        const scene = read(threadId);
-        trace.log(threadId, "map.read", { source: "cli", rev: scene.rev });
-        return { exitCode: 0, stdout: JSON.stringify(scene) };
+      if (cmd === "read" && rest.length === 1) {
+        const boardId = rest[0];
+        await authorizeContent(boardId);
+        const s = read(boardId);
+        trace.log(boardId, "map.read", { source: "cli", rev: s.rev });
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({ boardId, ...s }),
+        };
       }
-      if (cmd === "patch" && argv.length === 2) {
+      if (cmd === "patch" && rest.length === 2) {
+        if (isWorker)
+          throw Error(
+            "CLI patch is not available in a delegated Flux thread. Use native Flux tools with your active run ID.",
+          );
+        const [boardId, json] = rest;
+        await authorizeContent(boardId);
         const s = write(
-          threadId,
-          patch.parse(JSON.parse(arg)),
-          {
-            actor: "bb:" + threadId,
-          },
+          boardId,
+          patch.parse(JSON.parse(json)),
+          { actor: "bb:" + worker },
           "cli",
           randomUUID(),
         );
         return {
           exitCode: 0,
           stdout: JSON.stringify({
+            boardId,
             rev: s.rev,
             nodes: s.nodes.length,
             links: s.links.length,
           }),
         };
       }
-      if (cmd === "snapshot" && argv.length === 1) {
-        const emit = trace.writer(threadId);
+      if (cmd === "snapshot" && rest.length === 0) {
+        const selected = boards.selected(worker);
+        if (!selected)
+          throw Error("Select a map in this thread before taking a snapshot.");
+        await boards.bound(worker, selected);
+        const emit = trace.writer(selected);
         const start = performance.now();
         try {
-          const png = await snapshot(threadId, ctx.signal);
+          const png = await snapshot(worker, selected, ctx.signal);
           emit?.("map.snapshot", {
             source: "cli",
             durationMs: Math.round(performance.now() - start),
@@ -399,7 +623,8 @@ export default function plugin(bb: BbPluginApi) {
       }
       return {
         exitCode: 1,
-        stderr: "bb flux read | patch '<JSON>' | snapshot | vector [id]",
+        stderr:
+          "bb flux read BOARD_ID | patch BOARD_ID '<JSON>' | memory BOARD_ID [...] | remember BOARD_ID '<JSON>' | sessions | trace ID | snapshot | vector [id]",
       };
     },
   });

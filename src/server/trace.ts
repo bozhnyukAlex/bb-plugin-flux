@@ -20,6 +20,7 @@ import {
   traceSession,
 } from "../shared/trace";
 import { thread } from "../shared/work";
+import type { createBoards } from "./boards";
 import { runDetail, runQuery, runReader } from "./trace-run";
 
 export const traceMigrations = [
@@ -27,17 +28,23 @@ export const traceMigrations = [
   "CREATE INDEX recordings_board ON recordings(board,started)",
   "CREATE TABLE trace_events (session TEXT NOT NULL, seq INTEGER NOT NULL, at INTEGER NOT NULL, name TEXT NOT NULL, level TEXT NOT NULL, summary TEXT NOT NULL, worker TEXT, image INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(session,seq))",
 ];
-const start = z.strictObject({ board: thread, panel: z.uuid() });
+const boundKey = z.strictObject({ thread, board: thread, session: z.uuid() });
 export const traceContract = {
-  sessions: { input: thread, output: z.array(traceSession) },
-  startTrace: { input: start, output: recording },
-  stopTrace: { input: traceKey, output: z.null() },
-  deleteTrace: { input: traceKey, output: z.null() },
-  record: { input: panelEvent, output: z.null() },
-  traceRun: { input: runQuery, output: runDetail },
-  trace: { input: traceQuery, output: z.array(traceRow) },
-  traceEvent: { input: eventQuery, output: traceDetail },
-  traceImage: { input: eventQuery, output: z.string() },
+  sessions: {
+    input: z.strictObject({ thread, board: thread }),
+    output: z.array(traceSession),
+  },
+  startTrace: {
+    input: z.strictObject({ thread, board: thread, panel: z.uuid() }),
+    output: recording,
+  },
+  stopTrace: { input: boundKey, output: z.null() },
+  deleteTrace: { input: boundKey, output: z.null() },
+  record: { input: panelEvent.extend({ thread }), output: z.null() },
+  traceRun: { input: runQuery.extend({ thread }), output: runDetail },
+  trace: { input: traceQuery.extend({ thread }), output: z.array(traceRow) },
+  traceEvent: { input: eventQuery.extend({ thread }), output: traceDetail },
+  traceImage: { input: eventQuery.extend({ thread }), output: z.string() },
 };
 
 export type Log = (board: string, ...args: Parameters<Emit>) => void;
@@ -125,7 +132,11 @@ export function snapshot(scene: Scene) {
   };
 }
 
-export function createTrace(bb: BbPluginApi, read: (board: string) => Scene) {
+export function createTrace(
+  bb: BbPluginApi,
+  read: (board: string) => Scene,
+  boards: ReturnType<typeof createBoards>,
+) {
   const db = bb.storage.database();
   const root = join(bb.storage.experimental_directory(), "traces");
   const dir = (id: string) => join(root, z.uuid().parse(id));
@@ -244,13 +255,18 @@ export function createTrace(bb: BbPluginApi, read: (board: string) => Scene) {
     rmSync(dir(key.session), { recursive: true, force: true });
     erase(key.session);
   }
-  bb.events.on("thread.deleted", ({ thread }) => {
-    for (const row of sessions.all(thread.id)) {
-      const key = { board: thread.id, session: row.id };
+  function eraseBoard(board: string) {
+    for (const row of sessions.all(board)) {
+      const key = { board, session: row.id };
       stop(key, "Deleted");
-      remove(key);
+      rmSync(dir(row.id), { recursive: true, force: true });
+      erase(row.id);
     }
-  });
+    db.prepare(
+      "DELETE FROM trace_events WHERE session IN (SELECT id FROM recordings WHERE board=?)",
+    ).run(board);
+    db.prepare("DELETE FROM recordings WHERE board=?").run(board);
+  }
   bb.onDispose(() => {
     for (const r of active.values()) clearTimeout(r.timer);
     active.clear();
@@ -328,10 +344,35 @@ export function createTrace(bb: BbPluginApi, read: (board: string) => Scene) {
     writer,
     log,
     cli,
+    eraseBoard,
     rpc: {
-      traceRun,
-      sessions: async (board: string) => sessions.all(board),
-      startTrace: async ({ board, panel }: z.infer<typeof start>) => {
+      traceRun: async ({
+        thread: caller,
+        ...q
+      }: z.infer<typeof runQuery> & { thread: string }) => {
+        await boards.bound(caller, q.board);
+        return traceRun(q);
+      },
+      sessions: async ({
+        thread: caller,
+        board,
+      }: {
+        thread: string;
+        board: string;
+      }) => {
+        await boards.bound(caller, board);
+        return sessions.all(board);
+      },
+      startTrace: async ({
+        thread: caller,
+        board,
+        panel,
+      }: {
+        thread: string;
+        board: string;
+        panel: string;
+      }) => {
+        await boards.bound(caller, board);
         if (active.has(board)) throw Error("Already recording this map.");
         const scene = read(board);
         const key = { board, panel, session: randomUUID() };
@@ -346,16 +387,35 @@ export function createTrace(bb: BbPluginApi, read: (board: string) => Scene) {
         changed(board);
         return key;
       },
-      stopTrace: async (key: Key) => {
-        stop(key, "Stopped");
+      stopTrace: async ({
+        thread: caller,
+        board,
+        session,
+      }: {
+        thread: string;
+        board: string;
+        session: string;
+      }) => {
+        await boards.bound(caller, board);
+        stop({ board, session }, "Stopped");
         return null;
       },
-      deleteTrace: async (key: Key) => {
-        remove(key);
-        changed(key.board);
+      deleteTrace: async ({
+        thread: caller,
+        board,
+        session,
+      }: {
+        thread: string;
+        board: string;
+        session: string;
+      }) => {
+        await boards.bound(caller, board);
+        remove({ board, session });
+        changed(board);
         return null;
       },
-      record: async (row: z.infer<typeof panelEvent>) => {
+      record: async (row: z.infer<typeof panelEvent> & { thread: string }) => {
+        await boards.bound(row.thread, row.board);
         writer(row.board, row)?.(
           "panel." + row.name,
           { ...row.data, panel: row.panel, clientAt: row.at, order: row.order },
@@ -364,9 +424,21 @@ export function createTrace(bb: BbPluginApi, read: (board: string) => Scene) {
         );
         return null;
       },
-      trace: async (q: z.infer<typeof traceQuery>) => events(q),
-      traceEvent: async (q: EventQuery) => detail(q),
-      traceImage: async (q: EventQuery) => image(q),
+      trace: async (q: z.infer<typeof traceQuery> & { thread: string }) => {
+        const { thread: caller, ...key } = q;
+        await boards.bound(caller, key.board);
+        return events(key);
+      },
+      traceEvent: async (q: EventQuery & { thread: string }) => {
+        const { thread: caller, ...key } = q;
+        await boards.bound(caller, key.board);
+        return detail(key);
+      },
+      traceImage: async (q: EventQuery & { thread: string }) => {
+        const { thread: caller, ...key } = q;
+        await boards.bound(caller, key.board);
+        return image(key);
+      },
     },
   };
 }

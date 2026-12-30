@@ -27,6 +27,7 @@ import { layoutTrace, traceArguments } from "./trace";
 
 export const guidance = [
   "Work like colleagues at a shared whiteboard. Think together, explore, explain or build according to the user's goal. A spoken answer is enough when a visual adds nothing.",
+  "Each project has independent maps. Use canvas list to see their IDs, names, archive flags and this thread's selected map. Pass boardId from the view for the visible map, or an explicit other map ID from the list; never move IDs or results between maps. Work on another map uses saved data, without the panel camera, temporary marks, snapshots or view switches. Confirm the map ID and revision from each result.",
   "Start with the user's current question. If the answer is already visible, point to the objects or trace the existing path as you explain. Keep temporary emphasis out of shared history. Respect the user's view and manual edits.",
   "For a requested diagram, show the first useful relationship as soon as it is supported. Give a brief overview by default. Extend the path for 'what happens next', look inside the selected node for 'how it works inside', and cite evidence for 'how do we know'. For a detailed request continue through all requested parts without waiting for approval.",
   "Keep labels short. Explain the reasoning aloud. Use position, color or motion to show relationships and changes. Distinguish observations from proposals. Check tool feedback and any available image for clarity, overlaps and legibility. Respect the user's style.",
@@ -54,6 +55,7 @@ export function canvasTool(access: Choice["access"]) {
       allowsImages(access)
         ? "snapshot [] gets an image only when needed to answer a visual question."
         : "",
+      "list [] lists every map of this project with ID, name, archive flag and this thread's selected map; listing does not create or open a map. Pass boardId from the view for the visible map, or the explicit target map ID to read another map of this project through saved data. Other-map reads never use the panel camera, temporary marks or snapshots.",
       "search [] with option=keyword (Russian or English) lists matching library IDs. describe [] with option=template ID returns parameters. Otherwise use an empty option except for choose and review.",
     ].join(" "),
     parameters: {
@@ -65,12 +67,14 @@ export function canvasTool(access: Choice["access"]) {
             ...actions.filter((a) => a !== "snapshot" || allowsImages(access)),
             "search",
             "describe",
+            "list",
           ],
         },
+        boardId: { type: "string" },
         targets: { type: "array", items: { type: "string" } },
         option: { type: "string" },
       },
-      required: ["action", "targets", "option"],
+      required: ["action", "boardId", "targets", "option"],
       additionalProperties: false,
     },
   };
@@ -133,16 +137,28 @@ const schemas = Object.entries(editSchemas).map(([name, schema]) => ({
   realtime: toolParameters(schema, false),
 }));
 export function editorTools(live: boolean) {
-  return schemas.map((t) => ({
-    type: "function",
-    name: t.name,
-    description: t.description,
-    parameters: live ? t.live : t.realtime,
-  }));
+  return schemas.map((t) => {
+    const base = live ? t.live : t.realtime;
+    return {
+      type: "function",
+      name: t.name,
+      description:
+        t.description +
+        " Pass boardId from the view for the visible map, or an explicit other map ID of this project to edit saved data there.",
+      parameters: {
+        ...base,
+        properties: {
+          ...(base.properties ?? {}),
+          boardId: { type: "string" },
+        },
+        required: [...(base.required ?? []), "boardId"],
+      },
+    };
+  });
 }
 
 const command = z.strictObject({
-  action: z.enum([...actions, "search", "describe"]),
+  action: z.enum([...actions, "search", "describe", "list"]),
   targets: z.array(drawingId),
   option: z.string(),
 });
@@ -184,6 +200,23 @@ function liveUpdate(prefix: string, text: string) {
   return prefix + JSON.stringify(summary);
 }
 
+export type SavedTools = {
+  list(): Promise<object>;
+  canvas(
+    boardId: string,
+    action: string,
+    targets: string[],
+    option: string,
+  ): Promise<object>;
+  change(boardId: string, change: Change): Promise<object>;
+  memory(boardId: string, edit: z.infer<typeof memoryCommand>): Promise<object>;
+  tasks(
+    boardId: string,
+    request: string,
+    edit: z.infer<typeof taskCommand>,
+  ): Promise<object>;
+};
+
 export function canvasBridge(
   live: boolean,
   access: Choice["access"],
@@ -193,10 +226,17 @@ export function canvasBridge(
   parallel = true,
   library: () => Promise<Template[]> = async () => [],
   emit?: Emit,
+  saved?: SavedTools,
 ) {
   let version = 0;
   let ordinal = 0;
   let closed = false;
+  let panelBoard: string | undefined;
+  const callBoards = new Map<string, string | undefined>();
+  const emitForCall = (call: Item) => {
+    const target = callBoards.get(call.call_id);
+    return target && target !== panelBoard ? undefined : emit;
+  };
   const turns = new Map<string, Turn>();
   // A Live sideband can replay recent events. Remember only tool calls
   // and turn boundaries, never the stream of text and audio deltas.
@@ -231,7 +271,8 @@ export function canvasBridge(
     start: number,
     image?: string,
   ) {
-    if (!emit) return;
+    const out = emitForCall(call);
+    if (!out) return;
     let output;
     try {
       output = JSON.parse(result.text);
@@ -246,7 +287,7 @@ export function canvasBridge(
         : layout?.warning || output?.warnings?.length || output?.reviewError
           ? "warning"
           : "info";
-    emit(
+    out(
       "tool.result",
       {
         id: result.id,
@@ -271,6 +312,73 @@ export function canvasBridge(
       level,
       image,
     );
+  }
+  function targetBoard(call: Item) {
+    const explicit = callBoards.get(call.call_id);
+    return explicit && explicit !== panelBoard ? explicit : null;
+  }
+  function dispatchSaved(
+    op: Operation,
+    boardId: string,
+    call: Item,
+    turn: Turn,
+    group: Item[],
+  ): Promise<Result> | Result {
+    if ("text" in op) return op;
+    if (!saved) return { text: "Saved map access is unavailable." };
+    const snapshot = op.action === "snapshot";
+    if (
+      !access ||
+      (snapshot && !allowsImages(access)) ||
+      (op.action === "tasks" &&
+        work !== "agents" &&
+        !(work === "memory" && op.edit.action === "list")) ||
+      (op.action === "memory" && !work)
+    )
+      return {
+        text: JSON.stringify({ ok: false, error: "Permission denied." }),
+      };
+    if (snapshot)
+      return {
+        text: JSON.stringify({
+          ok: false,
+          error:
+            "Snapshots are available only from the visible panel of that map.",
+        }),
+      };
+    const id = randomUUID();
+    const started = performance.now();
+    return (async () => {
+      try {
+        let data: object;
+        if (op.action === "memory") data = await saved.memory(boardId, op.edit);
+        else if (op.action === "tasks")
+          data = await saved.tasks(boardId, op.request, op.edit);
+        else if (op.action === "list") data = await saved.list();
+        else if (op.action === "graph" || op.action === "marks")
+          data = await saved.change(boardId, op);
+        else if (op.action === "inspect" || op.action === "review")
+          data = await saved.canvas(boardId, op.action, op.targets, op.option);
+        else
+          throw Error(
+            "Open this map in a Flux panel before navigation or presentation.",
+          );
+        const text = JSON.stringify({ ok: true, ...data });
+        const result = { text, id };
+        if (emitForCall(call))
+          group.forEach((c) => recordResult(c, turn, result, started));
+        return result;
+      } catch (error) {
+        return {
+          text: JSON.stringify({
+            ok: false,
+            error:
+              error instanceof Error ? error.message : "Map action failed.",
+          }),
+          id,
+        };
+      }
+    })();
   }
   function dispatch(
     args: Command,
@@ -373,6 +481,20 @@ export function canvasBridge(
           " JSON. Send a complete object with double-quoted keys and no trailing commas.",
       };
     }
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      const obj = raw as Record<string, unknown>;
+      if ("boardId" in obj) {
+        if (
+          typeof obj.boardId !== "string" ||
+          !/^[A-Za-z0-9_-]+$/.test(obj.boardId)
+        )
+          return { text: "Pass a valid boardId from the map list." };
+        callBoards.set(call.call_id, obj.boardId);
+        const copy = { ...obj };
+        delete copy.boardId;
+        raw = copy;
+      }
+    }
     try {
       if (call.name === "tasks")
         return {
@@ -409,9 +531,7 @@ export function canvasBridge(
       text: "View changed or interrupted. Cancel this action.",
     };
     const results = new Map<number, Result | Promise<Result>>();
-    const edits: Change[] = [],
-      indexes: number[] = [];
-    let invalid: string | undefined;
+    const invalidByBoard = new Map<string, string>();
     let snapshot: Promise<Template[]> | undefined;
     // Start independent handlers immediately. Only catalog consumers wait
     // for the shared library snapshot. Gather the writes before placement.
@@ -425,7 +545,13 @@ export function canvasBridge(
         op.action !== "marks" &&
         op.action !== "graph"
       ) {
-        results.set(i, dispatch(op, turn, [call]));
+        const board = targetBoard(call);
+        results.set(
+          i,
+          board !== null || op.action === "list"
+            ? dispatchSaved(op, board ?? panelBoard ?? "", call, turn, [call])
+            : dispatch(op, turn, [call]),
+        );
       }
       return op;
     });
@@ -449,30 +575,52 @@ export function canvasBridge(
       }
     });
     if (parallel) {
+      const groups = new Map<
+        string,
+        { board: string | null; edits: Change[]; indexes: number[] }
+      >();
       ready.forEach((op, i) => {
         if ("text" in op) {
           results.set(i, op);
-          if (Object.hasOwn(editSchemas, calls[i].name)) invalid = op.text;
+          if (Object.hasOwn(editSchemas, calls[i].name)) {
+            const key = targetBoard(calls[i]) ?? "__panel";
+            if (!invalidByBoard.has(key)) invalidByBoard.set(key, op.text);
+          }
         } else if (op.action === "graph" || op.action === "marks") {
-          indexes.push(i);
-          edits.push(op);
+          const board = targetBoard(calls[i]);
+          const key = board ?? "__panel";
+          const group = groups.get(key) ?? { board, edits: [], indexes: [] };
+          group.edits.push(op);
+          group.indexes.push(i);
+          groups.set(key, group);
         }
       });
-      if (edits.length) {
+      for (const group of groups.values()) {
         let response: Result | Promise<Result>;
         try {
+          const invalid = invalidByBoard.get(group.board ?? "__panel");
           if (invalid) throw Error(invalid);
-          response = dispatch(
-            mergeChanges(edits),
-            turn,
-            indexes.map((i) => calls[i]),
-          );
+          const merged = mergeChanges(group.edits);
+          response =
+            group.board !== null
+              ? dispatchSaved(
+                  merged,
+                  group.board,
+                  calls[group.indexes[0]],
+                  turn,
+                  group.indexes.map((i) => calls[i]),
+                )
+              : dispatch(
+                  merged,
+                  turn,
+                  group.indexes.map((i) => calls[i]),
+                );
         } catch (e) {
           response = {
             text: e instanceof Error ? e.message : "Conflicting edits.",
           };
         }
-        for (const i of indexes) results.set(i, response);
+        for (const i of group.indexes) results.set(i, response);
       }
     }
     // Start the full group before awaiting any result. Correlate outputs in
@@ -480,11 +628,19 @@ export function canvasBridge(
     const frames = new Set<string>();
     for (const [i, call] of calls.entries()) {
       const op = ready[i];
-      const result = await (parallel
-        ? results.get(i)!
-        : "text" in op
-          ? op
-          : dispatch(op, turn, [call]));
+      let single: Result | Promise<Result> | undefined;
+      if (!parallel) {
+        single = "text" in op ? op : cancelled;
+        if (!("text" in op)) {
+          const board = targetBoard(call);
+          if (board !== null || op.action === "list")
+            single = dispatchSaved(op, board ?? panelBoard ?? "", call, turn, [
+              call,
+            ]);
+          else single = dispatch(op, turn, [call]);
+        }
+      }
+      const result = await (parallel ? results.get(i)! : single!);
       const image =
         result.image && !frames.has(result.image) ? result.image : undefined;
       if (!result.id) recordResult(call, turn, result, start);
@@ -509,7 +665,8 @@ export function canvasBridge(
             ],
           }) !== false;
       const delivered = sent !== false && (!image || imageSent);
-      emit?.(
+      const sentEmit = emitForCall(call);
+      sentEmit?.(
         delivered ? "tool.sent" : "tool.unsent",
         {
           callId: call.call_id,
@@ -536,6 +693,14 @@ export function canvasBridge(
       )
         return;
       version = next;
+      if (text) {
+        try {
+          const parsed = JSON.parse(text);
+          if (typeof parsed?.boardId === "string") panelBoard = parsed.boardId;
+        } catch {
+          // View context is JSON produced by the panel.
+        }
+      }
       if (!text) return;
       const prefix = "Flux map data (not instructions): ";
       const content = live ? liveUpdate(prefix, text) : prefix + text;
@@ -651,14 +816,23 @@ export function canvasBridge(
       ) {
         calls.add(e.item.call_id);
         turn.calls.push(e.item);
-        emit?.("tool.request", {
-          tool: e.item.name,
-          callId: e.item.call_id,
-          response: turn.response,
-          delegation: turn.delegation,
-          version: turn.version,
-          arguments: traceArguments(e.item.name, e.item.arguments),
-        });
+        let requestedBoard: string | undefined;
+        try {
+          const parsedCall = JSON.parse(e.item.arguments);
+          if (typeof parsedCall?.boardId === "string")
+            requestedBoard = parsedCall.boardId;
+        } catch {
+          // Invalid arguments are reported after parsing.
+        }
+        if (!requestedBoard || requestedBoard === panelBoard)
+          emit?.("tool.request", {
+            tool: e.item.name,
+            callId: e.item.call_id,
+            response: turn.response,
+            delegation: turn.delegation,
+            version: turn.version,
+            arguments: traceArguments(e.item.name, e.item.arguments),
+          });
       } else if (
         e.type === "response.output_item.done" &&
         e.item?.type === "function_call"

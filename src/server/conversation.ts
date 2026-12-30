@@ -21,6 +21,7 @@ import {
   canvasTool,
   editorTools,
   guidance,
+  type SavedTools,
 } from "./canvas-tools";
 import type { createTrace } from "./trace";
 
@@ -67,33 +68,45 @@ function openAI(
           ? " For ALL map questions and commands, immediately use Responses delegation with the current request, including pointed or selected IDs. Wait for its result. Responses runs the local map tools. It does not need a BB agent to do so."
           : "")
       : audioOnly);
-  const tools = access ? [canvasTool(access), ...editorTools(live)] : [];
+  const tools: {
+    type: string;
+    name: string;
+    description: string;
+    parameters: object;
+  }[] = access ? [canvasTool(access), ...editorTools(live)] : [];
+  const withBoard = (parameters: ReturnType<typeof toolParameters>) => ({
+    ...parameters,
+    properties: {
+      ...(parameters.properties ?? {}),
+      boardId: { type: "string" },
+    },
+    required: [...(parameters.required ?? []), "boardId"],
+  });
   if (work)
     tools.push({
       type: "function",
       name: "memory",
       description:
-        "Shared persistent map memory. For a known materialId call read with id=materialId. search by keywords and/or run, or list all. Use next as offset. remember takes entry {title,body,source,targets}, optional previous id to correct. Label hypotheses and user input. For sourced annotations use source memory:<id> and quote exactly from a body you read.",
-      parameters: toolParameters(memoryCommand, live),
+        "Shared persistent map memory. Pass boardId from the view for this map or an explicit other map ID of this project. For a known materialId call read with id=materialId. search by keywords and/or run, or list all. Use next as offset. remember takes entry {title,body,source,targets}, optional previous id to correct on the same map. Label hypotheses and user input. For sourced annotations use source memory:<id> and quote exactly from a body you read.",
+      parameters: withBoard(toolParameters(memoryCommand, live)),
     });
   if (work === "agents")
     tools.push({
       type: "function",
       name: "tasks",
-      parameters: toolParameters(taskCommand, live),
       description:
-        "list shows BB tasks, status, targets and result references. All other actions change real BB threads. start launches one new agent with prompt, optional short title and map ID targets. Returns immediately with a run ID. send_message starts more work in an existing thread using run and prompt. stop by run only on request. Only delegated threads are controllable. If acknowledgement is lost check list first.",
+        "Tasks belong to the map in boardId: the originating map is the task context. Pass boardId from the view or an explicit other map ID of this project. list shows BB tasks, status, targets and result references. All other actions change real BB threads. start launches one new agent with prompt, optional short title and map ID targets. Returns immediately with a run ID. send_message starts more work in an existing thread using run and prompt. stop by run only on request. Only delegated threads are controllable. If acknowledgement is lost check list first.",
+      parameters: withBoard(toolParameters(taskCommand, live)),
     });
   else if (work === "memory")
     tools.push({
       type: "function",
       name: "tasks",
-      parameters: toolParameters(
-        z.strictObject({ action: z.literal("list") }),
-        live,
+      parameters: withBoard(
+        toolParameters(z.strictObject({ action: z.literal("list") }), live),
       ),
       description:
-        "List linked task statuses and result references. Read-only.",
+        "List linked task statuses and result references for boardId. Read-only.",
     });
   const output = { voice };
   return live
@@ -223,6 +236,7 @@ export function registerConversation(
   bb: BbPluginApi,
   library: () => Promise<import("../shared/library/catalog").Template[]>,
   writer: ReturnType<typeof createTrace>["writer"],
+  savedFactory: (thread: string, project: string) => SavedTools,
 ) {
   const settings = bb.settings.define({
     openaiApiKey: {
@@ -250,6 +264,10 @@ export function registerConversation(
     let live = false;
     let state: "offer" | "negotiating" | "answer" | "attaching" | "ready" =
       "offer";
+    const threadParam = url.searchParams.get("thread");
+    const choiceParams = new URLSearchParams(url.searchParams);
+    choiceParams.delete("thread");
+    let scopeProject: string | undefined;
     let attach: () => void;
     let send: (message: FromProvider) => void;
     let disconnect: () => void;
@@ -421,10 +439,20 @@ export function registerConversation(
       if (signal.aborted) return;
       if (!secret) return finish("Add your OpenAI API key in Flux settings.");
       const choice = voiceChoice(saved);
-      if (!isDeepStrictEqual(Object.fromEntries(url.searchParams), choice))
+      if (!isDeepStrictEqual(Object.fromEntries(choiceParams), choice))
         return finish(
           "Voice settings changed. Check the mode and start again.",
         );
+      if (!threadParam || !/^[A-Za-z0-9_-]+$/.test(threadParam))
+        return finish("Voice session thread identity is unavailable.");
+      try {
+        const thread = await bb.sdk.threads.get({ threadId: threadParam });
+        if (thread.deletedAt) throw Error("Thread unavailable.");
+        scopeProject = thread.projectId;
+      } catch {
+        return finish("Voice session thread is unavailable.");
+      }
+      if (signal.aborted) return;
       live = choice.model === "gpt-live-1.2";
       const authorization = "Bearer " + secret;
       const result = await negotiate(
@@ -447,6 +475,7 @@ export function registerConversation(
           !live || saved.parallel,
           library,
           emit,
+          savedFactory(threadParam!, scopeProject!),
         );
       const endpoint = result.url;
       attach = () => connect(endpoint, authorization);

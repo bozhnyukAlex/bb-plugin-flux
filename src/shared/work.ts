@@ -38,6 +38,7 @@ export const activity = z.strictObject({
   bound: z.boolean().optional(),
   outcome: z.string().optional(),
   materialId: z.uuid().optional(),
+  initiator: thread.optional(),
   updatedAt: z.number(),
   targets: z.array(text),
 });
@@ -48,6 +49,7 @@ export const workspace = z.strictObject({
 });
 export type Workspace = z.infer<typeof workspace>;
 export const watchCommand = z.strictObject({
+  thread,
   board: thread,
   worker: thread,
   targets: z.array(text),
@@ -65,6 +67,7 @@ export const taskCommand = z.strictObject({
 });
 export type TaskCommand = z.infer<typeof taskCommand>;
 export const taskRequest = z.strictObject({
+  thread,
   board: thread,
   request: text,
   command: taskCommand,
