@@ -1,19 +1,29 @@
-# Working together on one canvas
+# Thinking together on a shared canvas
 
-Flux lets people investigate a system, explore designs and direct ongoing work without approving every map edit.
+Flux helps people understand a system and direct work as it happens. Reading one long agent response after another forces the reader to rebuild a mental picture after every update. Keep that picture visible, interactive and easy to return to.
 
-## Live collaboration
+## Design for this exchange
 
-- When asked to draw, show the first verified relationship while investigation continues. Make nodes, links and fragment contents independently editable.
-- Preserve manual positions and the parent view during drill-down. If an agent places a cache below a service while the user moves that service, keep the cache below its new position.
-- Save valid shared edits immediately. Show who changed what and distinguish interim findings from completed work. Let users stop a run or undo one change while preserving unrelated work.
+A developer asks an agent to draw the checkout path. They see the first verified hop while the agent investigates the rest. They point at the API and ask "What happens inside?" They can explore it, interrupt the explanation, return to the same layout and move the API by hand.
 
-## Facts, alternatives and explanations
+The developer asks another agent to put a cache below the API. If the API moved while the agent worked, the cache belongs below its new position. The developer can undo the addition and keep their move.
 
-- **Facts** need a source. Distinguish observed execution from possible paths. Label sample metrics.
-- **Alternatives** represent ideas. Several agents can develop one alternative. Saving a hypothesis does not verify it. Agents use general canvas tools to compare designs.
-- **Explanations** use short labels, paths and temporary marks. Users can explicitly keep a drawing. Pointing, zooming and using widgets leave undo and redo intact.
+## Principles
 
-## Voice
+- **Use voice and space together.** Speech carries questions and reasoning. The canvas shows relationships and changes. Reuse an existing path when it answers the question. A spoken answer can stand alone.
+- **Let people steer early.** Keep partial results editable. Show who changed what and what is still running. Background work should leave the person's focus and conversation intact.
+- **Preserve spatial memory.** Extend a path nearby. Put internal detail inside its subject. Preserve manual positions and the way back. A cleaner layout alone is a poor reason to move familiar landmarks.
+- **Give people control.** Respect read-only requests. Save requested shared edits immediately and support selective undo. Keep navigation, widget input and temporary emphasis out of map history. Interrupting speech or ending a call can leave a delegated task running. Stopping that run blocks later writes and preserves earlier work.
+- **Keep claims checkable.** A link shows a possible path. Establishing what happened in a particular request needs evidence from that execution. Label sample metrics. Keep sources accessible without filling the canvas with excerpts.
 
-The assistant can discuss, show, act and teach. Coordinate speech with visual emphasis. Allow interruption and respect read-only requests. Delegated tasks can continue after hangup.
+## When to add a product concept
+
+Ask which interaction existing tools cannot support. Flux owns guarantees that must hold across users and agents. Agents choose how to investigate, teach or compare designs.
+
+For example, "Could the API call this service directly?" can use a proposal mark between existing nodes. Choosing **Keep** on a temporary mark makes it shared and undoable. The original route stays unchanged. Saving a proposal implies neither approval nor proof that the call exists.
+
+Agents can compare options with ordinary groups and drawings. Several agents can develop one option. One agent can explore several. Avoid requiring a draft, a vote or a separate map per option.
+
+## Review a change
+
+Can the person see what changed, point to the next question and continue without rereading the chat? After an interruption, what remains visible, what can be undone and what continues independently?

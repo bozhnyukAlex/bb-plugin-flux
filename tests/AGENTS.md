@@ -22,6 +22,14 @@ npm run e2e -- -g 'widget controls keep local undo'
 
 Reuse `tests/architecture.ts`, `tests/booking.ts` and `tests/widgets.ts`. For widget changes, type with map redo available and assert the input changes while the scene revision and redo stay intact.
 
+## Choose a regression case
+
+Test the user-visible consequence at the narrowest boundary that can observe it. Use these examples when relevant.
+
+- **Identity or storage.** Start with two ordinary threads and a worker bound to the first. Verify isolation, reopen, a follow-up rejecting the old run, and separate deletion of worker and owner. Check history, materials and recordings against the intended lifetime. Use `scene`, `work`, `agent-tools` and `trace` as starting points.
+- **New interaction.** Check what a second panel sees and what survives undo. For example, keeping a proposal can save a drawing without adding a traversable link. A temporary highlight should leave redo available.
+- **Edit feedback.** Separate a rejected write, a lost reply and an unavailable review after commit. Check the actual revision and history so a retry cannot silently duplicate work.
+
 ## Browser checks
 
 - Require Chrome, `BB_SERVER_URL` and `BB_THREAD_ID` in the executing environment. Verify presence without printing values.
