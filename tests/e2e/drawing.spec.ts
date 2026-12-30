@@ -87,6 +87,8 @@ async function call(page: Page, temporary = false) {
   });
   let send: (frame: object) => void;
   let latest = "";
+  let boardId = "";
+  let sceneRevision: number | undefined;
   let version = 0,
     seq = 0;
   const results = new Map<
@@ -112,6 +114,14 @@ async function call(page: Page, temporary = false) {
       if (m.type === "view") {
         version = m.version;
         latest = m.text;
+        try {
+          const context = JSON.parse(m.text);
+          if (typeof context.boardId === "string") boardId = context.boardId;
+          if (typeof context.sceneRevision === "number")
+            sceneRevision = context.sceneRevision;
+        } catch {
+          // A view context is always JSON produced by the panel.
+        }
       }
       if (m.type === "result")
         results.set(m.id, { ...JSON.parse(m.text), image: m.image });
@@ -121,7 +131,16 @@ async function call(page: Page, temporary = false) {
   await expect.poll(() => version).toBeGreaterThan(0);
   async function command(command: object, rev = version) {
     const id = String(++seq);
-    send({ type: "command", id, version: rev, command });
+    const action = (command as { action?: string }).action;
+    const edit = action === "graph" || action === "marks";
+    send({
+      type: "command",
+      id,
+      version: rev,
+      boardId,
+      ...(edit && sceneRevision !== undefined ? { rev: sceneRevision } : {}),
+      command,
+    });
     await expect.poll(() => results.has(id)).toBe(true);
     return results.get(id)!;
   }

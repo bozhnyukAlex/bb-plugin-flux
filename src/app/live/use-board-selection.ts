@@ -16,17 +16,26 @@ export function usePanelBoards(
   const [panel] = useState(() => crypto.randomUUID());
   const [generation, setGeneration] = useState(0);
   const generationRef = useRef(0);
+  const requestRef = useRef(0);
   const [board, setBoard] = useState<string | null>();
   const boardRef = useRef<string | null | undefined>(board);
   boardRef.current = board;
   const pending = useRef<string | null>(null);
   const [maps, setMaps] = useState<BoardInfo[]>([]);
   const alive = useRef(true);
+  const syncGeneration = useCallback((value: number | undefined) => {
+    if (typeof value === "number" && value > generationRef.current) {
+      generationRef.current = value;
+      setGeneration(value);
+    }
+  }, []);
   const refreshMaps = useCallback(async () => {
     const list = await rpc.call("boards", threadId);
+    const stored = list.find((item) => item.selected)?.generation;
+    if (stored !== undefined) syncGeneration(stored);
     if (alive.current) setMaps(list);
     return list;
-  }, [rpc, threadId]);
+  }, [rpc, threadId, syncGeneration]);
   useEffect(() => {
     alive.current = true;
     let current = true;
@@ -48,10 +57,10 @@ export function usePanelBoards(
     setGeneration(next);
     return next;
   }
-  async function reconcileBoard(attempt: number) {
+  async function reconcileBoard(request: number) {
     try {
       const actual = await rpc.call("boardFor", threadId);
-      if (generationRef.current === attempt) setBoard(actual);
+      if (requestRef.current === request) setBoard(actual);
     } catch {
       // Keep the last confirmed selection when reconciliation is unavailable.
     }
@@ -59,8 +68,10 @@ export function usePanelBoards(
   async function switchBoard(next: string) {
     if (next === boardRef.current && pending.current === null) return;
     report("");
+    const request = ++requestRef.current;
     const attempt = nextGeneration();
     pending.current = next;
+    let reconciled: Promise<void> | undefined;
     try {
       await switchPanelBoard({
         stopOwn: () => stopOwnRef.current(),
@@ -71,17 +82,24 @@ export function usePanelBoards(
             generation: attempt,
           }),
         apply: (selected) => {
-          if (generationRef.current === attempt) setBoard(selected.id);
+          if (requestRef.current !== request) return;
+          syncGeneration(selected.generation);
+          if (!selected.selected) {
+            reconciled = reconcileBoard(request);
+            return;
+          }
+          setBoard(selected.id);
         },
       });
+      if (reconciled) await reconciled;
     } catch (value) {
-      if (generationRef.current === attempt) {
-        await reconcileBoard(attempt);
+      if (requestRef.current === request) {
+        await reconcileBoard(request);
         report(value);
       }
       return;
     } finally {
-      if (generationRef.current === attempt) {
+      if (requestRef.current === request) {
         pending.current = null;
         await refreshMaps().catch(report);
       }
@@ -89,6 +107,7 @@ export function usePanelBoards(
   }
   async function newBoard() {
     report("");
+    const request = ++requestRef.current;
     const attempt = nextGeneration();
     pending.current = "new";
     try {
@@ -100,17 +119,19 @@ export function usePanelBoards(
             generation: attempt,
           }),
         apply: (created) => {
-          if (generationRef.current === attempt) setBoard(created.id);
+          if (requestRef.current !== request) return;
+          syncGeneration(created.generation);
+          setBoard(created.id);
         },
       });
     } catch (value) {
-      if (generationRef.current === attempt) {
-        await reconcileBoard(attempt);
+      if (requestRef.current === request) {
+        await reconcileBoard(request);
         report(value);
       }
       return;
     } finally {
-      if (generationRef.current === attempt) {
+      if (requestRef.current === request) {
         pending.current = null;
         await refreshMaps().catch(report);
       }

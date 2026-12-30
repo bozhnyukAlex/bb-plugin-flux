@@ -550,6 +550,8 @@ test("shared map follows voice commands, guards changing scenarios and freezes o
   let version = 0,
     seq = 0;
   let latest = "";
+  let boardId = "";
+  let sceneRevision: number | undefined;
   const results = new Map<string, { text: string; image?: string }>();
   await page.routeWebSocket(/plugins\/flux\/http\/conversation/, (ws) => {
     expect(new URL(ws.url()).searchParams.get("access")).toBe("on-warning");
@@ -560,6 +562,14 @@ test("shared map follows voice commands, guards changing scenarios and freezes o
       if (m.type === "view") {
         version = m.version;
         latest = m.text;
+        try {
+          const context = JSON.parse(m.text);
+          if (typeof context.boardId === "string") boardId = context.boardId;
+          if (typeof context.sceneRevision === "number")
+            sceneRevision = context.sceneRevision;
+        } catch {
+          // A view context is always JSON produced by the panel.
+        }
       }
       if (m.type === "result") results.set(m.id, m);
     });
@@ -571,10 +581,13 @@ test("shared map follows voice commands, guards changing scenarios and freezes o
     rev = version,
   ) {
     const id = String(++seq);
+    const edit = action === "graph" || action === "marks";
     send({
       type: "command",
       id,
       version: rev,
+      boardId,
+      ...(edit && sceneRevision !== undefined ? { rev: sceneRevision } : {}),
       command: { action, targets, option },
     });
     await expect.poll(() => results.has(id)).toBe(true);

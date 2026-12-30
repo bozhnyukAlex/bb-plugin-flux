@@ -86,8 +86,8 @@ export function useWork({
     if (visible) void refresh();
   });
   useEffect(() => {
-    channel?.setWorkspace(data);
-  }, [channel, data]);
+    channel?.setWorkspace(data, board);
+  }, [channel, data, board]);
   const pending = data.tasks.filter((t) => t.status === "needs input").length;
   const workers = data.tasks.filter((t) =>
     [

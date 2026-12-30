@@ -60,14 +60,17 @@ export function plan(
   canQuote: (source: string, quote: string) => boolean,
 ): Patch {
   const { view } = context;
+  const level = context.level || undefined;
   function planMarks(
     target: Scene,
     commands: Parameters<typeof planDrawings>[0],
   ) {
-    const marks = projection(target);
+    if (commands.some((command) => command.temporary === true))
+      throw Error("Temporary drawings are not saved on this map.");
+    const marks = projection(target, level);
     if (marks.view.cases.some((c) => c.ambiguous))
       throw Error("Choose an unambiguous scenario.");
-    const { patch } = planDrawings(commands, {
+    const { patch, temporary } = planDrawings(commands, {
       ...marks,
       temporary: [],
       canQuote,
@@ -85,6 +88,8 @@ export function plan(
         });
       },
     });
+    if (temporary.length)
+      throw Error("Temporary drawings are not saved on this map.");
     return patch;
   }
   if (command.action === "graph") {
@@ -174,18 +179,26 @@ export function registerAgentTools(
         writer = resolved.writer;
       }
     } catch (error) {
-      // A rejected call for another map never enters the originating recording.
-      if (!targetBoard || targetBoard === knownWorkerBoard || !knownWorkerBoard)
-        trace.log(
-          board,
-          "bb.toolRejected",
-          {
-            worker,
-            tool,
-            error: error instanceof Error ? error.message : "Tool failed",
-          },
-          "error",
-        );
+      // Record a rejection only on a board this thread may access; an
+      // unverified target ID never selects a recording.
+      const candidate = targetBoard ?? knownWorkerBoard;
+      if (candidate) {
+        try {
+          await boards.authorize(worker, candidate, ctx.projectId);
+          trace.log(
+            candidate,
+            "bb.toolRejected",
+            {
+              worker,
+              tool,
+              error: error instanceof Error ? error.message : "Tool failed",
+            },
+            "error",
+          );
+        } catch {
+          // No confirmed access means no recording is addressed.
+        }
+      }
       throw error;
     }
     const emit = trace.writer(board);

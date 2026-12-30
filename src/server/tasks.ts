@@ -294,7 +294,15 @@ export function createTasks(
         `INSERT OR IGNORE INTO board_run_access(run,board,at)
          SELECT ?,board,at FROM board_run_access WHERE run=?`,
       ).run(id, prev.id);
-      if (["running", "queued", "stopping", "unconfirmed"].includes(prev.state))
+      if (
+        [
+          "running",
+          "queued",
+          "stopping",
+          "unconfirmed",
+          "stop unconfirmed",
+        ].includes(prev.state)
+      )
         update(prev, "superseded", "Replaced by follow-up");
     }
     log(board, "bb.request", {
@@ -412,26 +420,35 @@ export function createTasks(
         run = get.get(id);
       }
       ctx.signal.throwIfAborted();
-      if (
-        !run ||
-        ctx.threadId !== run.worker ||
-        run.project !== ctx.projectId ||
-        latest.get(run.board, run.worker)?.id !== id ||
-        !openStates.includes(run.state)
-      )
+      const isOpen = (candidate: Run | undefined) =>
+        !!candidate &&
+        ctx.threadId === candidate.worker &&
+        candidate.project === ctx.projectId &&
+        latest.get(candidate.board, candidate.worker)?.id === id &&
+        openStates.includes(candidate.state);
+      if (!isOpen(run))
         throw Error("This run is not open for publication from this thread.");
-      boards.assertAlive(boardId, run.project);
-      if (boardId !== run.board) {
+      if (boardId !== run!.board && final)
+        throw Error(
+          "Publish final results only to the originating map with final=false on another map.",
+        );
+      // Share Delete serialization and recheck the run after waiting.
+      await boards.authorize(ctx.threadId, boardId, run!.project);
+      ctx.signal.throwIfAborted();
+      run = get.get(id);
+      if (!isOpen(run))
+        throw Error("This run is not open for publication from this thread.");
+      if (boardId !== run!.board) {
         if (final)
           throw Error(
             "Publish final results only to the originating map with final=false on another map.",
           );
         const materialId = save(boardId, ctx.threadId, entry, id, false);
-        boards.allow(run.id, boardId);
+        boards.allow(run!.id, boardId);
         return JSON.stringify({ id: materialId, boardId, final: false });
       }
-      const materialId = save(run.board, ctx.threadId, entry, id, final);
-      update(run, final ? "complete" : "running", entry.title);
+      const materialId = save(run!.board, ctx.threadId, entry, id, final);
+      update(run!, final ? "complete" : "running", entry.title);
       return JSON.stringify({ id: materialId, boardId, final });
     },
   });

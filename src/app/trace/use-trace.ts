@@ -30,6 +30,11 @@ export function useTrace(
   const id = useRef(0);
   const boardRef = useRef(board);
   boardRef.current = board;
+  const starting = useRef<{
+    promise: Promise<Recording>;
+    board: string;
+    cancelled: boolean;
+  } | null>(null);
   const refresh = useCallback(async () => {
     if (!board) return;
     const request = ++id.current;
@@ -103,37 +108,56 @@ export function useTrace(
       stop();
     };
   }, [owner, rpc, report, thread]);
-  const stopOwn = useCallback(async () => {
-    if (!owner) return;
-    const owned = owner;
-    try {
-      await rpc.call("stopTrace", {
-        thread,
-        board: owned.board,
-        session: owned.session,
-      });
-      setOwner(undefined);
-    } catch (error) {
-      // A lost reply is reconciled against the actual server state before the
-      // panel is allowed to switch away from this map.
-      let sessionsOfBoard: TraceSession[];
+  const stopSession = useCallback(
+    async (owned: Recording) => {
       try {
-        sessionsOfBoard = await rpc.call("sessions", {
+        await rpc.call("stopTrace", {
           thread,
           board: owned.board,
+          session: owned.session,
         });
+      } catch (error) {
+        // A lost reply is reconciled against the actual server state before the
+        // panel is allowed to switch away from this map.
+        let sessionsOfBoard: TraceSession[];
+        try {
+          sessionsOfBoard = await rpc.call("sessions", {
+            thread,
+            board: owned.board,
+          });
+        } catch {
+          report(error);
+          throw error;
+        }
+        const current = sessionsOfBoard.find((s) => s.id === owned.session);
+        if (current && current.ended === null) {
+          report(error);
+          throw error;
+        }
+      }
+    },
+    [rpc, report, thread],
+  );
+  const stopOwn = useCallback(async () => {
+    const pending = starting.current;
+    if (pending) {
+      pending.cancelled = true;
+      let started: Recording;
+      try {
+        started = await pending.promise;
       } catch {
-        report(error);
-        throw error;
+        if (starting.current === pending) starting.current = null;
+        return;
       }
-      const current = sessionsOfBoard.find((s) => s.id === owned.session);
-      if (current && current.ended === null) {
-        report(error);
-        throw error;
-      }
+      if (starting.current === pending) starting.current = null;
+      await stopSession(started);
       setOwner(undefined);
+      return;
     }
-  }, [owner, rpc, report, thread]);
+    if (!owner) return;
+    await stopSession(owner);
+    setOwner(undefined);
+  }, [owner, starting, stopSession]);
   async function control(
     action: "start" | "stop" | "delete",
     session?: string,
@@ -144,23 +168,30 @@ export function useTrace(
     try {
       if (action === "start") {
         const requested = board;
-        const started = await rpc.call("startTrace", {
-          thread,
+        const task = {
+          promise: rpc.call("startTrace", {
+            thread,
+            board: requested,
+            panel,
+          }),
           board: requested,
-          panel,
-        });
-        if (boardRef.current !== requested) {
-          // The panel moved to another map while the request was in flight.
-          await rpc
-            .call("stopTrace", {
-              thread,
-              board: requested,
-              session: started.session,
-            })
-            .catch(() => {});
-          return;
+          cancelled: false,
+        };
+        starting.current = task;
+        try {
+          const started = await task.promise;
+          if (starting.current === task) starting.current = null;
+          if (task.cancelled) return;
+          if (boardRef.current !== requested) {
+            // The panel moved to another map while the request was in flight.
+            await stopSession(started).catch(() => {});
+            return;
+          }
+          setOwner(started);
+        } catch (error) {
+          if (starting.current === task) starting.current = null;
+          throw error;
         }
-        setOwner(started);
       } else if (session)
         await rpc.call(action === "stop" ? "stopTrace" : "deleteTrace", {
           thread,

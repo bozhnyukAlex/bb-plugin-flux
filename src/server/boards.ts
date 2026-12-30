@@ -128,20 +128,43 @@ export function createBoards(
         "SELECT project FROM board_facts WHERE thread=?",
       )
       .get(thread.id);
+    const legacy = db
+      .prepare<
+        [string],
+        { state: string; project: string | null; board: string | null }
+      >("SELECT state,project,board FROM board_legacy WHERE key=?")
+      .get(thread.id);
+    const boardProject = legacy?.board
+      ? db
+          .prepare<[string], { project: string }>(
+            "SELECT project FROM boards WHERE id=?",
+          )
+          .get(legacy.board)?.project
+      : null;
+    const knownProject = legacy?.project ?? boardProject ?? null;
+    const conflict =
+      !!project &&
+      ((!!prior?.project && prior.project !== project) ||
+        (!!knownProject && knownProject !== project));
+    if (conflict) {
+      db.prepare(
+        "UPDATE board_legacy SET state='closed',reason='conflict',at=? WHERE key=? AND state IN ('pending','migrated')",
+      ).run(Date.now(), thread.id);
+      bb.log.warn("Flux closed a legacy map after conflicting project facts.");
+    }
     db.prepare(
       `INSERT INTO board_facts(thread,project,deleted,at) VALUES(?,?,1,?)
        ON CONFLICT(thread) DO UPDATE SET
-         project=coalesce(excluded.project, board_facts.project),
+         project=CASE
+           WHEN board_facts.project IS NOT NULL AND excluded.project IS NOT NULL
+             AND board_facts.project<>excluded.project THEN board_facts.project
+           ELSE coalesce(excluded.project, board_facts.project)
+         END,
          deleted=1, at=excluded.at`,
     ).run(thread.id, project ?? prior?.project ?? null, Date.now());
     // Deleting a BB thread removes only its own binding. The map stays.
     db.prepare("DELETE FROM board_bindings WHERE thread=?").run(thread.id);
-    const legacy = db
-      .prepare<[string], { state: string }>(
-        "SELECT state FROM board_legacy WHERE key=?",
-      )
-      .get(thread.id);
-    if (legacy?.state === "pending") schedule(thread.id);
+    if (legacy?.state === "pending" && !conflict) schedule(thread.id);
   });
 
   schedule();
@@ -151,6 +174,14 @@ export function createBoards(
   };
   const deletions = new Map<string, Promise<void>>();
   function row(id: string) {
+    if (
+      db
+        .prepare(
+          "SELECT 1 FROM board_legacy WHERE board=? AND state='closed' AND reason='conflict'",
+        )
+        .get(id)
+    )
+      return;
     return db
       .prepare<
         [string],
@@ -165,7 +196,20 @@ export function createBoards(
       >("SELECT * FROM boards WHERE id=?")
       .get(id);
   }
-  function info(id: string, selected: string | null): BoardInfo | undefined {
+  function bindingGeneration(thread: string) {
+    return (
+      db
+        .prepare<[string], { generation: number }>(
+          "SELECT generation FROM board_bindings WHERE thread=?",
+        )
+        .get(thread)?.generation ?? 0
+    );
+  }
+  function info(
+    id: string,
+    selected: string | null,
+    generation = 0,
+  ): BoardInfo | undefined {
     const r = row(id);
     if (!r) return;
     return {
@@ -173,6 +217,7 @@ export function createBoards(
       name: r.name,
       archived: !!r.archived,
       selected: selected === r.id,
+      generation,
       createdAt: r.created,
       lastActivity: r.last_activity,
     };
@@ -265,7 +310,8 @@ export function createBoards(
         "SELECT id FROM boards WHERE project=? ORDER BY created, rowid",
       )
       .all(p);
-    return rows.map((r) => info(r.id, current)!).filter(Boolean);
+    const generation = bindingGeneration(selectedThread);
+    return rows.map((r) => info(r.id, current, generation)!).filter(Boolean);
   }
   async function list(thread: string) {
     await chain;
@@ -294,7 +340,7 @@ export function createBoards(
     ).run(id, p, title, now, now);
     bind(thread, id, p, generation);
     publish(p);
-    return info(id, id)!;
+    return info(id, id, bindingGeneration(thread))!;
   }
   async function open(thread: string, board: string, generation?: number) {
     await chain;
@@ -303,7 +349,7 @@ export function createBoards(
     if (!r || r.project !== p) throw Error("Map unavailable.");
     const applied = bind(thread, board, p, generation);
     if (applied) publish(p);
-    return info(board, selected(thread))!;
+    return info(board, selected(thread), bindingGeneration(thread))!;
   }
   async function rename(thread: string, board: string, name: string) {
     await authorize(thread, board);
@@ -492,7 +538,7 @@ export async function migrateLegacy(bb: BbPluginApi, db: Db, onlyKey?: string) {
     "INSERT INTO boards(id,project,name,archived,created,last_activity) VALUES(?,?,?,0,?,?)",
   );
   const bind = db.prepare(
-    "INSERT OR REPLACE INTO board_bindings(thread,board,project) VALUES(?,?,?)",
+    "INSERT OR IGNORE INTO board_bindings(thread,board,project,generation) VALUES(?,?,?,0)",
   );
   const sceneTitle = db.prepare<[string], { body: string }>(
     "SELECT body FROM scenes WHERE thread=?",

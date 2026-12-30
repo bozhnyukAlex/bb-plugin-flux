@@ -148,7 +148,7 @@ test("sessions belong to the map: linked threads read them, thread deletion keep
 });
 
 test("trace events from another map never enter A's recording, including rejected calls and raw arguments", async () => {
-  const projects = { t1: "p1", t2: "p1", worker: "p1" };
+  const projects = { t1: "p1", t2: "p1", worker: "p1", foreign: "p2" };
   const { h } = setup(projects);
   const rpc = h.behavior.callRpc;
   try {
@@ -249,6 +249,43 @@ test("trace events from another map never enter A's recording, including rejecte
       { action: "list", boardId: B.id },
       { threadId: "t1", projectId: "p1" },
     );
+    const rowsBeforeForeign = traceRow.array().parse(
+      await rpc("trace", {
+        thread: "t1",
+        board: A.id,
+        session: traceA.session,
+      }),
+    );
+    expect(rowsBeforeForeign.map((row) => row.name)).toContain("bb.toolResult");
+    // A rejected native call from another project must not change A's events,
+    // even when it supplies A's exact board ID.
+    await expect(
+      h.behavior.callAgentTool(
+        "flux_edit_graph",
+        {
+          boardId: A.id,
+          rev: 0,
+          nodes: [{ id: "foreign", template: "service", title: marker }],
+        },
+        { threadId: "foreign", projectId: "p2" },
+      ),
+    ).rejects.toThrow(/unavailable/);
+    await expect(
+      h.behavior.callAgentTool(
+        "flux_canvas",
+        { action: "inspect", boardId: A.id },
+        { threadId: "foreign", projectId: "p2" },
+      ),
+    ).rejects.toThrow(/unavailable/);
+    expect(
+      traceRow.array().parse(
+        await rpc("trace", {
+          thread: "t1",
+          board: A.id,
+          session: traceA.session,
+        }),
+      ),
+    ).toEqual(rowsBeforeForeign);
     // A rejected call for B must not appear in A either.
     await expect(
       h.behavior.callAgentTool(
@@ -308,8 +345,10 @@ test("trace events from another map never enter A's recording, including rejecte
     expect(rawA).not.toContain(B.id);
     expect(rawA).not.toContain("bnode");
     expect(rawA).toContain("A_CONTROL_MARKER");
+    expect(rowsA).toEqual(rowsBeforeForeign);
     const namesA = rowsA.map((r) => r.name);
     expect(namesA).toContain("bb.toolResult");
+    expect(namesA).not.toContain("bb.toolRejected");
     expect(namesA).toEqual(
       expect.arrayContaining(["map.initial", "bb.request"]),
     );

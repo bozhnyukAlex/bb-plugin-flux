@@ -48,7 +48,7 @@ export function canvasTool(access: Choice["access"]) {
     name: "canvas",
     description: [
       "Read or temporarily present the current Flux map. inspect [] reads the current view, inspect [id] reads geometry, details and neighbors, inside [id] previews children. Map coordinates: x,y are node centers or link midpoints, y increases downwards. Allow half the width and height on either side of a center. Keep text and objects clear of each other and inside the viewport.",
-      "review [] checks current graph geometry, review [node] checks its child level without moving the camera. Use option=subtree to include descendants. This excludes rendered text and drawing interiors.",
+      "review [] checks current graph geometry, review [node] checks its child level without moving the camera. Use option=subtree to include descendants. On another saved map review checks the root or the listed child's level and rejects unknown or unavailable targets without moving the panel. This excludes rendered text and drawing interiors.",
       "enter [node] opens its level, back [] returns, fit [] resets zoom, focus [nodes] zooms, choose [widgetId] switches to exact option label.",
       "point [node] shows a temporary pointer, highlight [ids] briefly highlights nodes or edges, spotlight [ids] dims others, compare [two nodes] frames both, trace [ordered directed link IDs] animates a continuous route, including loops.",
       "clear, pause, replay, resume, slower, previous and next control the presentation with [].",

@@ -228,3 +228,84 @@ test("content commands execute on the fixed command board, not a later panel boa
   expect(execute).toHaveBeenCalledTimes(1);
   channel.close();
 });
+
+test("workspace data from the previous map is never published into the next view", () => {
+  const sent: FromCanvas[] = [];
+  const channel = new CanvasChannel(
+    (message) => sent.push(message),
+    "map",
+    vi.fn(),
+    { rights: "memory", execute: vi.fn() },
+  );
+  const view = (boardId: string, key: string, available = true) => ({
+    key,
+    context: available
+      ? { boardId, selected: null }
+      : { boardId, available: false },
+    details: () => ({}),
+    run: () => ({}),
+    cancelCamera: vi.fn(),
+    pause: vi.fn(),
+    progress: vi.fn(),
+  });
+  const workspaceA = {
+    tasks: [
+      {
+        id: "worker-a",
+        title: "SECRET_TASK_A",
+        status: "active",
+        step: "SECRET_STEP_A",
+        run: "22222222-2222-4222-8222-222222222222",
+        outcome: "running",
+        materialId: "33333333-3333-4333-8333-333333333333",
+        updatedAt: 1,
+        targets: ["SECRET_TARGET_A"],
+      },
+    ],
+    materials: [
+      {
+        id: "33333333-3333-4333-8333-333333333333",
+        title: "SECRET_MATERIAL_A",
+        source: "synthetic",
+        targets: ["SECRET_TARGET_A"],
+        author: "worker-a",
+        origin: "agent" as const,
+        time: 1,
+      },
+    ],
+  };
+  channel.bind(view("A", "A:root"));
+  channel.setWorkspace(workspaceA, "A");
+  const marker =
+    /SECRET_(TASK|STEP|TARGET|MATERIAL)_A|33333333-3333-4333-8333-333333333333/;
+  expect(JSON.stringify(sent.at(-1))).toMatch(marker);
+  const beforeSwitch = sent.length;
+  channel.bind(view("B", "B:unavailable", false));
+  channel.setWorkspace(workspaceA, "A");
+  expect(sent.length).toBeGreaterThan(beforeSwitch);
+  expect(JSON.stringify(sent.slice(beforeSwitch))).not.toMatch(marker);
+  channel.bind(view("B", "B:root"));
+  expect(JSON.stringify(sent.slice(beforeSwitch))).not.toMatch(marker);
+  const workspaceB = {
+    tasks: [
+      {
+        ...workspaceA.tasks[0],
+        title: "VISIBLE_B_TASK",
+        targets: ["VISIBLE_B_TARGET"],
+        materialId: "44444444-4444-4444-8444-444444444444",
+      },
+    ],
+    materials: [
+      {
+        ...workspaceA.materials[0],
+        id: "44444444-4444-4444-8444-444444444444",
+        title: "VISIBLE_B_MATERIAL",
+        targets: ["VISIBLE_B_TARGET"],
+      },
+    ],
+  };
+  channel.setWorkspace(workspaceB, "B");
+  expect(JSON.stringify(sent.at(-1))).toContain("VISIBLE_B_TASK");
+  expect(JSON.stringify(sent.at(-1))).not.toMatch(marker);
+  channel.close();
+});

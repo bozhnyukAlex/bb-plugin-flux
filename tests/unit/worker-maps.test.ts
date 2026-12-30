@@ -874,3 +874,162 @@ test("a follow-up supersedes the old run and releases both maps after the last r
     await current.harness.lifecycle.dispose();
   }
 });
+
+test("follow-up after an unconfirmed stop keeps every map pair blocked until confirmed", async () => {
+  const children: ReturnType<typeof makeThreadResponse>[] = [];
+  let stopFails = true;
+  const sendFails = true;
+  const host = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk({
+      get: async ({ threadId }: { threadId: string }) =>
+        makeThreadResponse({ id: threadId, projectId: "p1" }),
+      list: async (
+        args: { threadIds?: string[]; parentThreadId?: string } = {},
+      ) => {
+        if (args.threadIds)
+          return children.filter((child) => args.threadIds!.includes(child.id));
+        if (args.parentThreadId)
+          return children.filter(
+            (child) => child.parentThreadId === args.parentThreadId,
+          );
+        return children;
+      },
+      spawn: async (args: { parentThreadId?: string }) => {
+        const child = makeThreadResponse({
+          id: "worker0",
+          projectId: "p1",
+          parentThreadId: args.parentThreadId,
+          originPluginId: "flux",
+        });
+        children.push(child);
+        return child;
+      },
+      getPluginMetadata: async () => ({}),
+      send: async () => {
+        if (sendFails) throw Error("Delivery lost");
+        return {
+          ok: true,
+          delivery: "sent" as const,
+          messageSequence: 1,
+        };
+      },
+      stop: async () => {
+        if (stopFails) throw Error("Stop reply lost");
+        return { ok: true };
+      },
+    }),
+  });
+  plugin(host.bb);
+  let current = host;
+  try {
+    const rpc = current.harness.behavior.callRpc;
+    const A = await createMap(current.harness, "owner", "A");
+    const B = await createMap(current.harness, "owner", "B");
+    const C = await createMap(current.harness, "owner", "C");
+    const first = (await rpc("tasks", {
+      thread: "owner",
+      board: A.id,
+      request: crypto.randomUUID(),
+      command: { action: "start", prompt: "Work across maps" },
+    })) as { run: string };
+    await vi.waitFor(async () => {
+      const tasks = workspace.parse(
+        await rpc("workspace", { thread: "owner", board: A.id }),
+      ).tasks;
+      expect(tasks[0]?.bound).toBe(true);
+    });
+    for (const board of [B, C])
+      await current.harness.behavior.callAgentTool(
+        "flux_canvas",
+        { run: first.run, boardId: board.id, action: "inspect" },
+        { threadId: "worker0", projectId: "p1" },
+      );
+    await expect(
+      rpc("tasks", {
+        thread: "owner",
+        board: A.id,
+        request: crypto.randomUUID(),
+        command: { action: "stop", run: first.run },
+      }),
+    ).rejects.toThrow(/Stop reply lost/);
+    await vi.waitFor(async () => {
+      const tasks = workspace.parse(
+        await rpc("workspace", { thread: "owner", board: A.id }),
+      ).tasks;
+      expect(tasks[0]).toMatchObject({
+        run: first.run,
+        outcome: "stop unconfirmed",
+      });
+    });
+    // Follow up is created, but its failed delivery stays unconfirmed and keeps
+    // the copied pairs blocked; the old run is superseded and cannot write.
+    const second = (await rpc("tasks", {
+      thread: "owner",
+      board: A.id,
+      request: crypto.randomUUID(),
+      command: {
+        action: "send_message",
+        run: first.run,
+        prompt: "Continue",
+      },
+    })) as { run: string };
+    await vi.waitFor(async () => {
+      const tasks = workspace.parse(
+        await rpc("workspace", { thread: "owner", board: A.id }),
+      ).tasks;
+      expect(tasks.find((task) => task.run === second.run)).toMatchObject({
+        outcome: "unconfirmed",
+      });
+    });
+    await expect(
+      current.harness.behavior.callAgentTool(
+        "flux_publish",
+        {
+          run: first.run,
+          boardId: A.id,
+          entry: entry("Old"),
+          final: true,
+        },
+        { threadId: "worker0", projectId: "p1" },
+      ),
+    ).rejects.toThrow(/not open/);
+    for (const board of [A, B, C])
+      await expect(
+        rpc("deleteBoard", { thread: "owner", board: board.id }),
+      ).rejects.toThrow(/Stop active tasks/);
+    current = await current.harness.lifecycle.reload(plugin);
+    for (const board of [A, B, C])
+      await expect(
+        current.harness.behavior.callRpc("deleteBoard", {
+          thread: "owner",
+          board: board.id,
+        }),
+      ).rejects.toThrow(/Stop active tasks/);
+    // A confirmed stop of the latest run releases the originating map and all
+    // copied pairs even after restart.
+    stopFails = false;
+    await current.harness.behavior.callRpc("tasks", {
+      thread: "owner",
+      board: A.id,
+      request: crypto.randomUUID(),
+      command: { action: "stop", run: second.run },
+    });
+    current = await current.harness.lifecycle.reload(plugin);
+    for (const board of [B, C, A])
+      await current.harness.behavior.callRpc("deleteBoard", {
+        thread: "owner",
+        board: board.id,
+      });
+    for (const board of [A, B, C])
+      await expect(
+        current.harness.behavior.callRpc("read", {
+          thread: "owner",
+          board: board.id,
+        }),
+      ).rejects.toThrow(/unavailable/);
+  } finally {
+    await current.harness.lifecycle.dispose();
+  }
+});

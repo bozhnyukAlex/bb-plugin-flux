@@ -994,6 +994,55 @@ test("combined voice edits on a hidden map keep all marks, graph changes and rev
       "g3",
     ]);
 
+    // Temporary drawings are not saved on a hidden map; a mixed group fails
+    // atomically without writing the saved mark, revision or history.
+    const historyBeforeMixed = (await rpc("changes", {
+      thread: "t1",
+      board: B.id,
+    })) as unknown[];
+    const mixed = await runCalls(
+      [
+        {
+          name: "annotate",
+          callId: "mixed-saved",
+          args: {
+            action: "put",
+            groups: ["g6"],
+            parts: [ring("seed")],
+            boardId: B.id,
+            rev: 3,
+          },
+        },
+        {
+          name: "annotate",
+          callId: "mixed-temp",
+          args: {
+            action: "put",
+            groups: ["g7"],
+            parts: [ring("seed")],
+            temporary: true,
+            boardId: B.id,
+            rev: 3,
+          },
+        },
+      ],
+      2,
+    );
+    expect(mixed.get("mixed-saved")?.ok).toBe(false);
+    expect(mixed.get("mixed-temp")?.ok).toBe(false);
+    expect(mixed.get("mixed-saved")?.error).toMatch(/Temporary/);
+    expect(mixed.get("mixed-temp")?.error).toMatch(/Temporary/);
+    current = await sceneB();
+    expect(current.rev).toBe(3);
+    expect(current.annotations?.map((a) => a.id).sort()).toEqual([
+      "g1",
+      "g2",
+      "g3",
+    ]);
+    expect(
+      (await rpc("changes", { thread: "t1", board: B.id })) as unknown[],
+    ).toHaveLength(historyBeforeMixed.length);
+
     // A concurrent change to another field is merged on the observed base.
     const changesBefore = (await rpc("changes", {
       thread: "t1",
@@ -1069,3 +1118,96 @@ test("combined voice edits on a hidden map keep all marks, graph changes and rev
     await h.lifecycle.dispose();
   }
 });
+
+test.each(["gpt-realtime-2.1", "gpt-live-1.2"] as const)(
+  "voice %s review on a hidden map checks the requested branch without switching the panel",
+  async (model) => {
+    const { h, rpc, A, B, choose, open } = await setup();
+    try {
+      await choose(model, "canvas");
+      await rpc("patch", {
+        thread: "t1",
+        board: B.id,
+        edit: {
+          rev: 1,
+          nodes: [
+            {
+              id: "area",
+              kind: "service",
+              title: "Area",
+              color: "ice",
+              x: 300,
+              y: 0,
+            },
+            {
+              id: "leaf",
+              kind: "service",
+              title: "Leaf",
+              color: "ice",
+              x: 320,
+              y: 20,
+              parent: "area",
+            },
+          ],
+        },
+      });
+      const client = await open("t1");
+      const live = model === "gpt-live-1.2";
+      const api = sockets[0];
+      const commands = () =>
+        client.sent
+          .map((s) => JSON.parse(String(s)))
+          .filter((m) => m.type === "command");
+      await client.receive(
+        JSON.stringify({
+          type: "view",
+          version: 1,
+          text: JSON.stringify({ boardId: A.id, sceneRevision: 1 }),
+        }),
+      );
+      const call = async (
+        callId: string,
+        targets: string[],
+        sequence: number,
+      ) => {
+        emitTool(
+          api,
+          live,
+          [
+            {
+              name: "canvas",
+              callId,
+              args: {
+                action: "review",
+                boardId: B.id,
+                targets,
+                option: "",
+              },
+            },
+          ],
+          sequence,
+        );
+        const out = await outputsAfter(api, sequence - 1, 1);
+        return JSON.parse(out[0].output) as {
+          ok: boolean;
+          error?: string;
+          layout?: { level: string | null };
+        };
+      };
+      const root = await call("review-root", [], 1);
+      expect(root).toMatchObject({ ok: true, layout: { level: null } });
+      const child = await call("review-child", ["area"], 2);
+      expect(child).toMatchObject({ ok: true, layout: { level: "area" } });
+      expect(child.layout?.level).not.toBe(root.layout?.level);
+      const missing = await call("review-missing", ["missing"], 3);
+      expect(missing).toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/Choose one visible child level/),
+      });
+      expect(commands()).toHaveLength(0);
+      await client.close();
+    } finally {
+      await h.lifecycle.dispose();
+    }
+  },
+);

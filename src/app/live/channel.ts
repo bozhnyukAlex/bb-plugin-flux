@@ -67,15 +67,29 @@ export class CanvasChannel {
   ) {}
 
   private workspace?: Workspace;
+  private workspaceBoard?: string;
   private excerpts = new Map<string, Map<number, string>>();
-  setWorkspace(data: Workspace) {
+  setWorkspace(data: Workspace, board?: string) {
     if (!this.work || this.closed) return;
+    const current = this.view?.context.boardId;
+    const target = board ?? (typeof current === "string" ? current : undefined);
+    if (board !== undefined && typeof current === "string" && board !== current)
+      return;
     this.workspace = data;
+    this.workspaceBoard = target;
     this.publish(false);
   }
 
   private workSummary() {
     if (!this.workspace) return;
+    const board = this.view?.context.boardId;
+    if (
+      typeof board === "string" &&
+      this.workspaceBoard !== undefined &&
+      this.workspaceBoard !== board
+    )
+      return;
+    if (typeof board === "string" && this.workspaceBoard === undefined) return;
     const { tasks, materials } = this.workspace;
     const selected = this.view?.context.selected,
       pointing = this.referenced?.pointing;
@@ -127,6 +141,12 @@ export class CanvasChannel {
   bind(view: View) {
     if (this.closed) return;
     const moved = this.view?.key !== view.key;
+    const previousBoard = this.view?.context.boardId;
+    const nextBoard = view.context.boardId;
+    const boardChanged =
+      typeof previousBoard === "string" &&
+      typeof nextBoard === "string" &&
+      previousBoard !== nextBoard;
     const changed =
       moved || this.view?.context.selected !== view.context.selected;
     if (changed) {
@@ -134,6 +154,11 @@ export class CanvasChannel {
       this.version++;
       if (moved) this.pointing = undefined;
       this.referenced = undefined;
+    }
+    if (boardChanged) {
+      this.workspace = undefined;
+      this.workspaceBoard = undefined;
+      this.excerpts.clear();
     }
     this.view = view;
     if (changed) this.publish(true);

@@ -638,3 +638,96 @@ test("flux_organize layout moves only the chosen area, keeps its center and is i
     await h.lifecycle.dispose();
   }
 });
+
+test("native drawings on a child level are created, edited and removed with level preserved", async () => {
+  const { tool, read, h } = await setup();
+  try {
+    const root = await tool("edit_graph", {
+      rev: 0,
+      nodes: [
+        { id: "parent", template: "service", title: "Parent" },
+        {
+          id: "sibling",
+          template: "service",
+          title: "Sibling",
+          placement: { x: 400, y: 0 },
+        },
+      ],
+    });
+    const parent = root.nodes.find(
+      (node: { title: string }) => node.title === "Parent",
+    ).id;
+    const sibling = root.nodes.find(
+      (node: { title: string }) => node.title === "Sibling",
+    ).id;
+    const nested = await tool("edit_graph", {
+      rev: 1,
+      level: parent,
+      nodes: [
+        {
+          id: "left",
+          template: "service",
+          title: "Left",
+          placement: { x: 0, y: 0 },
+        },
+        {
+          id: "right",
+          template: "service",
+          title: "Right",
+          placement: { x: 320, y: 0 },
+        },
+      ],
+    });
+    const child = nested.nodes.find(
+      (node: { title: string }) => node.title === "Left",
+    ).id;
+    const created = await tool("annotate", {
+      rev: 2,
+      level: parent,
+      action: "put",
+      groups: ["g1"],
+      parts: [{ kind: "ring", target: child }],
+    });
+    expect(created).toMatchObject({ rev: 3, ids: ["g1"] });
+    expect((await read()).annotations).toEqual([
+      expect.objectContaining({
+        id: "g1",
+        level: parent,
+        parts: [expect.objectContaining({ target: child })],
+      }),
+    ]);
+    const edited = await tool("annotate", {
+      rev: 3,
+      level: parent,
+      action: "edit",
+      groups: ["g1"],
+      parts: [],
+      changes: [{ path: "0.color", value: "#00FF00" }],
+    });
+    expect(edited).toMatchObject({ rev: 4, ids: ["g1"] });
+    expect((await read()).annotations?.[0].parts[0]).toMatchObject({
+      color: "#00FF00",
+    });
+    const removed = await tool("annotate", {
+      rev: 4,
+      level: parent,
+      action: "remove",
+      groups: ["g1"],
+      parts: [],
+    });
+    expect(removed).toMatchObject({ rev: 5, ids: ["g1"] });
+    expect((await read()).annotations).toBeUndefined();
+    await expect(
+      tool("annotate", {
+        rev: 5,
+        level: parent,
+        action: "put",
+        groups: ["g2"],
+        parts: [{ kind: "ring", target: sibling }],
+      }),
+    ).rejects.toThrow();
+    expect(await read()).toMatchObject({ rev: 5 });
+  } finally {
+    await h.lifecycle.dispose();
+  }
+});

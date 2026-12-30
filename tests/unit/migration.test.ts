@@ -22,6 +22,7 @@ import {
   initializeLegacySnapshot,
   migrateLegacy,
 } from "../../src/server/boards";
+import { board as boardScene } from "../../src/server/history";
 import { vectors } from "../../src/shared/examples/vectors";
 import { createMap, threadSdk } from "../maps";
 
@@ -567,13 +568,17 @@ function legacyHost(
     includeHidden?: boolean;
     limit?: number;
   }) => Promise<ReturnType<typeof makeThreadResponse>[]>,
+  projects: Record<string, string> = {},
 ) {
   return createFakePluginHost({
     pluginId: "flux",
     agentSkillIds: ["flux"],
     sdk: threadSdk({
       get: async ({ threadId }: { threadId: string }) =>
-        makeThreadResponse({ id: threadId, projectId: "p1" }),
+        makeThreadResponse({
+          id: threadId,
+          projectId: projects[threadId] ?? "p1",
+        }),
       list,
     }),
   });
@@ -954,7 +959,7 @@ test("late deletion fact and successful restart after an SDK error recover pendi
       makeThreadResponse({ id: "sdk-error-map", projectId: "p1" }),
     ];
   };
-  const host = legacyHost(async () => listing());
+  let host = legacyHost(async () => listing(), { "other-project": "p2" });
   const db = host.bb.storage.database();
   host.bb.storage.migrate(db, oldMigrations);
   db.prepare("INSERT INTO scenes VALUES(?,?)").run(
@@ -1007,13 +1012,83 @@ test("late deletion fact and successful restart after an SDK error recover pendi
         board: "late-deleted",
       }),
     ).rejects.toThrow(/unavailable/);
-    // Re-emitting the fact creates no second import.
+    // A contradictory deletion fact closes the migrated map without re-import.
     await host.harness.behavior.emitThreadEvent("thread.deleted", {
       thread: makeThreadResponse({ id: "late-deleted", projectId: "p2" }),
     });
     expect(
       (db.prepare("SELECT count(*) AS n FROM boards").get() as { n: number }).n,
     ).toBe(1);
+    expect(
+      db
+        .prepare(
+          "SELECT state,reason,board FROM board_legacy WHERE key='late-deleted'",
+        )
+        .get(),
+    ).toEqual({
+      state: "closed",
+      reason: "conflict",
+      board: boards[0].id,
+    });
+    expect(
+      db.prepare("SELECT body FROM scenes WHERE thread=?").get(boards[0].id),
+    ).toEqual({
+      body: listedScene("Late deleted map"),
+    });
+    const logs = host.harness.logEntries
+      .map((entry: { message: string }) => entry.message)
+      .join("\n");
+    expect(logs).toContain("conflicting project facts");
+    expect(logs).not.toContain("late-deleted");
+    expect(logs).not.toContain("Late deleted map");
+    for (const threadId of ["new-thread", "other-project"]) {
+      await expect(
+        host.harness.behavior.callRpc("read", {
+          thread: threadId,
+          board: boards[0].id,
+        }),
+      ).rejects.toThrow(/unavailable/);
+      expect(await host.harness.behavior.callRpc("boards", threadId)).toEqual(
+        [],
+      );
+    }
+    // The conflict and closed access persist across a plugin restart.
+    host = await host.harness.lifecycle.reload(plugin);
+    await expect(
+      host.harness.behavior.callRpc("read", {
+        thread: "new-thread",
+        board: boards[0].id,
+      }),
+    ).rejects.toThrow(/unavailable/);
+    await expect(
+      host.harness.behavior.callRpc("read", {
+        thread: "other-project",
+        board: boards[0].id,
+      }),
+    ).rejects.toThrow(/unavailable/);
+    expect(await host.harness.behavior.callRpc("boards", "new-thread")).toEqual(
+      [],
+    );
+    const freshDb = host.bb.storage.database();
+    expect(
+      (
+        freshDb.prepare("SELECT count(*) AS n FROM boards").get() as {
+          n: number;
+        }
+      ).n,
+    ).toBe(1);
+    expect(
+      freshDb
+        .prepare("SELECT thread FROM scenes WHERE thread=?")
+        .get(boards[0].id),
+    ).toEqual({ thread: boards[0].id });
+    expect(
+      freshDb
+        .prepare(
+          "SELECT state,reason FROM board_legacy WHERE key='late-deleted'",
+        )
+        .get(),
+    ).toEqual({ state: "closed", reason: "conflict" });
 
     // SDK failure closes nothing; a successful plugin restart imports once.
     mode.list = "error";
@@ -1047,6 +1122,114 @@ test("late deletion fact and successful restart after an SDK error recover pendi
   } finally {
     await host.harness.lifecycle.dispose();
     await second.harness.lifecycle.dispose();
+  }
+});
+
+test("a successful migration does not overwrite an explicit board choice or generation", async () => {
+  let mode: "error" | "ok" = "error";
+  const host = legacyHost(async ({ threadIds }) => {
+    if (mode === "error") throw Error("SDK temporary failure");
+    return (threadIds ?? ["open-key"]).map((id) =>
+      makeThreadResponse({ id, projectId: "p1" }),
+    );
+  });
+  const db = host.bb.storage.database();
+  host.bb.storage.migrate(db, oldMigrations);
+  db.prepare("INSERT INTO scenes VALUES(?,?)").run(
+    "open-key",
+    listedScene("Legacy A"),
+  );
+  plugin(host.bb);
+  let current = host;
+  try {
+    const rpc = host.harness.behavior.callRpc;
+    expect(await rpc("boards", "open-key")).toEqual([]);
+    expect(
+      db.prepare("SELECT state FROM board_legacy WHERE key='open-key'").get(),
+    ).toEqual({ state: "pending" });
+    const chosen = await createMap(host.harness, "other", "Chosen B");
+    await rpc("openBoard", {
+      thread: "open-key",
+      board: chosen.id,
+      generation: 5,
+    });
+    expect(await rpc("boardFor", "open-key")).toBe(chosen.id);
+    mode = "ok";
+    current = await host.harness.lifecycle.reload(plugin);
+    let legacyBoard = "";
+    await vi.waitFor(async () => {
+      const fresh = current.bb.storage.database();
+      const row = fresh
+        .prepare("SELECT state,board FROM board_legacy WHERE key='open-key'")
+        .get() as { state: string; board: string };
+      expect(row.state).toBe("migrated");
+      legacyBoard = row.board;
+    });
+    expect(legacyBoard).not.toBe(chosen.id);
+    const fresh = current.bb.storage.database();
+    expect(
+      fresh
+        .prepare(
+          "SELECT board,generation FROM board_bindings WHERE thread='open-key'",
+        )
+        .get(),
+    ).toEqual({ board: chosen.id, generation: 5 });
+    const boards = (await current.harness.behavior.callRpc(
+      "boards",
+      "open-key",
+    )) as { id: string; name: string; selected: boolean; generation: number }[];
+    expect(boards).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: legacyBoard,
+          name: "Legacy A",
+          selected: false,
+        }),
+        expect.objectContaining({
+          id: chosen.id,
+          name: "Chosen B",
+          selected: true,
+        }),
+      ]),
+    );
+    expect(boards).toHaveLength(2);
+    expect(await current.harness.behavior.callRpc("boardFor", "open-key")).toBe(
+      chosen.id,
+    );
+    expect(
+      boardScene.parse(
+        await current.harness.behavior.callRpc("read", {
+          thread: "open-key",
+          board: legacyBoard,
+        }),
+      ),
+    ).toMatchObject({ boardId: legacyBoard, title: "Legacy A" });
+    expect(
+      boardScene.parse(
+        await current.harness.behavior.callRpc("read", {
+          thread: "open-key",
+          board: chosen.id,
+        }),
+      ),
+    ).toMatchObject({ boardId: chosen.id });
+    await expect(
+      current.harness.behavior.callRpc("read", {
+        thread: "open-key",
+        board: "open-key",
+      }),
+    ).rejects.toThrow(/unavailable/);
+    const trace = await current.harness.behavior.callRpc("startTrace", {
+      thread: "open-key",
+      board: chosen.id,
+      panel: crypto.randomUUID(),
+    });
+    await current.harness.behavior.callRpc("stopTrace", {
+      thread: "open-key",
+      board: chosen.id,
+      session: (trace as { session: string }).session,
+    });
+  } finally {
+    await current.harness.lifecycle.dispose();
   }
 });
 

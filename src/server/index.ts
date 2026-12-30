@@ -152,12 +152,22 @@ export default function plugin(
       await boards.authorize(thread, boardId, project);
       const s = store.read(boardId);
       const { view, saved: marks } = projection(s);
-      if (action === "review")
+      if (action === "review") {
+        if (targets.length > 1)
+          throw Error("Choose one visible child level or use [] here.");
+        let branch = view;
+        if (targets.length === 1) {
+          const id = targets[0];
+          if (!view.nodes.has(id) || !view.children.has(id))
+            throw Error("Choose one visible child level or use [] here.");
+          branch = projection(s, id).view;
+        }
         return {
           boardId,
           rev: s.rev,
-          layout: reviewLayout(s, view, { subtree: option === "subtree" }),
+          layout: reviewLayout(s, branch, { subtree: option === "subtree" }),
         };
+      }
       if (action === "inspect") {
         if (targets.length > 1) throw Error("Inspect one visible target.");
         const id = targets[0];
