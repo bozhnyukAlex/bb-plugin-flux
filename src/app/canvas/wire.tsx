@@ -98,18 +98,16 @@ export const Wire = memo(function Wire({
           data-label=""
           transform={"translate(" + label.x + " " + label.y + ")"}
         >
-          {!edge.warning &&
-            (Math.abs(edge.x - label.x) > label.width / 2 ||
-              Math.abs(edge.y - label.y) > label.height / 2) && (
-              <line
-                opacity=".48"
-                strokeDasharray="3 3"
-                x1={edge.x - label.x}
-                y1={edge.y - label.y}
-                x2="0"
-                y2="0"
-              />
-            )}
+          {label.leader && (
+            <line
+              opacity=".48"
+              strokeDasharray="3 3"
+              x1={label.leader.x - label.x}
+              y1={label.leader.y - label.y}
+              x2="0"
+              y2="0"
+            />
+          )}
           <rect
             x={-label.width / 2}
             y={-label.height / 2}

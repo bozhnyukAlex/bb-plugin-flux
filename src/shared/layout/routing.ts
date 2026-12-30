@@ -4,6 +4,7 @@ import {
   type Box,
   halfHeight,
   halfWidth,
+  insideBadge,
   intersects,
   labelSize,
   overlaps,
@@ -14,7 +15,7 @@ import {
 import { improveRoutes, type Selections } from "./optimize";
 export { intersects } from "./geometry";
 
-type Label = Box & { lines: string[] };
+type Label = Box & { lines: string[]; leader?: Point };
 type Port = Point & { exit: Point; horizontal: boolean; offset: number };
 export type Route = Point & {
   path: string;
@@ -311,7 +312,11 @@ function labelFor(
   for (let i = 1; i < edge.points.length; i++) {
     const a = edge.points[i - 1],
       b = edge.points[i];
-    candidates.push(midpoint(a, b));
+    const center = midpoint(a, b);
+    candidates.push(center);
+    // A long run can fit a caption even if a junction blocks its midpoint.
+    if (distance(a, b) > 2 * (a.y === b.y ? size.width : size.height))
+      candidates.push(midpoint(a, center), midpoint(center, b));
   }
   // Search along the route first. If the corridor is narrow, put the text
   // next to the line and retain its exact anchor for the leader.
@@ -331,7 +336,9 @@ function labelFor(
         : [[0, 0]];
       for (const [dx, dy] of offsets) {
         const label = { x: p.x + dx * 32, y: p.y + dy * 32, ...size };
-        if (available(label)) return label;
+        if (!available(label)) continue;
+        if (!ring || !edge.path || hits(edge.points, label)) return label;
+        return { ...label, leader: p };
       }
     }
   }
@@ -350,6 +357,7 @@ export function routeGraph(
   nodes: Map<string, Item>,
   edges: Link[],
   previous?: Network,
+  parents?: Pick<ReadonlySet<string>, "has">,
 ): Network {
   // Both selection and label priority must survive undo and restoration
   // of deleted links, which can change their insertion order.
@@ -411,6 +419,11 @@ export function routeGraph(
   // Always take the first available label site, including newly vacated
   // space. Preserve identity only after resolving the canonical geometry.
   const occupied: Box[] = [...boxes];
+  for (const node of nodes.values()) {
+    if (!parents?.has(node.id)) continue;
+    const badge = insideBadge(node);
+    occupied.push({ ...badge, x: node.x + badge.x, y: node.y + badge.y });
+  }
   for (const l of links) {
     const edge = routes.get(l.id)!;
     const text = edge.warning ? "⚠ " + (l.label || l.id) : l.label;
@@ -422,7 +435,9 @@ export function routeGraph(
       previous!.base.get(l.id)?.key === base.get(l.id)!.key &&
       cached.path === edge.path &&
       cached.label?.x === label?.x &&
-      cached.label?.y === label?.y
+      cached.label?.y === label?.y &&
+      cached.label?.leader?.x === label?.leader?.x &&
+      cached.label?.leader?.y === label?.leader?.y
     )
       routes.set(l.id, cached);
     else if (label) routes.set(l.id, { ...edge, label });

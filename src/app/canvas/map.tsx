@@ -104,6 +104,7 @@ export function MapView({
             .filter((l) => !l.hidden && !widgets.hidden.has(l.id))
             .map((l) => widgets.render(l)),
           ink.view.network,
+          counts,
         )
       : ink.view.network;
   const guide = useGuide({
@@ -241,6 +242,11 @@ export function MapView({
       );
     });
   }
+  // Screen-space annotations follow their targets immediately. Interpolating
+  // only the underlying SVG path detaches them during history or remote edits.
+  const anchored = ink.visible.some((a) =>
+    a.parts.some((p) => p.kind === "proposal" || !!p.target),
+  );
   const pitch = 28 * cam.k * Math.max(1, Math.ceil(0.5 / cam.k));
   return (
     <div
@@ -254,7 +260,7 @@ export function MapView({
         className="flux-map"
         data-level={level.id ?? ""}
         data-direction={transition}
-        data-animate={play && !preview}
+        data-animate={play && !preview && !groupDrag && !anchored}
         aria-label="Interactive map"
         width="100%"
         height="100%"

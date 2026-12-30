@@ -1304,6 +1304,107 @@ test("saved edits and cascading deletes appear together on the peer and in snaps
   }
 });
 
+test("routes, captions and linked annotations agree during a drag, on a peer and after history navigation", async ({
+  page,
+}) => {
+  const { root, peer, read, dispose } = await openPair(page);
+  try {
+    const { draw } = await call(page);
+    const result = await draw(
+      "put",
+      ["anchored"],
+      [
+        { kind: "arrow", target: "miss", label: "" },
+        {
+          kind: "note",
+          target: "miss",
+          title: "Вызов модели",
+          text: "gRPC",
+          source: "",
+          quote: "",
+          side: "auto",
+        },
+        { ...art, target: "miss", x: 260, y: -120 },
+      ],
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.ok).toBe(true);
+    const geometry = async (panel: typeof root) =>
+      panel
+        .locator(".flux-map")
+        .evaluate((svg) =>
+          Array.from(svg.querySelectorAll("[data-link]"), (g) => [
+            g.getAttribute("data-link"),
+            g.querySelector("path[marker-end]")?.getAttribute("d"),
+            g.querySelector("[data-label]")?.getAttribute("transform"),
+          ]),
+        );
+    const offsets = async () =>
+      root.locator(".flux-map").evaluate((svg) => {
+        const line = svg.querySelector<SVGPathElement>(
+          "[data-link=miss] path[marker-end]",
+        )!;
+        const arrow = svg.querySelector<SVGPathElement>(
+          "[data-mark=arrow] path[marker-end]",
+        )!;
+        const note = svg.querySelector<SVGCircleElement>(
+          ".flux-annotations > g > circle",
+        )!;
+        const vector = svg.querySelector<SVGGElement>("[data-card=vector]")!;
+        const pos = line.getPointAtLength(line.getTotalLength() / 2);
+        const inverse = line.getScreenCTM()!.inverse();
+        const origin = new DOMPoint(
+          note.cx.baseVal.value,
+          note.cy.baseVal.value,
+        )
+          .matrixTransform(note.getScreenCTM()!)
+          .matrixTransform(inverse);
+        const topLeft = new DOMPoint()
+          .matrixTransform(vector.getScreenCTM()!)
+          .matrixTransform(inverse);
+        return [
+          line.getAttribute("d") === arrow.getAttribute("d"),
+          Math.round(Math.abs(origin.x - pos.x)),
+          Math.round(Math.abs(origin.y - pos.y)),
+          Math.round(topLeft.x - pos.x),
+          Math.round(topLeft.y - pos.y),
+        ];
+      });
+    await expect(peer.locator("[data-card=vector]")).toHaveCount(1);
+    const before = await geometry(root);
+    const attached = await offsets();
+    expect(attached).toEqual([true, 0, 0, 160, -188]);
+    const gateway = root.locator("[data-node=gateway]");
+    const box = (await gateway
+      .locator("[data-decoration]")
+      .first()
+      .boundingBox())!;
+    const x = box.x + box.width / 2,
+      y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x - 55, y + 44, { steps: 6 });
+    await expect.poll(() => geometry(root)).not.toEqual(before);
+    const preview = await geometry(root);
+    expect(await offsets()).toEqual(attached);
+    expect(await geometry(peer)).toEqual(before);
+    await page.mouse.up();
+    await expect.poll(() => geometry(peer)).toEqual(preview);
+    expect((await read()).rev).toBe(3);
+    expect(await geometry(root)).toEqual(preview);
+    expect(await offsets()).toEqual(attached);
+    await root.getByLabel(/^Undo ·/).click();
+    await expect.poll(() => geometry(peer)).toEqual(before);
+    expect(await geometry(root)).toEqual(before);
+    await root.getByLabel(/^Redo ·/).click();
+    await expect.poll(() => geometry(peer)).toEqual(preview);
+    expect(await geometry(root)).toEqual(preview);
+    expect(await offsets()).toEqual(attached);
+  } finally {
+    await dispose();
+  }
+});
+
 test("booking layout uses the built BB ranker, keeps four independent nodes and follows a drag", async ({
   page,
 }) => {

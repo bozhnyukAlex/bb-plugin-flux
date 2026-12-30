@@ -1,6 +1,10 @@
 import { memo, useId } from "react";
 
-import { caption, cardContent } from "../../../shared/layout/geometry";
+import {
+  caption,
+  cardContent,
+  insideBadge,
+} from "../../../shared/layout/geometry";
 import type { Item } from "../../../shared/scene";
 import { Drawing } from "../drawing";
 import { halfHeight, halfWidth } from "../geometry";
@@ -11,18 +15,7 @@ import { SymbolArt } from "./symbol-art";
 import { TableCard } from "./table-card";
 
 export function InsideBadge({ item, count }: { item: Item; count: number }) {
-  const x =
-    "width" in item || item.kind === "table"
-      ? halfWidth(item) - 25
-      : item.kind === "chart"
-        ? 121
-        : 66;
-  const y =
-    "width" in item || item.kind === "table"
-      ? -halfHeight(item) - 8
-      : item.kind === "chart"
-        ? -87
-        : -52;
+  const { x, y, width, height } = insideBadge(item);
   return (
     <g
       data-inside=""
@@ -32,10 +25,10 @@ export function InsideBadge({ item, count }: { item: Item; count: number }) {
     >
       <title>Click or zoom in to explore</title>
       <rect
-        x="-28"
-        y="-15"
-        width="56"
-        height="30"
+        x={-width / 2}
+        y={-height / 2}
+        width={width}
+        height={height}
         rx="15"
         stroke="currentColor"
         strokeOpacity=".7"

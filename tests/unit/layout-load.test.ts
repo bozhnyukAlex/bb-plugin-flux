@@ -52,8 +52,27 @@ test.each([24, 80])(
     const report = reviewLayout(scene, view, { subtree: true });
     expect.assert(report.status !== "unavailable");
     expect(report.levels).toBe(1);
-    expect(report.issues.length).toBeLessThanOrEqual(20);
-    expect(report.crossings).toBeGreaterThan(0);
+    // Baseline before joint routing (e7c4672). Prevent replacing a merge
+    // with an arbitrary number of crossings, bends or a very long detour.
+    const baseline =
+      count === 80
+        ? { crossings: 81, length: 70524, bends: 279 }
+        : { crossings: 8, length: 12913, bends: 64 };
+    expect(report.total).toBe(0);
+    expect(report.crossings).toBeLessThan(baseline.crossings);
+    let length = 0,
+      bends = 0;
+    for (const { points } of initial.routes.values()) {
+      bends += points.length - 2;
+      for (let i = 1; i < points.length; i++) {
+        const a = points[i - 1],
+          b = points[i];
+        expect(a.x === b.x || a.y === b.y).toBe(true);
+        length += Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+      }
+    }
+    expect(bends).toBeLessThanOrEqual(baseline.bends);
+    expect(length).toBeLessThan(baseline.length * 1.03);
     expect(initial.routes.size).toBe(count === 80 ? 105 : 30);
     expect([...initial.routes.values()].some((r) => r.warning)).toBe(false);
     const degrees = nodes

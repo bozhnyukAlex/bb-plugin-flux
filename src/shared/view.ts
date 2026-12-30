@@ -108,6 +108,8 @@ export function mapView(
     scene.links
       .filter((l) => !l.hidden && !widgets.hidden.has(l.id))
       .map((l) => widgets.render(l)),
+    undefined,
+    new Set(scene.nodes.map((n) => n.parent)),
   );
   const edges = [...links.values()].map((l) => {
     const { x, y } = network.routes.get(l.id)!;

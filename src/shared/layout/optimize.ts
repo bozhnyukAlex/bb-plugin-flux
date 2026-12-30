@@ -9,12 +9,17 @@ import {
 } from "./quality";
 import type { Routes } from "./routing";
 
-// Keep routing local: try at most eight parallel lanes either side of a
+// Keep routing local: try a bounded set of lanes either side of a
 // segment, and at most one extra dogleg. Long detours make labels and the
 // direction of travel harder to follow than a simple crossing.
 const lane = 16;
 const reach = 8 * lane;
 const gap = lane / 2;
+// Prefer a full lane. A narrow corridor may only have room for the minimum gap.
+const shifts = [
+  ...Array.from({ length: reach / lane }, (_, i) => (i + 1) * lane),
+  gap,
+];
 
 type Track = ReturnType<typeof track>;
 function track(link: Link, points: Point[], exits: [Point, Point]) {
@@ -60,8 +65,12 @@ function measure(a: Track, b: Track, score: Quality) {
   for (const s of a.lines)
     for (const t of b.lines) {
       if (s.horizontal === t.horizontal) {
-        if (s.line === t.line) shared += sharedLength(s, t);
-        else if (
+        if (s.line === t.line) {
+          shared += sharedLength(s, t);
+          // Two elbows facing each other across a tiny gap look connected.
+          const distance = Math.max(s.start - t.end, t.start - s.end);
+          if (distance >= 0 && distance < gap) score.crowded++;
+        } else if (
           Math.abs(s.line - t.line) < gap &&
           s.start < t.end &&
           t.start < s.end
@@ -136,7 +145,7 @@ function alternatives(path: Track, boxes: Box[]) {
     const a = points[i],
       b = points[i + 1];
     const axis = a.x === b.x ? "x" : "y";
-    for (let d = lane; d <= reach; d += lane)
+    for (const d of shifts)
       for (const delta of [-d, d]) {
         const line = core.slice();
         line[i] = { ...a, [axis]: a[axis] + delta };

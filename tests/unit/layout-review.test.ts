@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 
 import { diagnose } from "../../src/shared/layout/diagnostics";
+import { insideBadge, overlaps } from "../../src/shared/layout/geometry";
 import { reviewEdit, reviewLayout } from "../../src/shared/layout/review";
 import { routeGraph } from "../../src/shared/layout/routing";
 import { presentation } from "../../src/shared/presentation";
@@ -88,6 +89,35 @@ test("Flux architecture investigation separates both merged paths without moving
       changes: [],
     });
   }
+  // Same investigation with all explicit placements removed from the
+  // three agent calls. Freeze the measured coordinates to isolate routing.
+  const automatic = {
+    ...third,
+    nodes: [
+      card("human", -661),
+      card("panel", -223),
+      card("voice", 206),
+      card("executor", 661),
+      card("bridge", 641, -199),
+      card("channel", 1123, -199),
+      card("scene", 1534, -199),
+      card("main", -314, 199),
+      card("native", 115, 236),
+      card("worker", -314, 398),
+      card("tasks", 115, 472),
+      card("memory", 579, 472),
+    ],
+    links: third.links.map((l) =>
+      l.id === "sync" ? { ...l, label: "Чтение и правки" } : l,
+    ),
+  };
+  const auto = review(automatic);
+  expect.assert(auto.status !== "unavailable");
+  expect(auto.total).toBe(0);
+  expect(auto.crossings).toBeLessThan(16);
+  const sync = mapView(automatic, undefined).network.routes.get("sync")!;
+  expect(sync.label).toBeDefined();
+  expect(sync.label!.leader).toBeUndefined();
   const nested = apply(third, {
     rev: 3,
     nodes: [
@@ -127,6 +157,11 @@ test("Flux architecture investigation separates both merged paths without moving
       );
     }
   }
+  const child = mapView(nested, "channel").network.routes;
+  // A short interruption in an otherwise straight line looks like a joint.
+  expect(
+    child.get("temp")!.points[1].y - child.get("nav")!.points[2].y,
+  ).toBeGreaterThanOrEqual(8);
   const moved = apply(nested, {
     rev: 4,
     move: [{ id: "voice", x: 862, y: 0 }],
@@ -154,6 +189,37 @@ test("Flux architecture investigation separates both merged paths without moving
   });
 });
 
+test("captions clear the actual nested-level badge during a drag and after release", () => {
+  const parent = card("parent", 160, 96);
+  const scene = {
+    ...empty,
+    nodes: [card("a"), card("b", 420), parent],
+    links: [{ id: "edge", from: "a", to: "b", label: "Выбор и указатель" }],
+  };
+  const plain = mapView(scene, undefined);
+  const nested = mapView(
+    { ...scene, nodes: [...scene.nodes, card("c", 0, 0, "parent")] },
+    undefined,
+  );
+  const badge = insideBadge(parent);
+  badge.x += parent.x;
+  badge.y += parent.y;
+  const label = plain.network.routes.get("edge")!.label!;
+  expect(overlaps(label, badge)).toBe(true);
+  expect(overlaps(nested.network.routes.get("edge")!.label!, badge)).toBe(
+    false,
+  );
+  const preview = routeGraph(
+    plain.nodes,
+    scene.links,
+    plain.network,
+    new Set(["parent"]),
+  );
+  expect(preview.routes).toEqual(nested.network.routes);
+  expect(routeGraph(plain.nodes, scene.links, preview).routes).toEqual(
+    plain.network.routes,
+  );
+});
 test("dragging in one area keeps the other area's detours, anchors and labels through undo and reload", () => {
   function area(prefix: string, dy: number) {
     const nodes = [
@@ -209,6 +275,32 @@ test("dragging in one area keeps the other area's detours, anchors and labels th
   expect(routeGraph(reloaded.nodes, moved.links, restored).routes).toEqual(
     dragged.routes,
   );
+});
+test("opposing links separate even in a corridor with less than a full lane free", () => {
+  // Reduced from a deterministic sweep of grid edits. Two parallel pairs
+  // used to force l5 and l14 to share 44 units of the same vertical line.
+  const nodes: Item[] = [
+    [0, -8, 39, 225, 90],
+    [1, 404, 12, 187, 102],
+    [2, 757, 20, 145, 84],
+    [4, 48, 341, 214, 83],
+    [5, 336, 281, 195, 121],
+    [6, 702, 335, 165, 129],
+    [7, 1141, 367, 160, 73],
+    [8, 10, 662, 170, 76],
+    [9, 369, 697, 191, 100],
+    [10, 735, 684, 189, 90],
+  ].map(([i, x, y, width, height]) => ({
+    ...card("n" + i, x, y),
+    width,
+    height,
+  }));
+  const links = edges(
+    "l2:n4:n7 l5:n2:n8 l8:n4:n7 l9:n0:n9 l10:n8:n2 l12:n9:n1 l13:n6:n8 l14:n4:n6 l17:n1:n9 l18:n10:n0 l19:n6:n4 l20:n1:n10",
+  );
+  const scene = { ...empty, nodes, links };
+  expect(mapView(scene, undefined).network.routes.size).toBe(12);
+  expect(review(scene)).toMatchObject({ total: 0, status: "clear" });
 });
 function paths() {
   const view = mapView(

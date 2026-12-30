@@ -69,6 +69,23 @@ export type Box = Point & Size;
 export function bounds(n: Item): Box {
   return { x: n.x, y: n.y, width: 2 * halfWidth(n), height: 2 * halfHeight(n) };
 }
+// Badge position relative to the center of the parent tile.
+export function insideBadge(item: Item): Box {
+  const x =
+    "width" in item || item.kind === "table"
+      ? halfWidth(item) - 25
+      : item.kind === "chart"
+        ? 121
+        : 66;
+  const y =
+    "width" in item || item.kind === "table"
+      ? -halfHeight(item) - 8
+      : item.kind === "chart"
+        ? -87
+        : -52;
+  return { x, y, width: 56, height: 30 };
+}
+
 export function overlaps(a: Box, b: Box, pad = 0) {
   return (
     Math.abs(a.x - b.x) < (a.width + b.width) / 2 + pad &&
