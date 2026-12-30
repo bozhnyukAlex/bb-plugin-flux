@@ -78,17 +78,24 @@ async function interact(page: Page, cdp: CDPSession, event: PageInput) {
     return page.mouse[event.type]({ clickCount: event.clicks });
 }
 
+type ChromeProfile = "temporary" | (() => string);
+
 // Playwright resolves its driver files next to its installed package, outside the BB bundle.
-async function launch(directory: string) {
+async function launch(source: ChromeProfile) {
   const { chromium }: typeof import("playwright-core") = createRequire(
     import.meta.url,
   )("playwright-core");
-  return chromium.launchPersistentContext(join(directory, "chrome"), {
+  const temporary = source === "temporary";
+  const directory = temporary ? "" : join(source(), "chrome");
+  return chromium.launchPersistentContext(directory, {
     channel: "chrome",
     headless: true,
     chromiumSandbox: true,
     acceptDownloads: false,
-    ignoreDefaultArgs: ["--use-mock-keychain", "--password-store=basic"],
+    // Only the saved browser profile uses the system credential store.
+    ignoreDefaultArgs: temporary
+      ? []
+      : ["--use-mock-keychain", "--password-store=basic"],
     env: {
       HOME: process.env.HOME,
       PATH: process.env.PATH,
@@ -101,7 +108,7 @@ async function launch(directory: string) {
 type Route = Parameters<BbPluginApi["http"]["experimental_websocket"]>[1];
 type Socket = Parameters<NonNullable<ReturnType<Route>["onOpen"]>>[0];
 
-export function browserWindows(directory: () => string) {
+export function browserWindows(source: ChromeProfile) {
   let profile: Promise<BrowserContext> | undefined;
   let idle: ReturnType<typeof setTimeout> | undefined;
   let clients = 0;
@@ -134,7 +141,7 @@ export function browserWindows(directory: () => string) {
         clients++;
         try {
           if (!profile) {
-            profile = launch(directory());
+            profile = launch(source);
             profile.then(
               (ctx) =>
                 ctx.once("close", () => {

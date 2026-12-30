@@ -1,7 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { expect, test as baseTest } from "@playwright/test";
@@ -359,8 +356,7 @@ test("embedded Chrome supports input, scrolling, resizing without reloading and 
   const { BB_SERVER_URL: base, BB_THREAD_ID: id } = process.env;
   if (!id || !base)
     throw Error("Run this test in a BB thread with Flux installed");
-  const directory = await mkdtemp(join(tmpdir(), "flux-test-"));
-  const windows = browserWindows(() => directory);
+  const windows = browserWindows("temporary");
   let visits = 0;
   const site = createServer((req, res) => {
     res.setHeader("X-Frame-Options", "DENY");
@@ -499,7 +495,6 @@ test("embedded Chrome supports input, scrolling, resizing without reloading and 
   } finally {
     await windows.dispose();
     site.close();
-    await rm(directory, { recursive: true, force: true });
   }
 });
 
