@@ -570,9 +570,17 @@ function Source({ threadId }: { threadId: string }) {
     (e: unknown) => fail(e instanceof Error ? e.message : String(e)),
     [],
   );
-  const { panel, generation, board, maps, switchBoard, newBoard, renameBoard } =
-    usePanelBoards(threadId, rpc, report, stopOwnRef);
-  const trace = useTrace(threadId, board ?? "", report);
+  const {
+    panel,
+    generation,
+    board,
+    maps,
+    switchingRef,
+    switchBoard,
+    newBoard,
+    renameBoard,
+  } = usePanelBoards(threadId, rpc, report, stopOwnRef);
+  const trace = useTrace(threadId, board ?? "", report, switchingRef);
   stopOwnRef.current = trace.stopOwn;
   const call = useConversation(visible, threadId, board ?? "", trace);
   if (board === undefined) return null;

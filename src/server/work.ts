@@ -21,14 +21,20 @@ import type { createBoards } from "./boards";
 import { createTasks, taskMigrations } from "./tasks";
 import type { Log } from "./trace";
 
+const boardListInput = z.union([
+  thread,
+  z.strictObject({ thread, panel: z.uuid() }),
+]);
 export const workContract = {
   boardFor: { input: thread, output: thread.nullable() },
-  boards: { input: thread, output: z.array(boardInfo) },
+  boards: { input: boardListInput, output: z.array(boardInfo) },
   openBoard: {
     input: z.strictObject({
       thread,
       board: thread,
       generation: z.number().int().nonnegative().optional(),
+      panel: z.uuid().optional(),
+      lease: z.number().int().nonnegative().optional(),
     }),
     output: boardInfo,
   },
@@ -37,6 +43,8 @@ export const workContract = {
       thread,
       name: boardInfo.shape.name.optional(),
       generation: z.number().int().nonnegative().optional(),
+      panel: z.uuid().optional(),
+      lease: z.number().int().nonnegative().optional(),
     }),
     output: boardInfo,
   },
@@ -333,19 +341,29 @@ export function createWork(
         await boards.ready;
         return boards.selected(id);
       },
-      boards: (id: string) => boards.list(id),
+      boards: (input: z.infer<typeof workContract.boards.input>) => {
+        const request =
+          typeof input === "string"
+            ? { thread: input, panel: undefined }
+            : input;
+        return boards.list(request.thread, request.panel);
+      },
       openBoard: ({
         thread,
         board,
         generation,
+        panel,
+        lease,
       }: z.infer<typeof workContract.openBoard.input>) =>
-        boards.open(thread, board, generation),
+        boards.open(thread, board, generation, { panel, lease }),
       createBoard: ({
         thread,
         name,
         generation,
+        panel,
+        lease,
       }: z.infer<typeof workContract.createBoard.input>) =>
-        boards.create(thread, name, generation),
+        boards.create(thread, name, generation, { panel, lease }),
       renameBoard: ({
         thread,
         board,

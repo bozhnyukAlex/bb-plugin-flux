@@ -16,12 +16,16 @@ export function usePanelBoards(
   const [panel] = useState(() => crypto.randomUUID());
   const [generation, setGeneration] = useState(0);
   const generationRef = useRef(0);
+  const leaseRef = useRef<number | undefined>(undefined);
   const requestRef = useRef(0);
   const [board, setBoard] = useState<string | null>();
   const boardRef = useRef<string | null | undefined>(board);
   boardRef.current = board;
   const pending = useRef<string | null>(null);
   const [maps, setMaps] = useState<BoardInfo[]>([]);
+  const [switching, setSwitching] = useState(false);
+  const switchingRef = useRef(false);
+  const switches = useRef(0);
   const alive = useRef(true);
   const syncGeneration = useCallback((value: number | undefined) => {
     if (typeof value === "number" && value > generationRef.current) {
@@ -30,12 +34,29 @@ export function usePanelBoards(
     }
   }, []);
   const refreshMaps = useCallback(async () => {
-    const list = await rpc.call("boards", threadId);
-    const stored = list.find((item) => item.selected)?.generation;
-    if (stored !== undefined) syncGeneration(stored);
+    const list = await rpc.call("boards", { thread: threadId, panel });
+    const selected = list.find((item) => item.selected);
+    if (selected?.generation !== undefined) syncGeneration(selected.generation);
+    const lease = selected?.lease ?? list[0]?.lease;
+    if (typeof lease === "number") leaseRef.current = lease;
     if (alive.current) setMaps(list);
     return list;
-  }, [rpc, threadId, syncGeneration]);
+  }, [panel, rpc, threadId, syncGeneration]);
+  function beginSwitch() {
+    switches.current++;
+    switchingRef.current = true;
+    setSwitching(true);
+  }
+  function endSwitch() {
+    switches.current--;
+    if (switches.current === 0) {
+      switchingRef.current = false;
+      setSwitching(false);
+    }
+  }
+  function leasePart() {
+    return leaseRef.current === undefined ? {} : { lease: leaseRef.current };
+  }
   useEffect(() => {
     alive.current = true;
     let current = true;
@@ -72,6 +93,7 @@ export function usePanelBoards(
     const attempt = nextGeneration();
     pending.current = next;
     let reconciled: Promise<void> | undefined;
+    beginSwitch();
     try {
       await switchPanelBoard({
         stopOwn: () => stopOwnRef.current(),
@@ -80,10 +102,14 @@ export function usePanelBoards(
             thread: threadId,
             board: next,
             generation: attempt,
+            panel,
+            ...leasePart(),
           }),
         apply: (selected) => {
           if (requestRef.current !== request) return;
           syncGeneration(selected.generation);
+          if (typeof selected.lease === "number")
+            leaseRef.current = selected.lease;
           if (!selected.selected) {
             reconciled = reconcileBoard(request);
             return;
@@ -99,9 +125,13 @@ export function usePanelBoards(
       }
       return;
     } finally {
-      if (requestRef.current === request) {
-        pending.current = null;
-        await refreshMaps().catch(report);
+      try {
+        if (requestRef.current === request) {
+          pending.current = null;
+          await refreshMaps().catch(report);
+        }
+      } finally {
+        endSwitch();
       }
     }
   }
@@ -110,6 +140,7 @@ export function usePanelBoards(
     const request = ++requestRef.current;
     const attempt = nextGeneration();
     pending.current = "new";
+    beginSwitch();
     try {
       await switchPanelBoard({
         stopOwn: () => stopOwnRef.current(),
@@ -117,10 +148,14 @@ export function usePanelBoards(
           rpc.call("createBoard", {
             thread: threadId,
             generation: attempt,
+            panel,
+            ...leasePart(),
           }),
         apply: (created) => {
           if (requestRef.current !== request) return;
           syncGeneration(created.generation);
+          if (typeof created.lease === "number")
+            leaseRef.current = created.lease;
           setBoard(created.id);
         },
       });
@@ -131,9 +166,13 @@ export function usePanelBoards(
       }
       return;
     } finally {
-      if (requestRef.current === request) {
-        pending.current = null;
-        await refreshMaps().catch(report);
+      try {
+        if (requestRef.current === request) {
+          pending.current = null;
+          await refreshMaps().catch(report);
+        }
+      } finally {
+        endSwitch();
       }
     }
   }
@@ -151,6 +190,8 @@ export function usePanelBoards(
     generation,
     board,
     maps,
+    switching,
+    switchingRef,
     refreshMaps,
     switchBoard,
     newBoard,

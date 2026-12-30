@@ -9,6 +9,7 @@ export const boardInfo = z.strictObject({
   archived: z.boolean(),
   selected: z.boolean(),
   generation: z.number().int().nonnegative(),
+  lease: z.number().int().nonnegative(),
   createdAt: z.number(),
   lastActivity: z.number(),
 });

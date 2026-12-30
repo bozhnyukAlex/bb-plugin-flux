@@ -17,7 +17,6 @@ import type { Emit, Recording, TraceSession } from "../../shared/trace";
 
 type StartClaim = {
   board: string;
-  startedAt: number;
   cancelled: boolean;
   session?: string;
   request?: Promise<Recording>;
@@ -29,6 +28,7 @@ export function useTrace(
   thread: string,
   board: string,
   report: (error: unknown) => void,
+  switching?: { current: boolean },
 ) {
   const rpc = useRpc<typeof rpcContract>();
   const connection = useRealtimeConnectionState();
@@ -105,6 +105,7 @@ export function useTrace(
           thread,
           board: owned.board,
           session: owned.session,
+          panel: owned.panel,
         })
         .catch(report);
     };
@@ -121,6 +122,7 @@ export function useTrace(
           thread,
           board: owned.board,
           session: owned.session,
+          panel: owned.panel,
         });
       } catch (error) {
         // A lost reply is reconciled against the actual server state before the
@@ -168,8 +170,7 @@ export function useTrace(
           });
           pending.request = undefined;
           const active = list.find(
-            (session) =>
-              session.ended === null && session.started >= pending.startedAt,
+            (session) => session.ended === null && session.panel === panel,
           );
           if (!active) return undefined;
           pending.session = active.id;
@@ -212,6 +213,10 @@ export function useTrace(
     session?: string,
   ) {
     if (!board) return;
+    if (action === "start" && switching?.current) {
+      setError("Map is switching.");
+      return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -219,7 +224,6 @@ export function useTrace(
         const requested = board;
         const pending: StartClaim = {
           board: requested,
-          startedAt: Date.now(),
           cancelled: false,
           request: rpc.call("startTrace", {
             thread,
@@ -276,6 +280,7 @@ export function useTrace(
     refresh: () =>
       refresh().catch(() => setError("Could not load recordings.")),
     busy,
+    switching: switching?.current === true,
     error,
   };
 }

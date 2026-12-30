@@ -29,6 +29,7 @@ export const traceMigrations = [
   "CREATE TABLE trace_events (session TEXT NOT NULL, seq INTEGER NOT NULL, at INTEGER NOT NULL, name TEXT NOT NULL, level TEXT NOT NULL, summary TEXT NOT NULL, worker TEXT, image INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(session,seq))",
 ];
 const boundKey = z.strictObject({ thread, board: thread, session: z.uuid() });
+const stopKey = boundKey.extend({ panel: z.uuid().optional() });
 export const traceContract = {
   sessions: {
     input: z.strictObject({ thread, board: thread }),
@@ -38,7 +39,7 @@ export const traceContract = {
     input: z.strictObject({ thread, board: thread, panel: z.uuid() }),
     output: recording,
   },
-  stopTrace: { input: boundKey, output: z.null() },
+  stopTrace: { input: stopKey, output: z.null() },
   deleteTrace: { input: boundKey, output: z.null() },
   record: { input: panelEvent.extend({ thread }), output: z.null() },
   traceRun: { input: runQuery.extend({ thread }), output: runDetail },
@@ -147,9 +148,16 @@ export function createTrace(
   db.prepare(
     "UPDATE recordings SET ended=coalesce((SELECT max(at) FROM trace_events WHERE session=recordings.id),started),reason='Plugin restarted' WHERE ended IS NULL",
   ).run();
-  const sessions = db.prepare<[string], TraceSession>(
+  const sessions = db.prepare<[string], Omit<TraceSession, "panel">>(
     "SELECT id,started,ended,reason,bytes,events FROM recordings WHERE board=? ORDER BY started DESC,rowid DESC",
   );
+  function listed(board: string): TraceSession[] {
+    const current = active.get(board);
+    return sessions.all(board).map((session) => ({
+      ...session,
+      panel: current?.session === session.id ? current.panel : null,
+    }));
+  }
   const get = db.prepare<[string, string], TraceSession>(
     "SELECT * FROM recordings WHERE board=? AND id=?",
   );
@@ -314,7 +322,7 @@ export function createTrace(
   async function cli(board: string, args: string[]) {
     if (args[0] === "sessions") {
       if (args.length !== 1) throw Error("Usage: bb flux sessions");
-      return JSON.stringify(sessions.all(board).slice(0, 100));
+      return JSON.stringify(listed(board).slice(0, 100));
     }
     const key = traceKey.parse({ board, session: args[1] });
     const options = args.slice(2);
@@ -361,7 +369,7 @@ export function createTrace(
         board: string;
       }) => {
         await boards.bound(caller, board);
-        return sessions.all(board);
+        return listed(board);
       },
       startTrace: async ({
         thread: caller,
@@ -373,6 +381,7 @@ export function createTrace(
         panel: string;
       }) => {
         await boards.bound(caller, board);
+        if (boards.switching(caller)) throw Error("Map is switching.");
         if (active.has(board)) throw Error("Already recording this map.");
         const scene = read(board);
         const key = { board, panel, session: randomUUID() };
@@ -391,12 +400,17 @@ export function createTrace(
         thread: caller,
         board,
         session,
+        panel,
       }: {
         thread: string;
         board: string;
         session: string;
+        panel?: string;
       }) => {
         await boards.bound(caller, board);
+        const current = active.get(board);
+        if (panel && current?.session === session && current.panel !== panel)
+          throw Error("Recording belongs to another panel.");
         stop({ board, session }, "Stopped");
         return null;
       },

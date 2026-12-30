@@ -24,6 +24,7 @@ export const traceSession = z.object({
   reason: z.string().nullable(),
   bytes: z.number(),
   events: z.number(),
+  panel: z.uuid().nullable(),
 });
 export type TraceSession = z.infer<typeof traceSession>;
 export const traceRow = z.object({

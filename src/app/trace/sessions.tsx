@@ -99,7 +99,7 @@ export function Sessions({
               {!active && (
                 <Button
                   className="flux-record"
-                  disabled={busy || calling}
+                  disabled={busy || calling || trace.switching}
                   onClick={() => void control("start")}
                 >
                   Start recording
