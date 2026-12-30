@@ -1,7 +1,6 @@
 import { z } from "zod";
 
 import type { Projection } from "../edit";
-import { frameBox, frames } from "../organize";
 import { type GraphEdit, type Item, placement, position } from "../scene";
 import { drawingId as id } from "../vector";
 import { bounds, type Box, labelSize, portRows, portShape } from "./geometry";
@@ -14,7 +13,6 @@ const box = z.strictObject({ ...dimensions, x: z.number(), y: z.number() });
 export const plan = z.strictObject({
   groups: z.array(z.array(position).min(1)).optional(),
   obstacles: z.array(box).optional(),
-  frames: z.array(box).optional(),
   nodes: z.array(
     z.strictObject({
       id,
@@ -57,14 +55,21 @@ export function layoutPlan(
     children?: ReadonlySet<string | undefined>;
   },
   edit: GraphEdit,
+  release: ReadonlySet<string> = new Set(),
 ): Plan {
   const nodes = new Map(view.nodes);
   const at = new Map<string, z.infer<typeof placement>>();
-  for (const { id, x, y } of nodes.values()) at.set(id, { x, y });
+  for (const { id, x, y } of nodes.values())
+    if (!release.has(id)) at.set(id, { x, y });
   for (const n of edit.nodes ?? []) {
     const target = destination(n);
     if (target) at.set(n.id, target);
-    nodes.set(n.id, { ...n, x: 0, y: 0 });
+    nodes.set(n.id, {
+      ...n,
+      group: nodes.get(n.id)?.group ?? n.group,
+      x: 0,
+      y: 0,
+    });
   }
   for (const fields of edit.updates ?? []) {
     const old = nodes.get(fields.id);
@@ -87,13 +92,6 @@ export function layoutPlan(
     if (n.group && !areas.has(n.group)) areas.set(n.group, areas.size);
   return {
     obstacles: view.obstacles,
-    frames: frames([...view.nodes.values()])
-      .filter(
-        (f) =>
-          !edit.nodes?.some((n) => n.group === f.name) &&
-          !edit.move?.some((m) => view.nodes.get(m.id)?.group === f.name),
-      )
-      .map(frameBox),
     ...(edit.groups ? { groups: edit.groups } : {}),
     nodes: [...nodes.values()].map((n) => {
       const { width, height } = bounds(n);

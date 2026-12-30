@@ -12,6 +12,46 @@ export function envelope(items: Box[]): Box {
   return { x: x + width / 2, y: y + height / 2, width, height };
 }
 
+// The header extends farther above a group than the bottom padding.
+// When reserving room for an incoming frame, mirror those margins around
+// the obstacle so that a new heading can never land inside it.
+export function framed(box: Box, incoming = false): Box {
+  const pad = 20,
+    header = 29;
+  return {
+    x: box.x,
+    y: box.y + ((incoming ? 1 : -1) * header) / 2,
+    width: box.width + 2 * pad,
+    height: box.height + 2 * pad + header,
+  };
+}
+
+export function reserved(
+  group: Placed[],
+  fixed: Map<string, Placed>,
+  plan: Plan,
+) {
+  const area = new Map(plan.nodes.map((n) => [n.id, n.area]));
+  const own = new Set(
+    group.map((n) => area.get(n.id)).filter((i) => i !== undefined),
+  );
+  const others = new Map<number, Placed[]>();
+  const obstacles = [...(plan.obstacles ?? [])];
+  for (const n of fixed.values()) {
+    const k = area.get(n.id);
+    if (k === undefined) {
+      if (own.size) obstacles.push(n);
+    } else if (!own.has(k)) {
+      const members = others.get(k) ?? [];
+      members.push(n);
+      others.set(k, members);
+    }
+  }
+  for (const members of others.values())
+    obstacles.push(framed(envelope(members)));
+  return own.size ? obstacles.map((b) => framed(b, true)) : obstacles;
+}
+
 function bands(points: number[]) {
   const result: number[] = [];
   for (const p of points.sort((a, b) => a - b)) {

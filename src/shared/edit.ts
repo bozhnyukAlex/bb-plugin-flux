@@ -120,6 +120,8 @@ export function planEdit(
       "move",
       "drop",
       "automatic",
+      "relative",
+      "rigid",
       "removeAnnotations",
       "addAnnotations",
     ] as const) {
@@ -268,5 +270,11 @@ export function planEdit(
     )
     .map((n) => n.id);
   if (automatic.length) patch.automatic = automatic;
+  const relative = [...nodes, ...move].flatMap(({ id, placement }) =>
+    placement && "relativeTo" in placement ? [{ id, ...placement }] : [],
+  );
+  if (relative.length) patch.relative = relative;
+  if (edit.groups?.length)
+    patch.rigid = edit.groups.map((g) => g.map((n) => n.id));
   return { scene: next, patch, impact };
 }

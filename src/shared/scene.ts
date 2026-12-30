@@ -388,7 +388,11 @@ export const patch = z
     nodes: scene.shape.nodes.optional(),
     links: scene.shape.links.optional(),
     move: z.array(position).optional(),
+    // Transient intent for rebasing a stale placement. History stores the
+    // resolved coordinates only.
     automatic: z.array(id).optional(),
+    relative: z.array(placement.options[1].extend({ id })).optional(),
+    rigid: z.array(z.array(id).min(1)).optional(),
     drop: z.array(id).optional(),
     addAnnotations: z.array(annotation).optional(),
     removeAnnotations: z.array(id).optional(),

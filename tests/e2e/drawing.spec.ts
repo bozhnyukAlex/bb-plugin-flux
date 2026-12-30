@@ -1792,3 +1792,48 @@ test("recording captures local frames and browsing them never edits the map", as
     await dispose();
   }
 });
+
+test("voice preserves a relative instruction across a concurrent move in another tab", async ({
+  page,
+}) => {
+  const { root, peer, read, beforePatch, dispose } = await openPair(
+    page,
+    {},
+    { nodes: [demo.nodes![1]] },
+  );
+  try {
+    const { command } = await call(page);
+    beforePatch({ rev: 1, move: [{ id: "gateway", x: 1500, y: 420 }] });
+    const result = await command({
+      action: "graph",
+      edit: {
+        action: "update",
+        nodes: [
+          {
+            kind: "database",
+            title: "Cache",
+            id: "redis",
+            color: "ice",
+            placement: { relativeTo: "gateway", side: "right" },
+          },
+        ],
+        links: [{ id: "lookup", from: "gateway", to: "redis" }],
+      },
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      sceneRevision: 3,
+      layout: { basis: "current", total: 0 },
+    });
+    await expect(peer.locator("[data-node=redis]")).toHaveCount(1);
+    expect((await read()).nodes[1]).toMatchObject({ id: "redis", y: 420 });
+    expect((await read()).nodes[1].x).toBeGreaterThan(1500);
+    await root.getByLabel(/^Undo ·/).click();
+    await expect(peer.locator("[data-node=redis]")).toHaveCount(0);
+    expect((await read()).nodes).toMatchObject([
+      { id: "gateway", x: 1500, y: 420 },
+    ]);
+  } finally {
+    await dispose();
+  }
+});

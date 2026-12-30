@@ -1,15 +1,12 @@
 import type { Projection } from "./edit";
+import { envelope, framed } from "./layout/composition";
 import { fitGroup } from "./layout/fit";
 import { bounds } from "./layout/geometry";
 import { type Item, type Organization, type Patch, type Scene } from "./scene";
 
 export function groupBounds(nodes: Item[]) {
-  const boxes = nodes.map(bounds);
-  const x = Math.min(...boxes.map((b) => b.x - b.width / 2)) - 20;
-  const y = Math.min(...boxes.map((b) => b.y - b.height / 2)) - 49;
-  const width = Math.max(...boxes.map((b) => b.x + b.width / 2)) + 20 - x;
-  const height = Math.max(...boxes.map((b) => b.y + b.height / 2)) + 20 - y;
-  return { x, y, width, height };
+  const { x, y, width, height } = framed(envelope(nodes.map(bounds)));
+  return { x: x - width / 2, y: y - height / 2, width, height };
 }
 export function frameBox({
   x,

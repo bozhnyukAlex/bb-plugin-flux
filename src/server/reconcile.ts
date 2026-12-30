@@ -1,9 +1,10 @@
 import { isDeepStrictEqual as equal } from "node:util";
 
-import { fitGroup } from "../shared/layout/fit";
 import { bounds, overlaps } from "../shared/layout/geometry";
-import { frameBox, frames } from "../shared/organize";
-import { type Item, type Scene, scene } from "../shared/scene";
+import { place } from "../shared/layout/place";
+import { layoutPlan } from "../shared/layout/plan";
+import { type Patch, type Scene, scene } from "../shared/scene";
+import { mapView } from "../shared/view";
 
 type Entity = { id: string };
 const index = <T extends Entity>(items: T[]) =>
@@ -67,49 +68,72 @@ function mergeItems<T extends Entity>(base: T[], wanted: T[], current: T[]) {
   return ordered;
 }
 
-function avoidConcurrentOverlap(
-  base: Item[],
-  live: Item[],
-  nodes: Item[],
-  automatic: Set<string>,
+type Intent = Pick<Patch, "automatic" | "relative" | "rigid">;
+function rebasePlacement(
+  base: Scene,
+  current: Scene,
+  merged: Scene,
+  intent: Intent,
 ) {
-  const before = index(base),
-    existing = index(live);
-  const additions = nodes.filter(
-    (n) => !existing.has(n.id) && automatic.has(n.id),
+  const before = index(base.nodes),
+    live = index(current.nodes);
+  const automatic = new Set(intent.automatic);
+  const relative = new Map(intent.relative?.map((p) => [p.id, p]));
+  const movable = merged.nodes.filter(
+    (n) => (!live.has(n.id) && automatic.has(n.id)) || relative.has(n.id),
   );
-  const occupied = live.filter((n) => !equal(before.get(n.id), n));
-  // Concurrent agents can place their areas in the same gap. Move a new
-  // automatic frame as a unit, including its header and interior whitespace.
-  for (const parent of new Set(additions.map((n) => n.parent))) {
-    const level = nodes.filter((n) => n.parent === parent);
-    const fresh = frames(additions.filter((n) => n.parent === parent));
-    for (const area of fresh) {
-      const fixed = level.filter((n) => !area.items.includes(n));
-      if (fixed.some((n) => n.group === area.name)) continue;
-      const others = frames(fixed);
-      const box = frameBox(area);
-      const collided =
-        others.some(
-          (f) =>
-            f.items.some((n) => occupied.includes(n)) &&
-            overlaps(box, frameBox(f)),
-        ) ||
-        fixed.some((n) => occupied.includes(n) && overlaps(box, bounds(n)));
-      if (!collided) continue;
-      const [moved] = fitGroup(
-        [{ id: area.name, ...box }],
-        [...others.map(frameBox), ...fixed.map(bounds)],
-        box,
-      );
-      for (const n of area.items) {
-        n.x += moved.x - box.x;
-        n.y += moved.y - box.y;
-      }
+  for (const parent of new Set(movable.map((n) => n.parent))) {
+    const items = movable.filter((n) => n.parent === parent);
+    const ids = new Set(items.map((n) => n.id));
+    const view = mapView(merged, parent);
+    const move = items.flatMap((n) => {
+      if (!view.nodes.has(n.id)) conflict(n.id);
+      const target = relative.get(n.id);
+      if (!target) return [];
+      const { id, relativeTo, side } = target;
+      if (!view.nodes.has(relativeTo)) conflict(relativeTo);
+      const old = before.get(id),
+        now = live.get(id);
+      if (old && (!now || old.x !== now.x || old.y !== now.y))
+        conflict(id + ".position");
+      return [{ id, placement: { relativeTo, side } }];
+    });
+    // Preserve the internal geometry of a standalone contribution. Attached
+    // additions are ranked against the new anchors, except saved fragments.
+    const attached = [...view.links.values()].some(
+      (l) => ids.has(l.from) !== ids.has(l.to),
+    );
+    const groups =
+      !attached && !move.length
+        ? [items.map((n) => n.id)]
+        : (intent.rigid ?? []).filter((g) => ids.has(g[0]));
+    const input = layoutPlan(
+      view,
+      {
+        action: "update",
+        move,
+        groups: groups.map((g) =>
+          g.map((id) => {
+            const n = view.nodes.get(id);
+            if (!n || !ids.has(id)) conflict(id);
+            return { id, x: n.x, y: n.y };
+          }),
+        ),
+      },
+      ids,
+    );
+    const positions = index(place(input));
+    for (const n of items) {
+      const { x, y } = positions.get(n.id)!;
+      n.x = x;
+      n.y = y;
     }
   }
-  for (const n of nodes) {
-    const old = existing.get(n.id);
+
+  // Never fix a collision by silently changing an explicit position.
+  const occupied = current.nodes.filter((n) => !equal(before.get(n.id), n));
+  for (const n of merged.nodes) {
+    const old = live.get(n.id);
     if (old && equal(bounds(n), bounds(old))) continue;
     const collision = occupied.find(
       (o) =>
@@ -117,22 +141,7 @@ function avoidConcurrentOverlap(
         n.parent === o.parent &&
         overlaps(bounds(n), bounds(o)),
     );
-    if (!collision) continue;
-    if (!additions.includes(n)) conflict(n.id + " overlaps " + collision.id);
-    const added = additions.filter((a) => a.parent === n.parent);
-    const fixed = nodes
-      .filter((a) => a.parent === n.parent && !added.includes(a))
-      .map(bounds);
-    const placed = fitGroup(
-      added.map((a) => ({ id: a.id, ...bounds(a) })),
-      fixed,
-      n,
-    );
-    for (const a of added) {
-      const { x, y } = placed.find((p) => p.id === a.id)!;
-      a.x = x;
-      a.y = y;
-    }
+    if (collision) conflict(n.id + " overlaps " + collision.id);
   }
 }
 
@@ -141,7 +150,7 @@ export function reconcile(
   base: Scene,
   wanted: Scene,
   current: Scene,
-  automatic: string[] = [],
+  intent: Intent = {},
 ): Scene {
   const nodes = mergeItems(base.nodes, wanted.nodes, current.nodes);
   const links = mergeItems(base.links, wanted.links, current.links);
@@ -160,7 +169,6 @@ export function reconcile(
       if (base[k] !== current[k]) conflict(k);
       meta[k] = wanted[k];
     }
-  avoidConcurrentOverlap(base.nodes, current.nodes, nodes, new Set(automatic));
   const result = scene.safeParse({
     ...meta,
     rev: current.rev + 1,
@@ -175,6 +183,7 @@ export function reconcile(
       nodes.find((n) => n.parent && !ids.has(n.parent));
     conflict(dependent?.id ?? result.error.issues[0].message);
   }
+  rebasePlacement(base, current, result.data, intent);
   return result.data;
 }
 

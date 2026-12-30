@@ -259,7 +259,7 @@ export function sceneStore(storage: BbPluginApi["storage"]) {
           next =
             base === current
               ? desired
-              : reconcile(base, desired, current, edit.automatic);
+              : reconcile(base, desired, current, edit);
         }
         if (
           !isDeepStrictEqual(current.nodes, next.nodes) ||

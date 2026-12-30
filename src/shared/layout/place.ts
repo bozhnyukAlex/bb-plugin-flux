@@ -1,7 +1,7 @@
 import { graphlib, layout } from "@dagrejs/dagre";
 
 import { candidates } from "./candidates";
-import { composition, type Placed } from "./composition";
+import { composition, type Placed, reserved } from "./composition";
 import { fitGroup, gap } from "./fit";
 import { type Box } from "./geometry";
 import type { Plan, Positions } from "./plan";
@@ -49,7 +49,6 @@ function rank(group: Node[], links: Plan["links"]): Placed[] {
 
 export function place(plan: Plan): Positions {
   const { nodes, links, groups = [] } = plan;
-  const obstacles = [...(plan.obstacles ?? []), ...(plan.frames ?? [])];
   const fixed = new Map<string, Placed>();
   const pending = new Map<string, Node>();
   const automatic = new Map<string, Node>();
@@ -61,7 +60,13 @@ export function place(plan: Plan): Positions {
   }
   function choose(group: Placed[], rigid = false) {
     const ctx = composition(group, fixed, plan);
-    const options = candidates(group, fixed, ctx, obstacles, rigid);
+    const options = candidates(
+      group,
+      fixed,
+      ctx,
+      reserved(group, fixed, plan),
+      rigid,
+    );
     return selectPlacement(options, fixed, ctx, plan);
   }
   for (const members of groups) {
@@ -105,7 +110,12 @@ export function place(plan: Plan): Positions {
         const target = adjacent(anchor, b, at.side, width);
         fixed.set(
           id,
-          fitGroup([b], [...fixed.values(), ...obstacles], target, at.side)[0],
+          fitGroup(
+            [b],
+            [...fixed.values(), ...reserved([b], fixed, plan)],
+            target,
+            at.side,
+          )[0],
         );
         pending.delete(id);
         more = true;
