@@ -4,7 +4,7 @@ type Side = "above" | "below" | "left" | "right";
 export const gap = 64;
 // Treat a new connected component as a rigid group when fitting it among
 // existing objects. Candidate centers are aligned to obstacle boundaries.
-export function fitGroup(
+export function tryFit(
   group: Placed[],
   fixed: Box[],
   target: Point,
@@ -12,6 +12,19 @@ export function fitGroup(
 ) {
   const center = envelope(group);
   const { width, height } = center;
+  function fit(candidate: Point) {
+    const box = { ...candidate, width, height };
+    if (fixed.some((n) => overlaps(n, box, 32))) return;
+    const items = group.map((n) => ({
+      ...n,
+      x: n.x + candidate.x - center.x,
+      y: n.y + candidate.y - center.y,
+    }));
+    if (items.every((n) => Math.abs(n.x) <= 50000 && Math.abs(n.y) <= 50000))
+      return items;
+  }
+  const exact = fit(target);
+  if (exact) return exact;
   const xs = new Set([target.x]),
     ys = new Set([target.y]);
   for (const n of fixed) {
@@ -36,15 +49,13 @@ export function fitGroup(
   const distance = (p: Point) => (p.x - target.x) ** 2 + (p.y - target.y) ** 2;
   candidates.sort((a, b) => distance(a) - distance(b));
   for (const candidate of candidates) {
-    const box = { ...candidate, width, height };
-    if (fixed.some((n) => overlaps(n, box, 32))) continue;
-    const result = group.map((n) => ({
-      ...n,
-      x: n.x + candidate.x - center.x,
-      y: n.y + candidate.y - center.y,
-    }));
-    if (result.every((n) => Math.abs(n.x) <= 50000 && Math.abs(n.y) <= 50000))
-      return result;
+    const result = fit(candidate);
+    if (result) return result;
   }
-  throw Error("No free position for " + group.map((n) => n.id).join(", "));
+}
+
+export function fitGroup(...args: Parameters<typeof tryFit>) {
+  const result = tryFit(...args);
+  if (result) return result;
+  throw Error("No free position for " + args[0].map((n) => n.id).join(", "));
 }

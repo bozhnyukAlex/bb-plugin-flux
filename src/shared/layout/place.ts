@@ -1,12 +1,13 @@
 import { graphlib, layout } from "@dagrejs/dagre";
 
+import { candidates } from "./candidates";
+import { composition, type Placed } from "./composition";
+import { fitGroup, gap } from "./fit";
 import { type Box } from "./geometry";
 import type { Plan, Positions } from "./plan";
 
 type Node = Plan["nodes"][number];
-type Placed = Box & { id: string };
 type Side = "above" | "below" | "left" | "right";
-import { fitGroup, gap } from "./fit";
 function adjacent(a: Box, b: Box, side: Side, labelWidth: number) {
   const dx = (a.width + b.width) / 2 + gap + labelWidth,
     dy = (a.height + b.height) / 2 + gap;
@@ -45,12 +46,8 @@ function rank(group: Node[], links: Plan["links"]): Placed[] {
   });
 }
 
-export function place({
-  nodes,
-  links,
-  obstacles = [],
-  groups = [],
-}: Plan): Positions {
+export function place(plan: Plan): Positions {
+  const { nodes, links, obstacles = [], groups = [] } = plan;
   const fixed = new Map<string, Placed>();
   const pending = new Map<string, Node>();
   const automatic = new Map<string, Node>();
@@ -59,6 +56,11 @@ export function place({
     if (!at) automatic.set(id, n);
     else if ("relativeTo" in at) pending.set(id, n);
     else fixed.set(id, { id, width, height, ...at });
+  }
+  function choose(group: Placed[], rigid = false) {
+    const ctx = composition(group, fixed, plan);
+    const options = candidates(group, fixed, ctx, obstacles, rigid);
+    return options[0];
   }
   for (const members of groups) {
     const group = members.map(({ id, x, y }) => {
@@ -70,11 +72,7 @@ export function place({
       automatic.delete(id);
       return { id, x, y, width: n.width, height: n.height };
     });
-    for (const n of fitGroup(group, [...fixed.values(), ...obstacles], {
-      x: 0,
-      y: 0,
-    }))
-      fixed.set(n.id, n);
+    for (const n of choose(group, true)) fixed.set(n.id, n);
   }
   const neighbors = new Map<string, Set<string>>();
   for (const id of automatic.keys()) neighbors.set(id, new Set());
@@ -116,31 +114,10 @@ export function place({
   for (const start of automatic.keys()) {
     const ids = new Set([start]);
     for (const id of ids) for (const to of neighbors.get(id)!) ids.add(to);
-    const component = [...ids].map((id) => automatic.get(id)!);
+    const component = [...automatic.values()].filter((n) => ids.has(n.id));
     const internal = links.filter((l) => ids.has(l.from) && ids.has(l.to));
     const group = rank(component, internal);
-    const edge = links.find(
-      (l) =>
-        (ids.has(l.from) && fixed.has(l.to)) ||
-        (ids.has(l.to) && fixed.has(l.from)),
-    );
-    let target = { x: 0, y: 0 };
-    if (edge) {
-      const from = fixed.has(edge.from);
-      const anchor = fixed.get(from ? edge.from : edge.to)!;
-      const child = group.find((n) => n.id === (from ? edge.to : edge.from))!;
-      const p = adjacent(anchor, child, from ? "right" : "left", edge.width);
-      target = {
-        x: p.x - child.x + Math.max(...group.map((n) => n.x + n.width / 2)) / 2,
-        y:
-          p.y - child.y + Math.max(...group.map((n) => n.y + n.height / 2)) / 2,
-      };
-    }
-    for (const n of fitGroup(
-      group,
-      [...fixed.values(), ...obstacles],
-      target,
-    )) {
+    for (const n of choose(group)) {
       fixed.set(n.id, n);
       automatic.delete(n.id);
     }
