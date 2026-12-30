@@ -106,3 +106,49 @@ test("bounded placement reuses a gap, honors obstacles and preserves the interna
     expect(z.x - x.x).toBe(756);
   }
 });
+
+import { planEdit } from "../../src/shared/edit";
+import { diagnose } from "../../src/shared/layout/diagnostics";
+import { place } from "../../src/shared/layout/place";
+import { plan } from "../../src/shared/layout/plan";
+import { architecture } from "../architecture";
+
+test("the incremental Flux overview fits in four columns with no crossings or movement of earlier blocks", () => {
+  function build(reverse: boolean) {
+    let scene = empty;
+    for (const batch of architecture) {
+      const edit = {
+        ...batch,
+        links: reverse ? [...batch.links!].reverse() : batch.links,
+      };
+      const v = mapView(scene, undefined);
+      const p = plan.parse(layoutPlan(v, edit));
+      const next = planEdit(scene, v, undefined, edit, place(p)).scene;
+      expect(next.nodes.slice(0, scene.nodes.length)).toEqual(scene.nodes);
+      const { issues, crossings } = diagnose(mapView(next, undefined));
+      expect([...issues.values()]).toEqual([]);
+      expect(crossings).toBe(0);
+      scene = next;
+    }
+    expect(new Set(scene.nodes.map((n) => n.x)).size).toBe(4);
+    expect(new Set(scene.nodes.map((n) => n.y)).size).toBe(3);
+    return scene.nodes;
+  }
+  expect(build(false)).toEqual(build(true));
+});
+test("a long, isolated chain folds into rows with adjacent endpoints", () => {
+  const nodes = Array.from({ length: 12 }, (_, i) => ({
+    id: String(i),
+    width: 180,
+    height: 110,
+  }));
+  const points = place({
+    nodes,
+    links: nodes.slice(1).map((n, i) => edge(String(i), n.id)),
+  });
+  expect(new Set(points.map((n) => n.x)).size).toBeLessThan(6);
+  for (const [i, n] of points.slice(1).entries())
+    expect(
+      Math.abs(n.x - points[i].x) + Math.abs(n.y - points[i].y),
+    ).toBeLessThan(300);
+});

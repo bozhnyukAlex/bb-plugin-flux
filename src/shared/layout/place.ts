@@ -5,6 +5,7 @@ import { composition, type Placed } from "./composition";
 import { fitGroup, gap } from "./fit";
 import { type Box } from "./geometry";
 import type { Plan, Positions } from "./plan";
+import { selectPlacement } from "./select";
 
 type Node = Plan["nodes"][number];
 type Side = "above" | "below" | "left" | "right";
@@ -47,7 +48,8 @@ function rank(group: Node[], links: Plan["links"]): Placed[] {
 }
 
 export function place(plan: Plan): Positions {
-  const { nodes, links, obstacles = [], groups = [] } = plan;
+  const { nodes, links, groups = [] } = plan;
+  const obstacles = [...(plan.obstacles ?? []), ...(plan.frames ?? [])];
   const fixed = new Map<string, Placed>();
   const pending = new Map<string, Node>();
   const automatic = new Map<string, Node>();
@@ -60,7 +62,7 @@ export function place(plan: Plan): Positions {
   function choose(group: Placed[], rigid = false) {
     const ctx = composition(group, fixed, plan);
     const options = candidates(group, fixed, ctx, obstacles, rigid);
-    return options[0];
+    return selectPlacement(options, fixed, ctx, plan);
   }
   for (const members of groups) {
     const group = members.map(({ id, x, y }) => {

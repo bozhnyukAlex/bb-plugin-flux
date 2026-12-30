@@ -2,15 +2,14 @@ import type { Item, Link } from "../scene";
 import {
   bounds,
   type Box,
-  halfHeight,
-  halfWidth,
-  insideBadge,
   intersects,
   labelSize,
   overlaps,
   type Point,
-  rowY,
+  portRows,
+  portShape,
   simplify,
+  type Size,
 } from "./geometry";
 import { improveRoutes, type Selections } from "./optimize";
 export { intersects } from "./geometry";
@@ -24,7 +23,8 @@ export type Route = Point & {
   label?: Label;
   warning?: string;
 };
-type Obstacle = Box & { id: string };
+type Obstacle = Box & { id: string; symbol?: boolean; badge?: Box };
+type Edge = Link & { fromRow?: number; toRow?: number; caption?: Size };
 export type Routes = Map<string, Route>;
 
 const distance = (a: Point, b: Point) =>
@@ -39,23 +39,23 @@ function hits(points: Point[], box: Box, pad = 0) {
 
 // Assign distinct ports along each side. Order both ends by the opposite
 // coordinate, then by the same link ID (including reverse edges).
-function ports(nodes: Map<string, Item>, links: Link[]) {
+function ports(nodes: Map<string, Obstacle>, links: Edge[]) {
   const groups = new Map<
     string,
     {
-      n: Item;
+      n: Obstacle;
       id: string;
       order: number;
       horizontal: boolean;
       sign: number;
-      column?: string;
+      column?: number;
     }[]
   >();
-  function add(n: Item, other: Item, id: string, column?: string) {
+  function add(n: Obstacle, other: Obstacle, id: string, column?: number) {
     const dx = other.x - n.x,
       dy = other.y - n.y;
     const horizontal =
-      !!column || Math.abs(dx) * halfHeight(n) >= Math.abs(dy) * halfWidth(n);
+      column !== undefined || Math.abs(dx) * n.height >= Math.abs(dy) * n.width;
     const sign = (horizontal ? dx : dy) < 0 ? -1 : 1;
     const key = [n.id, horizontal, sign, column].join(":");
     const list = groups.get(key) ?? [];
@@ -72,28 +72,22 @@ function ports(nodes: Map<string, Item>, links: Link[]) {
   for (const l of links) {
     const a = nodes.get(l.from)!,
       b = nodes.get(l.to)!;
-    add(a, b, l.id, l.fromColumn);
-    add(b, a, l.id, l.toColumn);
+    add(a, b, l.id, l.fromRow);
+    add(b, a, l.id, l.toRow);
   }
   const result = new Map<string, Port>();
   for (const list of groups.values()) {
     list.sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : 1));
     list.forEach(({ n, id, horizontal, sign, column }, i) => {
-      const w = halfWidth(n),
-        h = halfHeight(n);
-      const symbol =
-        !("width" in n) && n.kind !== "table" && n.kind !== "chart";
-      const span = column ? 16 : symbol ? 70 : (horizontal ? h : w) * 1.5;
+      const w = n.width / 2,
+        h = n.height / 2,
+        symbol = n.symbol;
+      const span =
+        column !== undefined ? 16 : symbol ? 70 : (horizontal ? h : w) * 1.5;
       const offset =
         (i - (list.length - 1) / 2) *
         Math.min(46, span / Math.max(1, list.length - 1));
-      const row =
-        column && n.kind === "table"
-          ? rowY(
-              n,
-              n.columns.findIndex((c) => c.name === column),
-            )
-          : 0;
+      const row = column ?? 0;
       const x = n.x + (horizontal ? sign * (symbol ? 65 : w) : offset);
       const y =
         n.y +
@@ -297,11 +291,10 @@ function polyline(points: Point[], exits: [Point, Point]): Route {
 
 function labelFor(
   edge: Route,
-  text: string,
+  size: ReturnType<typeof labelSize>,
   boxes: Box[],
   routes: Routes,
 ): Label {
-  const size = labelSize(text);
   const available = (b: Box) => {
     for (const r of boxes) if (overlaps(r, b, 6)) return false;
     for (const r of routes.values())
@@ -359,14 +352,29 @@ export function routeGraph(
   previous?: Network,
   parents?: Pick<ReadonlySet<string>, "has">,
 ): Network {
+  return routeGeometry(
+    new Map(
+      [...nodes].map(([id, n]) => [
+        id,
+        { id, ...bounds(n), ...portShape(n, parents?.has(id)) },
+      ]),
+    ),
+    edges.map((l) => ({ ...l, ...portRows(l, nodes) })),
+    previous,
+  );
+}
+
+export function routeGeometry(
+  nodes: Map<string, Obstacle>,
+  edges: Edge[],
+  previous?: Network,
+): Network {
   // Both selection and label priority must survive undo and restoration
   // of deleted links, which can change their insertion order.
   const links = edges
     .filter((l) => nodes.has(l.from) && nodes.has(l.to))
     .sort(byId);
-  const boxes = [...nodes.values()]
-    .map((n) => ({ id: n.id, ...bounds(n) }))
-    .sort(byId);
+  const boxes = [...nodes.values()].sort(byId);
   const old = new Map(previous?.boxes.map((b) => [b.id, b]));
   const dirty: Box[] = [];
   for (const box of boxes) {
@@ -389,7 +397,7 @@ export function routeGraph(
   for (const l of links) {
     const s = ends.get(l.from + ":" + l.id)!,
       t = ends.get(l.to + ":" + l.id)!;
-    const key = JSON.stringify([l.from, l.to, s, t, l.label]);
+    const key = JSON.stringify([l.from, l.to, s, t, l.label, l.caption]);
     const prior = previous?.base.get(l.id);
     // Reuse only the initial search. An optimized line may stay clear long
     // after the obstacle or neighboring line that caused the detour is gone.
@@ -420,14 +428,19 @@ export function routeGraph(
   // space. Preserve identity only after resolving the canonical geometry.
   const occupied: Box[] = [...boxes];
   for (const node of nodes.values()) {
-    if (!parents?.has(node.id)) continue;
-    const badge = insideBadge(node);
+    const badge = node.badge;
+    if (!badge) continue;
     occupied.push({ ...badge, x: node.x + badge.x, y: node.y + badge.y });
   }
   for (const l of links) {
     const edge = routes.get(l.id)!;
     const text = edge.warning ? "⚠ " + (l.label || l.id) : l.label;
-    const label = text ? labelFor(edge, text, occupied, routes) : undefined;
+    const size = text
+      ? labelSize(text)
+      : l.caption
+        ? { ...l.caption, lines: [] }
+        : undefined;
+    const label = size ? labelFor(edge, size, occupied, routes) : undefined;
     if (label) occupied.push(label);
     const cached = previous?.routes.get(l.id);
     if (

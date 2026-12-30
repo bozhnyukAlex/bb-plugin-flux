@@ -1,4 +1,4 @@
-import type { Item, Table } from "../scene";
+import type { Item, Link, Table } from "../scene";
 import { widgetHeight } from "./widget";
 export type Point = { x: number; y: number };
 export type Camera = Point & { k: number };
@@ -131,4 +131,30 @@ export function simplify(points: Point[]) {
     result.push({ x: point.x, y: point.y });
   }
   return result;
+}
+
+// Only relative port offsets and decoration sizes cross the layout RPC.
+// Text, column names and the underlying item definitions stay in the view.
+export function portShape(n: Item, hasChildren = false) {
+  return {
+    ...(!("width" in n) &&
+      n.kind !== "chart" &&
+      n.kind !== "table" && { symbol: true }),
+    ...(hasChildren && { badge: insideBadge(n) }),
+  };
+}
+export function portRows(link: Link, nodes: ReadonlyMap<string, Item>) {
+  function offset(id: string, column: string | undefined) {
+    if (!column) return;
+    const node = nodes.get(id);
+    if (node?.kind === "table")
+      return rowY(
+        node,
+        node.columns.findIndex((c) => c.name === column),
+      );
+  }
+  return {
+    ...(link.fromColumn && { fromRow: offset(link.from, link.fromColumn) }),
+    ...(link.toColumn && { toRow: offset(link.to, link.toColumn) }),
+  };
 }

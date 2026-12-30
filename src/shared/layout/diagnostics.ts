@@ -20,7 +20,11 @@ export type Issue = {
 
 // Work only with visible IDs. Browser windows still occupy space but never
 // appear in a result. Hidden objects reserve placement, not painted pixels.
-export function diagnose(view: MapData) {
+export function diagnose(
+  view: Pick<MapData, "network" | "links"> & {
+    nodes: Pick<MapData["nodes"], "has">;
+  },
+) {
   const issues = new Map<string, Issue>();
   function add(kind: Kind, ids: string[], length?: number) {
     const key = JSON.stringify([kind, ...ids]);

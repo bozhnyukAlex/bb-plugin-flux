@@ -111,6 +111,35 @@ export function candidates(
     const fit = tryFit(group, blocked, target);
     if (fit) options.push(fit);
   }
+  // A long single flow can turn at row ends without losing adjacency.
+  // Limit this alternative to a single rank per column.
+  if (
+    !rigid &&
+    !ctx.attach.length &&
+    group.length >= 6 &&
+    new Set(group.map((n) => n.x)).size === group.length
+  ) {
+    const order = [...group].sort((a, b) => a.x - b.x);
+    const dx =
+      Math.max(...group.map((n) => n.width)) +
+      gap +
+      Math.max(0, ...ctx.links.map((l) => l.width));
+    const dy =
+      Math.max(...group.map((n) => n.height)) +
+      gap +
+      Math.max(0, ...ctx.links.map((l) => l.height));
+    const columns = Math.max(
+      2,
+      Math.ceil(Math.sqrt((group.length * 1.6 * dy) / dx)),
+    );
+    const folded = order.map((n, i) => {
+      const row = Math.floor(i / columns),
+        col = i % columns;
+      return { ...n, x: dx * (row % 2 ? columns - 1 - col : col), y: dy * row };
+    });
+    const fit = tryFit(folded, blocked, origin);
+    if (fit) options.push(fit);
+  }
   if (
     !rigid &&
     ctx.context.length &&

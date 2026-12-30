@@ -4,26 +4,37 @@ import type { Projection } from "../edit";
 import { frameBox, frames } from "../organize";
 import { type GraphEdit, type Item, placement, position } from "../scene";
 import { drawingId as id } from "../vector";
-import { bounds, type Box, labelSize } from "./geometry";
+import { bounds, type Box, labelSize, portRows, portShape } from "./geometry";
 
 const dimensions = {
   width: z.number().nonnegative(),
   height: z.number().nonnegative(),
 };
+const box = z.strictObject({ ...dimensions, x: z.number(), y: z.number() });
 export const plan = z.strictObject({
   groups: z.array(z.array(position).min(1)).optional(),
-  obstacles: z
-    .array(z.strictObject({ ...dimensions, x: z.number(), y: z.number() }))
-    .optional(),
+  obstacles: z.array(box).optional(),
+  frames: z.array(box).optional(),
   nodes: z.array(
     z.strictObject({
       id,
       ...dimensions,
+      symbol: z.boolean().optional(),
+      badge: box.optional(),
       area: z.int().nonnegative().optional(),
       at: placement.optional(),
     }),
   ),
-  links: z.array(z.strictObject({ id, from: id, to: id, ...dimensions })),
+  links: z.array(
+    z.strictObject({
+      id,
+      from: id,
+      to: id,
+      ...dimensions,
+      fromRow: z.number().optional(),
+      toRow: z.number().optional(),
+    }),
+  ),
 });
 export const positions = z.array(position);
 export type Plan = z.infer<typeof plan>;
@@ -41,7 +52,10 @@ export function destination(n: Destination) {
 // Pass geometry only to the layout process. No vector contents, widget
 // values, browser URLs or drawing sources are needed for ranking.
 export function layoutPlan(
-  view: Projection & { obstacles: Box[] },
+  view: Projection & {
+    obstacles: Box[];
+    children?: ReadonlySet<string | undefined>;
+  },
   edit: GraphEdit,
 ): Plan {
   const nodes = new Map(view.nodes);
@@ -72,21 +86,20 @@ export function layoutPlan(
   for (const n of nodes.values())
     if (n.group && !areas.has(n.group)) areas.set(n.group, areas.size);
   return {
-    obstacles: [
-      ...view.obstacles,
-      ...frames([...view.nodes.values()])
-        .filter(
-          (f) =>
-            !edit.nodes?.some((n) => n.group === f.name) &&
-            !edit.move?.some((m) => view.nodes.get(m.id)?.group === f.name),
-        )
-        .map(frameBox),
-    ],
+    obstacles: view.obstacles,
+    frames: frames([...view.nodes.values()])
+      .filter(
+        (f) =>
+          !edit.nodes?.some((n) => n.group === f.name) &&
+          !edit.move?.some((m) => view.nodes.get(m.id)?.group === f.name),
+      )
+      .map(frameBox),
     ...(edit.groups ? { groups: edit.groups } : {}),
     nodes: [...nodes.values()].map((n) => {
       const { width, height } = bounds(n);
       return {
         id: n.id,
+        ...portShape(n, view.children?.has(n.id)),
         ...(n.group && { area: areas.get(n.group) }),
         width,
         height,
@@ -95,11 +108,12 @@ export function layoutPlan(
     }),
     links: [...edges.values()]
       .filter((l) => nodes.has(l.from) && nodes.has(l.to))
-      .map(({ id, from, to, label }) => {
+      .map((link) => {
+        const { id, from, to, label } = link;
         const { width, height } = label
           ? labelSize(label)
           : { width: 0, height: 0 };
-        return { id, from, to, width, height };
+        return { id, from, to, width, height, ...portRows(link, nodes) };
       }),
   };
 }
