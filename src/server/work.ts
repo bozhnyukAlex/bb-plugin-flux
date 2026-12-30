@@ -28,6 +28,15 @@ const boardListInput = z.union([
 export const workContract = {
   boardFor: { input: thread, output: thread.nullable() },
   boards: { input: boardListInput, output: z.array(boardInfo) },
+  boardState: {
+    input: z.strictObject({ thread, panel: z.uuid() }),
+    output: z.strictObject({
+      board: thread.nullable(),
+      generation: z.number().int().nonnegative(),
+      lease: z.number().int().nonnegative(),
+      boards: z.array(boardInfo),
+    }),
+  },
   openBoard: {
     input: z.strictObject({
       thread,
@@ -348,6 +357,11 @@ export function createWork(
             : input;
         return boards.list(request.thread, request.panel);
       },
+      boardState: ({
+        thread,
+        panel,
+      }: z.infer<typeof workContract.boardState.input>) =>
+        boards.panelState(thread, panel),
       openBoard: ({
         thread,
         board,

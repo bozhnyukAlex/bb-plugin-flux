@@ -34,13 +34,13 @@ export function usePanelBoards(
     }
   }, []);
   const refreshMaps = useCallback(async () => {
-    const list = await rpc.call("boards", { thread: threadId, panel });
-    const selected = list.find((item) => item.selected);
-    if (selected?.generation !== undefined) syncGeneration(selected.generation);
-    const lease = selected?.lease ?? list[0]?.lease;
-    if (typeof lease === "number") leaseRef.current = lease;
-    if (alive.current) setMaps(list);
-    return list;
+    const snapshot = await rpc.call("boardState", { thread: threadId, panel });
+    if (!alive.current) return snapshot.boards;
+    syncGeneration(snapshot.generation);
+    leaseRef.current = snapshot.lease;
+    setMaps(snapshot.boards);
+    setBoard(snapshot.board);
+    return snapshot.boards;
   }, [panel, rpc, threadId, syncGeneration]);
   function beginSwitch() {
     switches.current++;
@@ -59,20 +59,11 @@ export function usePanelBoards(
   }
   useEffect(() => {
     alive.current = true;
-    let current = true;
-    Promise.all([rpc.call("boardFor", threadId), refreshMaps()]).then(
-      ([selected]) => {
-        if (current) setBoard(selected);
-      },
-      (value) => {
-        if (current) report(value);
-      },
-    );
+    void refreshMaps().catch(report);
     return () => {
-      current = false;
       alive.current = false;
     };
-  }, [rpc, threadId, refreshMaps, report]);
+  }, [refreshMaps, report]);
   function nextGeneration() {
     const next = ++generationRef.current;
     setGeneration(next);
