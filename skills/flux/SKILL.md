@@ -15,9 +15,11 @@ Respect the user's scope. A general code question alone does not authorize canva
 
 ## Draw together
 
-Inspect the target level with `flux_canvas` action `inspect`. Reuse existing objects. Use `flux_edit_graph` with one editable node per participant and real links. Add dependent nodes and links together. Omit placement for automatic layout or use `{relativeTo, side}`. Find unfamiliar templates with `flux_canvas` actions `search` and `describe` using `option` for the keyword or template ID.
+Inspect the target level with `flux_canvas` action `inspect`. Reuse existing objects. Use `flux_edit_graph` with one editable node per participant and real links. Add dependent nodes and links together. Omit placement by default. Flux fits additions around existing nodes. Use `{relativeTo, side}` for a spatial instruction. Find unfamiliar templates with `flux_canvas` actions `search` and `describe` using `option` for the keyword or template ID.
 
 Extend the current path nearby. For internals set `level` to the actual parent ID. Link siblings only. Use `group` for a named area. Use `flux_update_objects` for changes, `flux_organize` for grouping, visibility and linked views, `flux_annotate` for saved marks and `flux_draw_vector` for a single illustration.
+
+Only when asked to rearrange existing objects, use `flux_organize` with `action: "layout"` and the visible node `ids` on that level. All other nodes stay fixed.
 
 Each edit saves immediately. Pass the observed `rev`. Use local IDs within one call, then actual IDs and `rev` from the result. Read `layout.changes` on graph edits. Fix new or worse obstructions within scope. An unavailable check leaves a successful edit saved. For an existing or complex map use `flux_canvas` action `review` once to check visible levels together. Pass `level` to narrow the branch. See [layout checks](references/scene.md#check-the-layout).
 

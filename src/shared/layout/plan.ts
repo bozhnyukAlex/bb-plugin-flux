@@ -11,8 +11,10 @@ const dimensions = {
 };
 const box = z.strictObject({ ...dimensions, x: z.number(), y: z.number() });
 export const plan = z.strictObject({
+  sections: z.array(z.array(position).min(1)).optional(),
   groups: z.array(z.array(position).min(1)).optional(),
   obstacles: z.array(box).optional(),
+  reserved: z.array(box).optional(),
   nodes: z.array(
     z.strictObject({
       id,
@@ -47,11 +49,20 @@ export function destination(n: Destination) {
   return n.placement;
 }
 
+export function needsPlacement(edit: GraphEdit) {
+  return !!(
+    edit.nodes?.length ||
+    edit.move?.length ||
+    edit.organize?.some((o) => o.action === "layout")
+  );
+}
+
 // Pass geometry only to the layout process. No vector contents, widget
 // values, browser URLs or drawing sources are needed for ranking.
 export function layoutPlan(
   view: Projection & {
     obstacles: Box[];
+    reserved?: Box[];
     children?: ReadonlySet<string | undefined>;
   },
   edit: GraphEdit,
@@ -80,6 +91,30 @@ export function layoutPlan(
     if (!target) throw Error("Missing destination for " + n.id);
     at.set(n.id, target);
   }
+  const sections: Positions[] = [];
+  const selected = new Set<string>();
+  for (const op of edit.organize ?? []) {
+    if (op.action !== "layout") continue;
+    const byArea = new Map<string | undefined, Positions>();
+    for (const id of op.ids) {
+      if (selected.has(id)) throw Error("Choose distinct objects.");
+      const item = view.nodes.get(id);
+      if (!item || item.kind === "browser")
+        throw Error("Choose visible nodes on this level.");
+      if (
+        edit.move?.some((m) => m.id === id) ||
+        edit.drop?.includes(id) ||
+        edit.nodes?.some((n) => n.id === id)
+      )
+        throw Error("Conflicting edits to " + id);
+      selected.add(id);
+      at.delete(id);
+      const list = byArea.get(item.group) ?? [];
+      list.push({ id, x: item.x, y: item.y });
+      byArea.set(item.group, list);
+    }
+    sections.push(...byArea.values());
+  }
   const edges = new Map(view.links);
   for (const l of edit.links ?? []) edges.set(l.id, l);
   for (const id of edit.drop ?? []) {
@@ -92,6 +127,8 @@ export function layoutPlan(
     if (n.group && !areas.has(n.group)) areas.set(n.group, areas.size);
   return {
     obstacles: view.obstacles,
+    ...(view.reserved?.length ? { reserved: view.reserved } : {}),
+    ...(sections.length ? { sections } : {}),
     ...(edit.groups ? { groups: edit.groups } : {}),
     nodes: [...nodes.values()].map((n) => {
       const { width, height } = bounds(n);

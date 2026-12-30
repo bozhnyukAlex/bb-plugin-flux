@@ -2,6 +2,7 @@ import type { Projection } from "./edit";
 import { envelope, framed } from "./layout/composition";
 import { fitGroup } from "./layout/fit";
 import { bounds } from "./layout/geometry";
+import type { Positions } from "./layout/plan";
 import { type Item, type Organization, type Patch, type Scene } from "./scene";
 
 export function groupBounds(nodes: Item[]) {
@@ -62,6 +63,7 @@ export function organizePatch(
   view: Projection,
   parent: string | undefined,
   op: Organization,
+  positions: Positions = [],
 ): Patch {
   const { action, ids, name, newId } = op;
   const rev = s.rev;
@@ -97,6 +99,18 @@ export function organizePatch(
       throw Error("Choose visible nodes on this level.");
     return item;
   });
+  if (action === "layout") {
+    const byId = new Map(positions.map((p) => [p.id, p]));
+    return {
+      rev,
+      layout: [ids],
+      move: items.map(({ id }) => {
+        const point = byId.get(id);
+        if (!point) throw Error("Missing placement for " + id);
+        return { id, x: point.x, y: point.y };
+      }),
+    };
+  }
   if (action === "group" || action === "ungroup") {
     if (action === "group" && !name) throw Error("Name the group.");
     return {

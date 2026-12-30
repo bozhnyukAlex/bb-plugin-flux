@@ -1,9 +1,9 @@
 import { graphlib, layout } from "@dagrejs/dagre";
 
-import { candidates } from "./candidates";
-import { composition, type Placed, reserved } from "./composition";
+import { candidates, shortlist } from "./candidates";
+import { composition, envelope, type Placed, reserved } from "./composition";
 import { fitGroup, gap } from "./fit";
-import { type Box } from "./geometry";
+import { type Box, overlaps } from "./geometry";
 import type { Plan, Positions } from "./plan";
 import { selectPlacement } from "./select";
 
@@ -58,15 +58,32 @@ export function place(plan: Plan): Positions {
     else if ("relativeTo" in at) pending.set(id, n);
     else fixed.set(id, { id, width, height, ...at });
   }
-  function choose(group: Placed[], rigid = false) {
+  function choose(group: Placed[], rigid = false, previous?: Placed[]) {
     const ctx = composition(group, fixed, plan);
+    const obstacles = reserved(group, fixed, plan);
     const options = candidates(
       group,
       fixed,
       ctx,
-      reserved(group, fixed, plan),
+      obstacles,
       rigid,
+      previous && envelope(previous),
     );
+    // A readable existing arrangement is a valid contender too. Never
+    // displace it just because Dagre prefers another direction.
+    if (previous) {
+      const blocked = [...obstacles, ...fixed.values()];
+      if (
+        previous.every(
+          (n, i) =>
+            !blocked.some((b) => overlaps(n, b, 32)) &&
+            !previous.slice(0, i).some((b) => overlaps(n, b, 32)),
+        )
+      ) {
+        options.unshift(previous);
+        if (options.length > shortlist) options.pop();
+      }
+    }
     return selectPlacement(options, fixed, ctx, plan);
   }
   for (const members of groups) {
@@ -80,6 +97,26 @@ export function place(plan: Plan): Positions {
       return { id, x, y, width: n.width, height: n.height };
     });
     for (const n of choose(group, true)) fixed.set(n.id, n);
+  }
+  // An explicit selection may contain disconnected nodes. Keep the
+  // selection together around its old center, in stable scene order.
+  for (const section of plan.sections ?? []) {
+    const previous = new Map(section.map((p) => [p.id, p]));
+    const members = [...automatic.values()].filter((n) => previous.has(n.id));
+    if (members.length !== section.length)
+      throw Error("Invalid layout selection.");
+    const internal = links.filter(
+      (l) => previous.has(l.from) && previous.has(l.to),
+    );
+    const prior = members.map((n) => ({
+      ...previous.get(n.id)!,
+      width: n.width,
+      height: n.height,
+    }));
+    for (const n of choose(rank(members, internal), false, prior)) {
+      fixed.set(n.id, n);
+      automatic.delete(n.id);
+    }
   }
   const neighbors = new Map<string, Set<string>>();
   for (const id of automatic.keys()) neighbors.set(id, new Set());

@@ -2,8 +2,17 @@ import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { expect, test } from "vitest";
 
 import { sceneStore } from "../../src/server/history";
+import { planEdit } from "../../src/shared/edit";
 import { bounds, overlaps } from "../../src/shared/layout/geometry";
-import type { Item } from "../../src/shared/scene";
+import { place } from "../../src/shared/layout/place";
+import { layoutPlan } from "../../src/shared/layout/plan";
+import {
+  type GraphEdit,
+  type Item,
+  patch,
+  type Scene,
+} from "../../src/shared/scene";
+import { mapView } from "../../src/shared/view";
 
 const node = (id: string, x = 0): Item => ({
   kind: "service",
@@ -135,12 +144,6 @@ test("only the current active worker can commit, including after stop or a follo
   }
 });
 
-import { planEdit } from "../../src/shared/edit";
-import { place } from "../../src/shared/layout/place";
-import { layoutPlan } from "../../src/shared/layout/plan";
-import { type GraphEdit, patch, type Scene } from "../../src/shared/scene";
-import { mapView } from "../../src/shared/view";
-
 function proposed(base: Scene, edit: GraphEdit) {
   const v = mapView(base, undefined);
   return patch.parse(
@@ -237,4 +240,87 @@ test("stale placement cannot use a deleted anchor or stretch a saved fragment", 
   } finally {
     await dispose();
   }
+});
+
+test("layout protects manual work and uses fresh obstacles when rebased", async () => {
+  const { store: s, dispose } = setup();
+  try {
+    const initial = s.commit(map, {
+      rev: 0,
+      nodes: [node("a"), node("b"), node("c"), node("other", 1600)],
+      links: [
+        { id: "ab", from: "a", to: "b" },
+        { id: "bc", from: "b", to: "c" },
+      ],
+    });
+    const edit: GraphEdit = {
+      action: "update",
+      organize: [{ action: "layout", ids: ["a", "b", "c"] }],
+    };
+    const original = proposed(initial, edit);
+    const target = original.move![0];
+    const live = s.commit(map, { rev: 1, move: [{ ...target, id: "other" }] });
+    const expected = proposed(live, edit);
+    const saved = s.commit(map, original);
+    expect(saved.nodes[3]).toEqual(live.nodes[3]);
+    for (const n of saved.nodes.slice(0, 3)) {
+      expect(overlaps(bounds(n), bounds(saved.nodes[3]))).toBe(false);
+      expect(n).toMatchObject(expected.move!.find((p) => p.id === n.id)!);
+    }
+    const another = proposed(saved, edit);
+    s.commit(map, { rev: 3, move: [{ id: "b", x: 2000, y: -800 }] });
+    expect(() => s.commit(map, another)).toThrow(/position/);
+    expect(s.read(map).rev).toBe(4);
+  } finally {
+    await dispose();
+  }
+});
+
+test("layout is confined to visible siblings and treats hidden nodes and private windows as occupied", () => {
+  const children: Item[] = [
+    { ...node("a"), parent: "parent" },
+    { ...node("b"), parent: "parent" },
+    { ...node("secret", 300), parent: "parent", hidden: true },
+    {
+      id: "web",
+      kind: "browser",
+      parent: "parent",
+      title: "Web",
+      color: "ice",
+      x: -350,
+      y: 0,
+      width: 400,
+      height: 310,
+      url: "https://example.org",
+    },
+  ];
+  const base: Scene = {
+    rev: 1,
+    nodes: [node("parent"), ...children],
+    links: [],
+    title: "Test",
+    say: "",
+    source: "Test",
+  };
+  const view = mapView(base, "parent");
+  const request = (...ids: string[]): GraphEdit => ({
+    action: "update",
+    organize: [{ action: "layout", ids }],
+  });
+  for (const id of ["secret", "parent", "web"])
+    expect(() => layoutPlan(view, request("a", id))).toThrow(/visible/);
+  expect(() =>
+    layoutPlan(view, { ...request("a"), move: [{ id: "a", x: 0, y: 0 }] }),
+  ).toThrow(/Conflicting/);
+  const edit = request("b", "a");
+  const input = layoutPlan(view, edit);
+  expect(input.reserved).toEqual([bounds(children[2])]);
+  expect(input.obstacles).toEqual([bounds(children[3])]);
+  expect(JSON.stringify(input)).not.toMatch(/secret|web|example/);
+  const result = planEdit(base, view, "parent", edit, place(input)).scene;
+  expect(result.nodes[0]).toEqual(base.nodes[0]);
+  expect(result.nodes.slice(3)).toEqual(children.slice(2));
+  for (const n of result.nodes.slice(1, 3))
+    for (const other of result.nodes.slice(1))
+      if (n !== other) expect(overlaps(bounds(n), bounds(other))).toBe(false);
 });

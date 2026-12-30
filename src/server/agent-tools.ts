@@ -8,7 +8,7 @@ import { planDrawings } from "../shared/drawings";
 import { planEdit } from "../shared/edit";
 import { positionArt } from "../shared/layout/drawings";
 import { place } from "../shared/layout/place";
-import { layoutPlan } from "../shared/layout/plan";
+import { layoutPlan, needsPlacement } from "../shared/layout/plan";
 import { reviewEdit, reviewLayout } from "../shared/layout/review";
 import { builtins, type Template } from "../shared/library/catalog";
 import { type Patch, type Scene, scene } from "../shared/scene";
@@ -60,10 +60,7 @@ function plan(
   const { view } = context;
   if (command.action === "graph") {
     const { edit } = command;
-    const positions =
-      edit.nodes?.length || edit.move?.length
-        ? place(layoutPlan(view, edit))
-        : [];
+    const positions = needsPlacement(edit) ? place(layoutPlan(view, edit)) : [];
     return planEdit(s, view, view.level ?? undefined, edit, positions).patch;
   }
   if (view.cases.some((c) => c.ambiguous))

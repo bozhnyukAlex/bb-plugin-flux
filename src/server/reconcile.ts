@@ -68,7 +68,7 @@ function mergeItems<T extends Entity>(base: T[], wanted: T[], current: T[]) {
   return ordered;
 }
 
-type Intent = Pick<Patch, "automatic" | "relative" | "rigid">;
+type Intent = Pick<Patch, "automatic" | "relative" | "rigid" | "layout">;
 function rebasePlacement(
   base: Scene,
   current: Scene,
@@ -79,8 +79,31 @@ function rebasePlacement(
     live = index(current.nodes);
   const automatic = new Set(intent.automatic);
   const relative = new Map(intent.relative?.map((p) => [p.id, p]));
+  const selected = new Set(intent.layout?.flat());
+  const byId = index(merged.nodes);
+  for (const id of selected) {
+    const was = before.get(id),
+      now = live.get(id),
+      n = byId.get(id);
+    if (
+      !was ||
+      !now ||
+      !n ||
+      was.parent !== now.parent ||
+      was.group !== now.group ||
+      was.x !== now.x ||
+      was.y !== now.y
+    )
+      conflict(id + ".position");
+    // Score the fresh selection around the center the author saw.
+    n.x = now.x;
+    n.y = now.y;
+  }
   const movable = merged.nodes.filter(
-    (n) => (!live.has(n.id) && automatic.has(n.id)) || relative.has(n.id),
+    (n) =>
+      (!live.has(n.id) && automatic.has(n.id)) ||
+      relative.has(n.id) ||
+      selected.has(n.id),
   );
   for (const parent of new Set(movable.map((n) => n.parent))) {
     const items = movable.filter((n) => n.parent === parent);
@@ -104,13 +127,16 @@ function rebasePlacement(
       (l) => ids.has(l.from) !== ids.has(l.to),
     );
     const groups =
-      !attached && !move.length
+      !attached && !move.length && !selected.size
         ? [items.map((n) => n.id)]
         : (intent.rigid ?? []).filter((g) => ids.has(g[0]));
     const input = layoutPlan(
       view,
       {
         action: "update",
+        organize: intent.layout
+          ?.filter((group) => ids.has(group[0]))
+          .map((ids) => ({ action: "layout", ids })),
         move,
         groups: groups.map((g) =>
           g.map((id) => {

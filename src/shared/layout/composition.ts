@@ -36,7 +36,7 @@ export function reserved(
     group.map((n) => area.get(n.id)).filter((i) => i !== undefined),
   );
   const others = new Map<number, Placed[]>();
-  const obstacles = [...(plan.obstacles ?? [])];
+  const obstacles = [...(plan.obstacles ?? []), ...(plan.reserved ?? [])];
   for (const n of fixed.values()) {
     const k = area.get(n.id);
     if (k === undefined) {

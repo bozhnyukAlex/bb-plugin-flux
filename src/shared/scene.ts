@@ -125,7 +125,15 @@ const graphBase = base
   .omit({ parent: true, inside: true, hidden: true, component: true })
   .extend(destination.shape);
 export const organize = z.strictObject({
-  action: z.enum(["group", "ungroup", "reference", "merge", "hide", "show"]),
+  action: z.enum([
+    "layout",
+    "group",
+    "ungroup",
+    "reference",
+    "merge",
+    "hide",
+    "show",
+  ]),
   ids: z.array(id).min(1),
   name: title.optional(),
   newId: id.optional(),
@@ -392,6 +400,7 @@ export const patch = z
     // resolved coordinates only.
     automatic: z.array(id).optional(),
     relative: z.array(placement.options[1].extend({ id })).optional(),
+    layout: z.array(z.array(id).min(1)).optional(),
     rigid: z.array(z.array(id).min(1)).optional(),
     drop: z.array(id).optional(),
     addAnnotations: z.array(annotation).optional(),

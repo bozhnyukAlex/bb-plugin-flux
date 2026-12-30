@@ -101,7 +101,7 @@ export function planEdit(
     .concat(drop);
   if (edit.organize?.length) {
     const changes = edit.organize.map((op) =>
-      organizePatch(current, view, parent, op),
+      organizePatch(current, view, parent, op, positions),
     );
     if (ids.length)
       changes.push(
@@ -122,6 +122,7 @@ export function planEdit(
       "automatic",
       "relative",
       "rigid",
+      "layout",
       "removeAnnotations",
       "addAnnotations",
     ] as const) {

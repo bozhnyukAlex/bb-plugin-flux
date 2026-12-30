@@ -139,10 +139,11 @@ export function mapView(
     // Occupied geometry stays opaque to voice and cannot be targeted by ID.
     obstacles: network.boxes
       .filter((b) => !nodes.has(b.id))
-      .map(({ x, y, width, height }) => ({ x, y, width, height }))
-      .concat(
-        scene.nodes.filter((n) => n.parent === parent && n.hidden).map(bounds),
-      ),
+      .map(({ x, y, width, height }) => ({ x, y, width, height })),
+    // Hidden items reserve space but do not obstruct visible routes.
+    reserved: scene.nodes
+      .filter((n) => n.parent === parent && n.hidden)
+      .map(bounds),
     hidden: widgets.hidden,
     nodes,
     links,

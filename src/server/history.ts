@@ -262,6 +262,12 @@ export function sceneStore(storage: BbPluginApi["storage"]) {
               : reconcile(base, desired, current, edit);
         }
         if (
+          "layout" in edit &&
+          edit.layout?.length &&
+          isDeepStrictEqual(current, { ...next, rev: current.rev })
+        )
+          return state(threadId, current);
+        if (
           !isDeepStrictEqual(current.nodes, next.nodes) ||
           !isDeepStrictEqual(current.links, next.links) ||
           !isDeepStrictEqual(current.annotations, next.annotations)

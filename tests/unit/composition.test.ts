@@ -1,11 +1,16 @@
 import { expect, test } from "vitest";
 
+import { planEdit } from "../../src/shared/edit";
 import { candidates, shortlist } from "../../src/shared/layout/candidates";
 import { composition } from "../../src/shared/layout/composition";
+import { diagnose } from "../../src/shared/layout/diagnostics";
 import { overlaps } from "../../src/shared/layout/geometry";
-import { layoutPlan } from "../../src/shared/layout/plan";
+import { place } from "../../src/shared/layout/place";
+import { layoutPlan, plan } from "../../src/shared/layout/plan";
 import { empty, type Item } from "../../src/shared/scene";
 import { mapView } from "../../src/shared/view";
+import { architecture } from "../architecture";
+
 const box = (id: string, x: number, y = 0) => ({
   id,
   x,
@@ -106,12 +111,6 @@ test("bounded placement reuses a gap, honors obstacles and preserves the interna
     expect(z.x - x.x).toBe(756);
   }
 });
-
-import { planEdit } from "../../src/shared/edit";
-import { diagnose } from "../../src/shared/layout/diagnostics";
-import { place } from "../../src/shared/layout/place";
-import { plan } from "../../src/shared/layout/plan";
-import { architecture } from "../architecture";
 
 test("the incremental Flux overview fits in four columns with no crossings or movement of earlier blocks", () => {
   function build(reverse: boolean) {

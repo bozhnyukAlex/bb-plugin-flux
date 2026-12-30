@@ -111,13 +111,15 @@ export function candidates(
     const fit = tryFit(group, blocked, target);
     if (fit) options.push(fit);
   }
+  // Unlinked selections can fill a grid.
   // A long single flow can turn at row ends without losing adjacency.
   // Limit this alternative to a single rank per column.
   if (
     !rigid &&
     !ctx.attach.length &&
-    group.length >= 6 &&
-    new Set(group.map((n) => n.x)).size === group.length
+    ((!ctx.links.length && group.length > 1) ||
+      (group.length >= 6 &&
+        new Set(group.map((n) => n.x)).size === group.length))
   ) {
     const order = [...group].sort((a, b) => a.x - b.x);
     const dx =

@@ -551,3 +551,58 @@ test("failed diagnostics leave a native edit committed exactly once", async () =
     await h.lifecycle.dispose();
   }
 });
+
+test("flux_organize layout moves only the chosen area, keeps its center and is idempotent", async () => {
+  const { h, tool, read } = setup();
+  try {
+    const start = await tool("edit_graph", {
+      rev: 0,
+      nodes: ["a", "b", "c", "outside"].map((id, i) => ({
+        id,
+        template: "service",
+        title: id,
+        placement: { x: i === 3 ? 0 : 2800, y: 500 },
+      })),
+      links: [
+        { id: "first", from: "a", to: "b" },
+        { id: "second", from: "b", to: "c" },
+      ],
+    });
+    const before = await read();
+    const ids = start.nodes.slice(0, 3).map((n: { id: string }) => n.id);
+    const command = { action: "layout", ids };
+    const result = await tool("organize", { rev: start.rev, ...command });
+    expect(result.layout.total).toBe(0);
+    expect(result.ids.length).toBeGreaterThan(0);
+    expect(result.ids.every((id: string) => ids.includes(id))).toBe(true);
+    const after = await read();
+    expect(after.links).toEqual(before.links);
+    expect(after.nodes[3]).toEqual(before.nodes[3]);
+    expect(after.nodes[0].x).toBeLessThan(after.nodes[1].x);
+    expect(after.nodes[1].x).toBeLessThan(after.nodes[2].x);
+    expect(after.nodes[1].x).toBe(2800);
+    const repeated = await tool("organize", {
+      rev: result.rev,
+      action: "layout",
+      ids: [...ids].reverse(),
+    });
+    expect(repeated).toMatchObject({ rev: result.rev, ids: [] });
+    await expect(
+      tool("organize", {
+        rev: result.rev,
+        action: "layout",
+        ids: [ids[0], ids[0]],
+      }),
+    ).rejects.toThrow(/distinct/);
+    await expect(
+      tool("organize", { rev: result.rev, action: "layout", ids: ["missing"] }),
+    ).rejects.toThrow(/visible/);
+    await h.behavior.callRpc("history", {
+      threadId: map,
+      edit: { rev: result.rev, direction: "undo" },
+    });
+    expect((await read()).nodes).toEqual(before.nodes);
+  } finally {
+    await h.lifecycle.dispose();
+  }
+});

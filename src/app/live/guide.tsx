@@ -6,7 +6,7 @@ import { type Part, presets } from "../../shared/annotations";
 import type { Command } from "../../shared/conversation";
 import { planEdit } from "../../shared/edit";
 import { diagramLayout } from "../../shared/layout/drawings";
-import { layoutPlan } from "../../shared/layout/plan";
+import { layoutPlan, needsPlacement } from "../../shared/layout/plan";
 import { reviewEdit, reviewLayout } from "../../shared/layout/review";
 import type { Routes } from "../../shared/layout/routing";
 import type { Item, Scene } from "../../shared/scene";
@@ -236,7 +236,7 @@ export function useGuide({
         }
       },
       place(edit) {
-        if (!edit.nodes?.length && !edit.move?.length) return;
+        if (!needsPlacement(edit)) return;
         const plan = layoutPlan(data, edit);
         if (plan.nodes.some((n) => !n.at || "relativeTo" in n.at))
           return rpc.call("layout", plan);

@@ -1837,3 +1837,52 @@ test("voice preserves a relative instruction across a concurrent move in another
     await dispose();
   }
 });
+
+test("voice layout arranges a selection on both panels in one reversible step", async ({
+  page,
+}) => {
+  const initial = {
+    nodes: demo
+      .nodes!.slice(0, 4)
+      .map((n) =>
+        n.id === "model" ? { ...n, x: 2000 } : { ...n, x: 200, y: 300 },
+      ),
+    links: [
+      { id: "a", from: "client", to: "gateway" },
+      { id: "b", from: "gateway", to: "cache" },
+    ],
+  };
+  const { root, peer, read, dispose } = await openPair(page, {}, initial);
+  try {
+    const { command } = await call(page);
+    const organize = prepare("organize", {
+      action: "layout",
+      ids: ["client", "gateway", "cache"],
+    });
+    const start = await read();
+    const other = peer.locator("[data-node=client]");
+    const prev = await other.getAttribute("transform");
+    const result = await command(organize);
+    expect(result).toMatchObject({
+      ok: true,
+      sceneRevision: 2,
+      layout: { total: 0 },
+    });
+    const changed = await read();
+    expect(changed.nodes[3]).toEqual(start.nodes[3]);
+    expect(changed.nodes[0].x).toBeLessThan(changed.nodes[1].x);
+    expect(changed.nodes[1].x).toBeLessThan(changed.nodes[2].x);
+    await expect.poll(() => other.getAttribute("transform")).not.toEqual(prev);
+    expect(await command(organize)).toMatchObject({
+      ok: true,
+      sceneRevision: 2,
+    });
+    await root.getByLabel(/^Undo ·/).click();
+    await expect.poll(() => other.getAttribute("transform")).toEqual(prev);
+    expect((await read()).nodes).toEqual(start.nodes);
+    await peer.getByLabel(/^Redo ·/).click();
+    await expect.poll(async () => (await read()).nodes).toEqual(changed.nodes);
+  } finally {
+    await dispose();
+  }
+});
