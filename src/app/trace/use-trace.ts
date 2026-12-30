@@ -15,7 +15,11 @@ import {
 import type { rpcContract } from "../../server";
 import type { Emit, Recording, TraceSession } from "../../shared/trace";
 
-export function useTrace(board: string, report: (error: unknown) => void) {
+export function useTrace(
+  thread: string,
+  board: string,
+  report: (error: unknown) => void,
+) {
   const rpc = useRpc<typeof rpcContract>();
   const connection = useRealtimeConnectionState();
   const [panel] = useState(() => crypto.randomUUID());
@@ -24,19 +28,26 @@ export function useTrace(board: string, report: (error: unknown) => void) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const id = useRef(0);
+  const boardRef = useRef(board);
+  boardRef.current = board;
   const refresh = useCallback(async () => {
+    if (!board) return;
     const request = ++id.current;
-    const list = await rpc.call("sessions", board);
-    if (id.current === request) {
+    const requested = board;
+    const list = await rpc.call("sessions", { thread, board: requested });
+    if (id.current === request && boardRef.current === requested) {
       setSessions(list);
       setError("");
     }
-  }, [board, rpc]);
+  }, [board, thread, rpc]);
   useEffect(() => {
-    void refresh().catch(report);
-  }, [refresh, report, connection]);
+    setSessions([]);
+    setOwner(undefined);
+    id.current++;
+    if (board) void refresh().catch(report);
+  }, [refresh, report, connection, board]);
   useRealtime("sessions:" + board, () => {
-    void refresh().catch(report);
+    if (board) void refresh().catch(report);
   });
   const active = sessions.find((s) => s.ended === null);
   const recording = active?.id === owner?.session ? owner : undefined;
@@ -56,6 +67,7 @@ export function useTrace(board: string, report: (error: unknown) => void) {
       void rpc
         .call("record", {
           ...recording,
+          thread,
           name,
           // BB validates the input before serialization. Strip optional fields absent on this view.
           data: JSON.parse(JSON.stringify(data)),
@@ -66,12 +78,17 @@ export function useTrace(board: string, report: (error: unknown) => void) {
         })
         .catch(report);
     };
-  }, [recording, rpc, report]);
+  }, [recording, rpc, report, thread]);
   useEffect(() => {
     if (!owner) return;
+    const owned = owner;
     const stop = () => {
       void rpc
-        .call("stopTrace", { board, session: owner.session })
+        .call("stopTrace", {
+          thread,
+          board: owned.board,
+          session: owned.session,
+        })
         .catch(report);
     };
     window.addEventListener("pagehide", stop);
@@ -79,18 +96,31 @@ export function useTrace(board: string, report: (error: unknown) => void) {
       window.removeEventListener("pagehide", stop);
       stop();
     };
-  }, [owner, board, rpc, report]);
+  }, [owner, rpc, report, thread]);
+  const stopOwn = useCallback(async () => {
+    if (!owner) return;
+    await rpc
+      .call("stopTrace", {
+        thread,
+        board: owner.board,
+        session: owner.session,
+      })
+      .catch(report);
+    setOwner(undefined);
+  }, [owner, rpc, report, thread]);
   async function control(
     action: "start" | "stop" | "delete",
     session?: string,
   ) {
+    if (!board) return;
     setBusy(true);
     setError("");
     try {
       if (action === "start")
-        setOwner(await rpc.call("startTrace", { board, panel }));
+        setOwner(await rpc.call("startTrace", { thread, board, panel }));
       else if (session)
         await rpc.call(action === "stop" ? "stopTrace" : "deleteTrace", {
+          thread,
           board,
           session,
         });
@@ -102,12 +132,14 @@ export function useTrace(board: string, report: (error: unknown) => void) {
     }
   }
   return {
+    thread,
     board,
     sessions,
     active,
     recording,
     emit,
     control,
+    stopOwn,
     refresh: () =>
       refresh().catch(() => setError("Could not load recordings.")),
     busy,

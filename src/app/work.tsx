@@ -23,6 +23,7 @@ import type { CanvasChannel } from "./live/channel";
 import type { useScene } from "./use-scene";
 
 type Props = {
+  thread: string;
   board: string;
   rev: number;
   scene: Scene;
@@ -46,6 +47,7 @@ const time = (at: number) =>
   new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
 export function useWork({
+  thread,
   board,
   rev,
   scene,
@@ -68,7 +70,7 @@ export function useWork({
   const refresh = useCallback(async () => {
     const seq = ++serial.current;
     try {
-      const result = await rpc.call("workspace", board);
+      const result = await rpc.call("workspace", { thread, board });
       if (seq === serial.current) {
         set(result);
         fail("");
@@ -76,7 +78,7 @@ export function useWork({
     } catch (e) {
       if (seq === serial.current) fail(String(e));
     }
-  }, [board, rpc]);
+  }, [thread, board, rpc]);
   useEffect(() => {
     if (visible) void refresh();
   }, [visible, connection, refresh]);
@@ -134,6 +136,7 @@ export function useWork({
     tray: open && (
       <Tray
         {...{
+          thread,
           board,
           rev,
           scene,
@@ -161,7 +164,7 @@ type TrayProps = Omit<Props, "visible" | "channel"> & {
   refresh: () => Promise<void>;
 };
 function Tray(props: TrayProps) {
-  const { data, board, close, select, nodes, focus, refresh } = props;
+  const { data, thread, board, close, select, nodes, focus, refresh } = props;
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useBbNavigate();
   const [tab, show] = useState<"Tasks" | "Memory" | "History" | "Layers">(
@@ -234,6 +237,7 @@ function Tray(props: TrayProps) {
                 if (busy || !compose.prompt.trim()) return;
                 void act(async () => {
                   await rpc.call("tasks", {
+                    thread,
                     board,
                     request: compose.request,
                     command: compose.run
@@ -286,7 +290,7 @@ function Tray(props: TrayProps) {
                 disabled={busy}
                 onClick={() =>
                   void act(async () =>
-                    options(await rpc.call("candidates", board)),
+                    options(await rpc.call("candidates", thread)),
                   )
                 }
               >
@@ -302,6 +306,7 @@ function Tray(props: TrayProps) {
                     if (worker)
                       void act(async () => {
                         await rpc.call("watch", {
+                          thread,
                           board,
                           worker,
                           watch: true,
@@ -378,6 +383,7 @@ function Tray(props: TrayProps) {
                         onClick={() =>
                           void act(async () => {
                             await rpc.call("tasks", {
+                              thread,
                               board,
                               request: crypto.randomUUID(),
                               command: { action: "stop", run: t.run },
@@ -398,6 +404,7 @@ function Tray(props: TrayProps) {
                   onClick={() =>
                     void act(async () => {
                       await rpc.call("watch", {
+                        thread,
                         board,
                         worker: t.id,
                         watch: false,
@@ -425,7 +432,7 @@ function Tray(props: TrayProps) {
   );
 }
 
-function History({ board: threadId, rev, revert, nodes, select }: TrayProps) {
+function History({ thread, board, rev, revert, nodes, select }: TrayProps) {
   const rpc = useRpc<typeof rpcContract>();
   const [rows, set] = useState<ChangeRow[]>([]);
   const [before, page] = useState<number>();
@@ -433,18 +440,20 @@ function History({ board: threadId, rev, revert, nodes, select }: TrayProps) {
   const [busy, working] = useState(false);
   useEffect(() => {
     let active = true;
-    rpc.call("changes", before ? { threadId, before } : { threadId }).then(
-      (data) => {
-        if (active) set(data);
-      },
-      (e) => {
-        if (active) fail(String(e));
-      },
-    );
+    rpc
+      .call("changes", before ? { thread, board, before } : { thread, board })
+      .then(
+        (data) => {
+          if (active) set(data);
+        },
+        (e) => {
+          if (active) fail(String(e));
+        },
+      );
     return () => {
       active = false;
     };
-  }, [rpc, threadId, rev, before]);
+  }, [rpc, thread, board, rev, before]);
   return (
     <>
       {error && <div role="alert">{error}</div>}
@@ -491,6 +500,7 @@ function History({ board: threadId, rev, revert, nodes, select }: TrayProps) {
 }
 
 function Memory({
+  thread,
   board,
   run,
   data,
@@ -520,6 +530,7 @@ function Memory({
       while (offset !== undefined && !stale) {
         const page: { items?: Heading[]; body?: string; next?: number } =
           await rpc.call("memory", {
+            thread,
             board,
             command: { action: "search", query, offset },
           });
@@ -542,13 +553,14 @@ function Memory({
       stale = true;
       clearTimeout(timer);
     };
-  }, [query, board, rpc, data.materials]);
+  }, [query, thread, board, rpc, data.materials]);
   async function readBody(id: string) {
     let body = "",
       offset: number | undefined = 0;
     while (offset !== undefined) {
       const page: { items?: Heading[]; body?: string; next?: number } =
         await rpc.call("memory", {
+          thread,
           board,
           command: { action: "read", id, offset },
         });
@@ -578,7 +590,7 @@ function Memory({
           e.preventDefault();
           if (!busy && valid)
             void act(async () => {
-              await rpc.call("remember", { board, entry: edit });
+              await rpc.call("remember", { thread, board, entry: edit });
               change(undefined);
               search("");
             });
@@ -636,7 +648,7 @@ function Memory({
               onClick={() =>
                 remove
                   ? void act(async () => {
-                      await rpc.call("forget", { board, id });
+                      await rpc.call("forget", { thread, board, id });
                       change(undefined);
                     })
                   : confirm(true)

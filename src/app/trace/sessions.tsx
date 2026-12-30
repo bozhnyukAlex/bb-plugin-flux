@@ -74,7 +74,12 @@ export function Sessions({
           </header>
           {trace.error && <p role="alert">{trace.error}</p>}
           {current ? (
-            <Timeline key={current.id} session={current} board={trace.board} />
+            <Timeline
+              key={current.id}
+              thread={trace.thread}
+              session={current}
+              board={trace.board}
+            />
           ) : (
             <>
               {active && (
@@ -86,9 +91,10 @@ export function Sessions({
               )}
               <p>
                 Save voice transcripts, tool data, map changes and filtered
-                frames locally. No raw audio. Realtime input transcription may
-                cost extra until the call ends. Thread agents can read
-                recordings.
+                frames locally on this map. No raw audio. Realtime input
+                transcription may cost extra until the call ends. Recording is
+                off by default. Any thread linked to this map, and its agents
+                through the CLI, can read saved recordings and PNG frames.
               </p>
               {!active && (
                 <Button

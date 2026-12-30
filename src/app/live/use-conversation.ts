@@ -41,13 +41,13 @@ function taskStatus({
   return { run, title, status, outcome, materialId, targets };
 }
 
-function endpoint(id: string, choice: Choice) {
+function endpoint(id: string, choice: Choice, thread: string) {
   const url = new URL(
     "/api/v1/plugins/" + encodeURIComponent(id) + "/http/conversation",
     location.href,
   );
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  url.search = new URLSearchParams(choice).toString();
+  url.search = new URLSearchParams({ ...choice, thread }).toString();
   return url.href;
 }
 
@@ -59,10 +59,17 @@ type Call = {
   canvas?: CanvasChannel;
 };
 
-export function useConversation(visible: boolean, board: string, trace: Trace) {
+export function useConversation(
+  visible: boolean,
+  thread: string,
+  board: string,
+  trace: Trace,
+) {
   const rpc = useRpc<typeof rpcContract>();
   const pluginId = experimental_usePluginId();
   const current = useRef<Call | null>(null);
+  const boardRef = useRef(board);
+  boardRef.current = board;
   const level = useRef(0);
   const [canvas, setCanvas] = useState<CanvasChannel>();
   const [commandIds, setCommandIds] = useState<string[]>([]);
@@ -141,7 +148,7 @@ export function useConversation(visible: boolean, board: string, trace: Trace) {
       });
       call.audio = audio;
       setPhase("connecting");
-      const ws = new WebSocket(endpoint(pluginId, choice));
+      const ws = new WebSocket(endpoint(pluginId, choice, thread));
       const timeout = setTimeout(
         () => fail("Connection timed out. Check your network."),
         18000,
@@ -250,11 +257,13 @@ export function useConversation(visible: boolean, board: string, trace: Trace) {
                         execute: async (command) => {
                           if (command.action === "memory")
                             return rpc.call("memory", {
-                              board,
+                              thread,
+                              board: boardRef.current,
                               command: command.edit,
                             });
                           const result = await rpc.call("tasks", {
-                            board,
+                            thread,
+                            board: boardRef.current,
                             request: command.request,
                             command: command.edit,
                           });

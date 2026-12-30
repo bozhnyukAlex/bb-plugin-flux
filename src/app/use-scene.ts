@@ -30,6 +30,7 @@ type CommitResult = BoardState & { prior?: Scene };
 
 type SceneOptions = {
   threadId: string;
+  board: string;
   visible: boolean;
   svg: RefObject<SVGSVGElement | null>;
   onSay?: (text: string) => void;
@@ -48,6 +49,7 @@ function pageVisible() {
 
 export function useScene({
   threadId,
+  board: boardId,
   visible,
   svg,
   onSay,
@@ -58,25 +60,38 @@ export function useScene({
   const connection = useRealtimeConnectionState();
   const [scene, setScene] = useState<BoardState>();
   const [enqueue] = useState(createEditQueue);
+  const activeBoard = useRef(boardId);
+  activeBoard.current = boardId;
 
   const accept = useCallback(
-    (next: BoardState) =>
-      setScene((old) => (old && old.rev > next.rev ? old : next)),
+    (next: BoardState, forBoard = activeBoard.current) => {
+      if (activeBoard.current !== forBoard) return;
+      if (next.boardId !== forBoard) return;
+      setScene((old) =>
+        old && old.boardId === next.boardId && old.rev > next.rev ? old : next,
+      );
+    },
     [],
   );
   const read = useCallback(async () => {
-    const result = await rpc.call("read", threadId);
-    accept(result);
+    const requested = boardId;
+    const result = await rpc.call("read", {
+      thread: threadId,
+      board: requested,
+    });
+    accept(result, requested);
     return result;
-  }, [accept, rpc, threadId]);
+  }, [accept, rpc, threadId, boardId]);
   useEffect(() => {
+    setScene((old) => (old && old.boardId !== boardId ? undefined : old));
     if (visible) void read().catch(report);
-  }, [read, visible, connection, report]);
-  useRealtime("change:" + threadId, (event) => {
+  }, [read, visible, connection, report, boardId]);
+  useRealtime("change:" + boardId, (event) => {
     if (!visible) return;
     const info = event as { rev: number; speak: boolean };
     void read().then((next) => {
       if (
+        next.boardId === activeBoard.current &&
         onSay &&
         !document.hidden &&
         info.speak &&
@@ -91,7 +106,7 @@ export function useScene({
   const { data: tickets } = experimental_useRpcQuery({
     contract: captureContract,
     method: "captureQueue",
-    input: threadId,
+    input: { thread: threadId, board: boardId },
     enabled: canCapture,
   });
   // Query refreshes can repeat tickets while a previous PNG is in flight.
@@ -113,12 +128,21 @@ export function useScene({
         } catch (error) {
           report(error);
         }
-        if (!document.hidden && capturing.current.has(ticket))
-          await rpc.call("frame", { threadId, ticket, png });
+        if (
+          !document.hidden &&
+          capturing.current.has(ticket) &&
+          activeBoard.current === boardId
+        )
+          await rpc.call("frame", {
+            thread: threadId,
+            board: boardId,
+            ticket,
+            png,
+          });
       };
       void capture().catch(report);
     }
-  }, [canCapture, tickets, threadId, svg, rpc, report]);
+  }, [canCapture, tickets, threadId, boardId, svg, rpc, report]);
   // Keep the original revision of a drag so it cannot overwrite a concurrent change.
   function send(
     edit: Patch | HistoryStep["direction"],
@@ -154,10 +178,12 @@ export function useScene({
       if (edit === "redo" && !current.canRedo) return current;
       report("");
       const started = performance.now();
+      const requested = boardId;
       const response: CommitResult =
         typeof edit === "string"
           ? await rpc.call("history", {
-              threadId,
+              thread: threadId,
+              board: requested,
               operation,
               edit: {
                 rev: current.rev,
@@ -165,7 +191,14 @@ export function useScene({
                 ...(target ? { target } : {}),
               },
             })
-          : await rpc.call("patch", { threadId, edit, actor, operation });
+          : await rpc.call("patch", {
+              thread: threadId,
+              board: requested,
+              edit,
+              actor,
+              operation,
+            });
+      if (activeBoard.current !== requested) return current;
       const { prior, ...next } = response;
       emit?.("acknowledged", {
         operation,
@@ -173,7 +206,7 @@ export function useScene({
         rev: next.rev,
         durationMs: Math.round(performance.now() - started),
       });
-      accept(next);
+      accept(next, requested);
       return response;
     }
     async function recover(e: unknown) {

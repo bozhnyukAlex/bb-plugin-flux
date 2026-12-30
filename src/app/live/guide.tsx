@@ -73,6 +73,7 @@ export function validate(
 type Options = {
   ink: Ink;
   channel?: CanvasChannel;
+  boardId: string;
   scene: Scene;
   widgets: ReturnType<typeof useWidgets>;
   camera: ReturnType<typeof useCamera>;
@@ -87,6 +88,7 @@ type Options = {
 export function useGuide({
   ink,
   channel,
+  boardId,
   scene,
   widgets,
   camera,
@@ -146,8 +148,8 @@ export function useGuide({
     const { cancelCamera } = camera;
     if (!data) {
       channel.bind({
-        key: "unavailable",
-        context: { available: false },
+        key: boardId + ":unavailable",
+        context: { available: false, boardId },
         details: () => ({}),
         cancelCamera,
         pause: () => {},
@@ -161,10 +163,11 @@ export function useGuide({
     const { nodes, links, children, path, cases } = data;
     const selection = selected && nodes.has(selected) ? selected : undefined;
     channel.bind({
-      key: data.key,
+      key: boardId + ":" + data.key,
       title: (id) =>
         nodes.get(id)?.title ?? ink.visible.find((a) => a.id === id)?.title,
       context: {
+        boardId,
         selected: selection ?? null,
         selectedDrawing: ink.panel?.focus ?? null,
         level: level.id ?? null,

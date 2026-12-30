@@ -32,6 +32,7 @@ type Props = {
   fitRequest: number;
   covered: boolean;
   threadId: string;
+  boardId: string;
   visibleTab: boolean;
   s: Scene;
   level: Level;
@@ -54,6 +55,7 @@ export function MapView({
   fitRequest,
   covered,
   threadId,
+  boardId,
   visibleTab,
   s,
   level,
@@ -110,6 +112,7 @@ export function MapView({
   const guide = useGuide({
     ink,
     channel,
+    boardId,
     scene: s,
     widgets,
     camera,

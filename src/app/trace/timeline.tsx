@@ -46,9 +46,11 @@ const label = (row: TraceRow) =>
   row.name.replace(".", " · ").replace(/([a-z])([A-Z])/g, "$1 $2");
 
 export function Timeline({
+  thread,
   board,
   session,
 }: {
+  thread: string;
   board: string;
   session: TraceSession;
 }) {
@@ -66,6 +68,7 @@ export function Timeline({
       const list: TraceRow[] = [];
       while (!disposed) {
         const page = await rpc.call("trace", {
+          thread,
           board,
           session: id,
           after: list.length,
@@ -85,7 +88,7 @@ export function Timeline({
     return () => {
       disposed = true;
     };
-  }, [rpc, board, id, refresh, session.ended]);
+  }, [rpc, thread, board, id, refresh, session.ended]);
   const term = query.trim().toLowerCase();
   const matches = rows.filter(
     (r) =>
@@ -203,6 +206,7 @@ export function Timeline({
             </header>
             <Inspector
               key={row.seq}
+              thread={thread}
               board={board}
               session={id}
               rows={rows}
@@ -217,12 +221,14 @@ export function Timeline({
 }
 
 function Inspector({
+  thread,
   board,
   session,
   rows,
   row,
   jump,
 }: {
+  thread: string;
   board: string;
   session: string;
   rows: TraceRow[];
@@ -236,7 +242,7 @@ function Inspector({
   const [selected, choose] = useState<number>();
   useEffect(() => {
     let disposed = false;
-    void rpc.call("traceEvent", { board, session, seq: row.seq }).then(
+    void rpc.call("traceEvent", { thread, board, session, seq: row.seq }).then(
       (d) => {
         if (!disposed) set(d);
       },
@@ -247,7 +253,7 @@ function Inspector({
     return () => {
       disposed = true;
     };
-  }, [board, session, row.seq, rpc]);
+  }, [thread, board, session, row.seq, rpc]);
   const [job, setJob] = useState<string>();
   const call =
     row.callId ??
@@ -318,7 +324,7 @@ function Inspector({
             size="sm"
             variant="outline"
             onClick={() =>
-              void rpc.call("traceRun", { board, session, run }).then(
+              void rpc.call("traceRun", { thread, board, session, run }).then(
                 (info) => setJob(JSON.stringify(info, null, 2)),
                 () => setJob("Run unavailable"),
               )
@@ -347,6 +353,7 @@ function Inspector({
       {picture && (
         <Frame
           key={picture.ref!.seq}
+          thread={thread}
           board={board}
           session={session}
           seq={picture.ref!.seq}
@@ -379,10 +386,12 @@ function Inspector({
 }
 
 function Frame({
+  thread,
   board,
   session,
   seq,
 }: {
+  thread: string;
   board: string;
   session: string;
   seq: number;
@@ -392,7 +401,7 @@ function Frame({
   const [large, zoom] = useState(false);
   useEffect(() => {
     let disposed = false;
-    void rpc.call("traceImage", { board, session, seq }).then(
+    void rpc.call("traceImage", { thread, board, session, seq }).then(
       (p) => {
         if (!disposed) set(p);
       },
@@ -403,7 +412,7 @@ function Frame({
     return () => {
       disposed = true;
     };
-  }, [board, rpc, session, seq]);
+  }, [thread, board, rpc, session, seq]);
   return png ? (
     <div className="flux-frame">
       <button

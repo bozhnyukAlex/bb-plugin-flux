@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Emit } from "../../shared/trace";
 import { Button } from "../components/ui/button";
 import { Icon } from "../components/ui/icon";
+import { assertDictationTarget } from "../live/board-switch";
 import { record, type Recording } from "./record";
 import { Waveform } from "./waveform";
 
@@ -20,10 +21,13 @@ const labels = {
 
 export function useVoice(
   threadId: string,
+  board: string,
   visible: boolean,
   report: (error: unknown) => void,
   emit?: Emit,
 ) {
+  const boardRef = useRef(board);
+  boardRef.current = board;
   const sdk = useSdk();
   const current = useRef<AbortController | null>(null);
   const [take, setTake] = useState<(Take & { title: string }) | null>(null);
@@ -64,6 +68,7 @@ export function useVoice(
     const { signal } = controller;
     const operation = crypto.randomUUID();
     const started = performance.now();
+    const sourceBoard = board;
     emit?.("dictation.started", { operation, target: title, context });
     signal.addEventListener(
       "abort",
@@ -88,6 +93,8 @@ export function useVoice(
       const text = result.text.trim();
       if (!text) throw Error("No speech detected. Please try again.");
 
+      if (signal.aborted) throw Error("Dictation cancelled.");
+      assertDictationTarget(boardRef.current, sourceBoard);
       setTake({ title, phase: "sending" });
       emit?.("dictation.transcribed", {
         operation,
@@ -101,7 +108,7 @@ export function useVoice(
           { type: "text", text, mentions: [] },
           {
             type: "text",
-            text: context,
+            text: context + " Target map ID: " + sourceBoard + ".",
             visibility: "agent-only",
             mentions: [],
           },

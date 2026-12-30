@@ -230,6 +230,7 @@ export class CanvasChannel {
     }
     this.seen.add(id);
     let text: string, image: string | undefined, advanced: number | undefined;
+    const startKey = this.view?.key;
     try {
       if (!this.view || version !== this.version)
         throw Error("Stale action. Inspect the new view.");
@@ -243,6 +244,8 @@ export class CanvasChannel {
         if (!this.work) throw Error("Memory disabled.");
         const data = await this.work.execute(command);
         if (this.closed) return;
+        if (this.view?.key !== startKey)
+          throw Error("Map changed. Inspect the new view.");
         if (
           command.edit.action === "read" &&
           command.edit.id &&
@@ -270,6 +273,8 @@ export class CanvasChannel {
           : undefined;
       const positions = placement ? await placement : undefined;
       if (this.closed) return;
+      if (this.view?.key !== startKey)
+        throw Error("Map changed. Inspect the new view.");
       if (
         version !== this.version ||
         sceneRevision !== this.view.context.sceneRevision
@@ -278,6 +283,8 @@ export class CanvasChannel {
       const operation = this.view.run(command, positions, id);
       const result = operation instanceof Promise ? await operation : operation;
       if (this.closed) return;
+      if (this.view?.key !== startKey)
+        throw Error("Map changed. Inspect the new view.");
       if (result.commit) {
         const committed = await new Promise<boolean>((finish) => {
           this.commits.set(id, finish);

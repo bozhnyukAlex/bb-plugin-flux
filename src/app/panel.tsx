@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { rpcContract } from "../server";
 import type { HistoryStep } from "../server/history";
+import type { BoardInfo } from "../shared/boards";
 import { planEdit } from "../shared/edit";
 import { demo } from "../shared/examples/demo";
 import { layoutPlan } from "../shared/layout/plan";
@@ -17,6 +18,7 @@ import { Tool } from "./components/tool";
 import { Button } from "./components/ui/button";
 import { Icon } from "./components/ui/icon";
 import { NodeGallery } from "./gallery";
+import { switchPanelBoard } from "./live/board-switch";
 import { ConversationDock } from "./live/dock";
 import { useConversation } from "./live/use-conversation";
 import { Sessions } from "./trace/sessions";
@@ -27,14 +29,36 @@ import { useVoice, VoiceControls } from "./voice/voice";
 import { useWidgets } from "./widgets/use-widgets";
 import { useWork } from "./work";
 
-function Board({ threadId }: { threadId: string }) {
+type BoardProps = {
+  threadId: string;
+  board: string;
+  maps: BoardInfo[];
+  trace: ReturnType<typeof useTrace>;
+  call: ReturnType<typeof useConversation>;
+  visible: boolean;
+  switchBoard: (board: string) => Promise<void>;
+  newBoard: () => Promise<void>;
+  renameBoard: (name: string) => Promise<void>;
+};
+
+function Board({
+  threadId,
+  board,
+  maps,
+  trace,
+  call,
+  visible,
+  switchBoard,
+  newBoard,
+  renameBoard,
+}: BoardProps) {
   const isMac = navigator.platform.startsWith("Mac");
-  const visible = experimental_useTabVisible();
   const [error, setError] = useState("");
   const [selected, select] = useState<string>();
   const [level, setLevel] = useState<Level>({});
   const [sample, choose] = useState<Template>();
   const [fitRequest, fitAll] = useState(0);
+  const [renaming, setRenaming] = useState<string>();
   const [play, setPlay] = useState(
     () => !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
   );
@@ -44,12 +68,12 @@ function Board({ threadId }: { threadId: string }) {
     (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
     [],
   );
-  const trace = useTrace(threadId, report);
-  const call = useConversation(visible, threadId, trace);
+  const currentMap = maps.find((m) => m.id === board);
   const speech = useSpeech(report, trace.emit);
-  const voice = useVoice(threadId, visible, report, trace.emit);
+  const voice = useVoice(threadId, board, visible, report, trace.emit);
   const { scene, connected, send } = useScene({
     threadId,
+    board,
     visible,
     svg,
     emit: trace.emit,
@@ -92,7 +116,8 @@ function Board({ threadId }: { threadId: string }) {
     level: level.id,
     send,
     revert: (rev) => send("undo", "user", rev),
-    board: threadId,
+    thread: threadId,
+    board,
     visible,
     channel: call.canvas,
     focus: active?.id,
@@ -150,8 +175,8 @@ function Board({ threadId }: { threadId: string }) {
         ? `The target node ID is ${subject.id}.`
         : "The user is at the top level of the map.";
     void voice.start(
-      sample?.title ?? subject?.title ?? "Flux",
-      `Dictation from the current Flux canvas. Use the Flux skill. ${target} Include a short English summary in the scene's say field for local speech unless the user requested no writes.`,
+      sample?.title ?? subject?.title ?? (currentMap?.name || "Flux"),
+      `Dictation from the current Flux canvas. Use the Flux skill. The target map ID is ${board}. ${target} Include a short English summary in the scene's say field for local speech unless the user requested no writes.`,
       sample
         ? () => choose((current) => (current === sample ? undefined : current))
         : undefined,
@@ -207,15 +232,34 @@ function Board({ threadId }: { threadId: string }) {
           )
         )}
         <div className="flux-heading">
-          <strong>
-            {sample
-              ? "Library"
-              : parent
-                ? parent.title +
-                  " · " +
-                  (tables ? "ER diagram" : children.length)
-                : (scene?.title ?? "Flux")}
-          </strong>
+          {renaming !== undefined ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const name = renaming.trim();
+                if (!name) return;
+                setRenaming(undefined);
+                void renameBoard(name).catch(report);
+              }}
+            >
+              <input
+                aria-label="Map name"
+                value={renaming}
+                onChange={(e) => setRenaming(e.currentTarget.value)}
+                onBlur={() => setRenaming(undefined)}
+              />
+            </form>
+          ) : (
+            <strong>
+              {sample
+                ? "Library"
+                : parent
+                  ? parent.title +
+                    " · " +
+                    (tables ? "ER diagram" : children.length)
+                  : (currentMap?.name ?? scene?.title ?? "Flux")}
+            </strong>
+          )}
           <small>
             {sample
               ? sample.category + " · " + sample.title
@@ -224,6 +268,38 @@ function Board({ threadId }: { threadId: string }) {
                 : "Connecting to BB…"}
           </small>
         </div>
+        {!sample && (
+          <select
+            className="flux-maps"
+            aria-label="Choose map"
+            value={board}
+            onChange={(e) => {
+              const next = e.currentTarget.value;
+              if (next && next !== board) void switchBoard(next).catch(report);
+            }}
+          >
+            {maps.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.name}
+                {m.archived ? " (archived)" : ""}
+              </option>
+            ))}
+          </select>
+        )}
+        {!sample && (
+          <>
+            <Tool
+              icon="Edit"
+              title="Rename map"
+              action={() => setRenaming(currentMap?.name ?? "")}
+            />
+            <Tool
+              icon="Plus"
+              title="New map"
+              action={() => void newBoard().catch(report)}
+            />
+          </>
+        )}
         <Sessions trace={trace} calling={call.active} />
         {!sample && (
           <>
@@ -291,6 +367,7 @@ function Board({ threadId }: { threadId: string }) {
             covered={!!sample}
             ink={ink}
             threadId={threadId}
+            boardId={board}
             visibleTab={visible}
             key={level.id ?? ""}
             level={level}
@@ -411,27 +488,123 @@ function Board({ threadId }: { threadId: string }) {
     </div>
   );
 }
+
+function Chooser({
+  maps,
+  error,
+  open,
+  create,
+}: {
+  maps: BoardInfo[];
+  error: string;
+  open: (board: string) => Promise<void>;
+  create: () => Promise<void>;
+}) {
+  return (
+    <div className="flux-root" role="region" aria-label="Flux">
+      <div className="flux-start">
+        <Icon name="Layers" />
+        <strong>Choose or create a map in Flux</strong>
+        <span>
+          {maps.length
+            ? "Select a map from this project to see its content and start writing."
+            : "This project has no maps yet. Create the first one to start."}
+        </span>
+        {maps.map((m) => (
+          <Button
+            key={m.id}
+            variant="outline"
+            aria-label={"Open map " + m.name}
+            onClick={() => void open(m.id).catch(() => {})}
+          >
+            {m.name}
+            {m.archived ? " (archived)" : ""} · {m.id}
+          </Button>
+        ))}
+        <Button variant="outline" onClick={() => void create().catch(() => {})}>
+          New map
+        </Button>
+        {error && <span role="alert">{error}</span>}
+      </div>
+    </div>
+  );
+}
+
 export default function Panel({ threadId }: { threadId: string }) {
   return <Source key={threadId} threadId={threadId} />;
 }
 function Source({ threadId }: { threadId: string }) {
   const rpc = useRpc<typeof rpcContract>();
-  const [board, setBoard] = useState<string>();
+  const visible = experimental_useTabVisible();
+  const [board, setBoard] = useState<string | null>();
+  const [maps, setMaps] = useState<BoardInfo[]>([]);
   const [error, fail] = useState("");
+  const report = useCallback(
+    (e: unknown) => fail(e instanceof Error ? e.message : String(e)),
+    [],
+  );
+  const trace = useTrace(threadId, board ?? "", report);
+  const call = useConversation(visible, threadId, board ?? "", trace);
+  const refreshMaps = useCallback(async () => {
+    const list = await rpc.call("boards", threadId);
+    setMaps(list);
+    return list;
+  }, [rpc, threadId]);
   useEffect(() => {
     let current = true;
-    rpc.call("boardFor", threadId).then(
-      (id) => {
-        if (current) setBoard(id);
+    Promise.all([rpc.call("boardFor", threadId), refreshMaps()]).then(
+      ([selected]) => {
+        if (current) setBoard(selected);
       },
       (e) => {
-        if (current) fail(String(e));
+        if (current) report(e);
       },
     );
     return () => {
       current = false;
     };
-  }, [rpc, threadId]);
-  if (error) return <div role="alert">{error}</div>;
-  return board ? <Board threadId={board} /> : null;
+  }, [rpc, threadId, refreshMaps, report]);
+  async function switchBoard(next: string) {
+    if (next === board) return;
+    fail("");
+    await switchPanelBoard({
+      stopOwn: trace.stopOwn,
+      open: () => rpc.call("openBoard", { thread: threadId, board: next }),
+      apply: () => setBoard(next),
+    });
+    await refreshMaps();
+  }
+  async function newBoard() {
+    fail("");
+    await switchPanelBoard({
+      stopOwn: trace.stopOwn,
+      open: () => rpc.call("createBoard", { thread: threadId }),
+      apply: (created) => setBoard(created.id),
+    });
+    await refreshMaps();
+  }
+  async function renameBoard(name: string) {
+    if (!board) return;
+    await rpc.call("renameBoard", { thread: threadId, board, name });
+    await refreshMaps();
+  }
+  if (board === undefined) return null;
+  if (board === null)
+    return (
+      <Chooser maps={maps} error={error} open={switchBoard} create={newBoard} />
+    );
+  return (
+    <Board
+      key={board}
+      threadId={threadId}
+      board={board}
+      maps={maps}
+      trace={trace}
+      call={call}
+      visible={visible}
+      switchBoard={switchBoard}
+      newBoard={newBoard}
+      renameBoard={renameBoard}
+    />
+  );
 }
