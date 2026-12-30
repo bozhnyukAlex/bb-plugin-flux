@@ -72,6 +72,9 @@ test.each([24, 80])(
       for (let offset = 5; offset <= 175; offset += 5) {
         byId.set(id, { ...n, x: n.x + offset, y: n.y + offset });
         const next = routeGraph(byId, links, initial);
+        // A release recomputes from the persisted scene. The preview must
+        // agree down to every bend, anchor, label and blocked-port warning.
+        expect(next.routes).toEqual(routeGraph(byId, links).routes);
         const changed = links.filter(
           (l) => initial.routes.get(l.id) !== next.routes.get(l.id),
         );

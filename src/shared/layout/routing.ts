@@ -11,7 +11,7 @@ import {
   rowY,
   simplify,
 } from "./geometry";
-import { improveRoutes } from "./optimize";
+import { improveRoutes, type Selections } from "./optimize";
 export { intersects } from "./geometry";
 
 type Label = Box & { lines: string[] };
@@ -106,6 +106,39 @@ function ports(nodes: Map<string, Item>, links: Link[]) {
   return result;
 }
 
+type Region = { min: Point; max: Point };
+function region(s: Port, t: Port): Region {
+  const points = [s, t, s.exit, t.exit];
+  const axis = (f: (...n: number[]) => number) => ({
+    x: f(...points.map((p) => p.x)),
+    y: f(...points.map((p) => p.y)),
+  });
+  return { min: axis(Math.min), max: axis(Math.max) };
+}
+
+// Only obstacles reachable by the search can supply grid axes. Otherwise
+// even a distant edit aligned on one axis could change an unrelated detour.
+// Grow until every corridor around the included boxes is clear of the rest.
+function gridBoxes({ min, max }: Region, boxes: Box[]) {
+  const local = new Set<Box>();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const box of boxes) {
+      if (local.has(box) || !intersects(min, max, box, 10)) continue;
+      local.add(box);
+      const w = box.width / 2 + 12,
+        h = box.height / 2 + 12;
+      min.x = Math.min(min.x, box.x - w);
+      max.x = Math.max(max.x, box.x + w);
+      min.y = Math.min(min.y, box.y - h);
+      max.y = Math.max(max.y, box.y + h);
+      changed = true;
+    }
+  }
+  return [...local];
+}
+
 // Search the visibility grid by number of bends. Expanding one state sweeps
 // an entire unobstructed row or column. The axes only contain actual obstacle
 // boundaries and endpoint coordinates, independent of world size and zoom.
@@ -115,6 +148,7 @@ function pathBetween(
   boxes: Box[],
   horizontal: boolean,
   lane: number,
+  area: Region,
 ) {
   const clear = (a: Point, b: Point) =>
     !boxes.some((r) => intersects(a, b, r, 10));
@@ -134,9 +168,10 @@ function pathBetween(
   const down = [s, { x: s.x, y: mid.y }, { x: t.x, y: mid.y }, t];
   for (const line of horizontal ? [across, down] : [down, across])
     if (line.every((p, i) => !i || clear(line[i - 1], p))) return line;
+  const local = gridBoxes(area, boxes);
   const axes = (key: "x" | "y") => {
     const values = new Set([s[key], t[key]]);
-    for (const r of boxes) {
+    for (const r of local) {
       const d = (key === "x" ? r.width : r.height) / 2 + 12;
       values.add(r[key] - d);
       values.add(r[key] + d);
@@ -216,7 +251,13 @@ function anchor(points: Point[]) {
   return points[0];
 }
 
-function connect(s: Port, t: Port, boxes: Obstacle[], l: Link): Route {
+function connect(
+  s: Port,
+  t: Port,
+  boxes: Obstacle[],
+  l: Link,
+  area: Region,
+): Route {
   const { x, y } = s,
     end = { x: t.x, y: t.y };
   const outside = boxes.filter((b) => b.id !== l.from && b.id !== l.to);
@@ -232,6 +273,7 @@ function connect(s: Port, t: Port, boxes: Obstacle[], l: Link): Route {
         boxes,
         s.horizontal,
         (s.offset + t.offset) / 2,
+        area,
       );
   if (!line)
     return {
@@ -259,9 +301,12 @@ function labelFor(
   routes: Routes,
 ): Label {
   const size = labelSize(text);
-  const available = (b: Box) =>
-    !boxes.some((r) => overlaps(r, b, 6)) &&
-    ![...routes.values()].some((r) => r !== edge && hits(r.points, b, 4));
+  const available = (b: Box) => {
+    for (const r of boxes) if (overlaps(r, b, 6)) return false;
+    for (const r of routes.values())
+      if (r !== edge && r.path && hits(r.points, b, 4)) return false;
+    return true;
+  };
   const candidates = [{ x: edge.x, y: edge.y }];
   for (let i = 1; i < edge.points.length; i++) {
     const a = edge.points[i - 1],
@@ -295,15 +340,25 @@ function labelFor(
 export type Network = {
   routes: Routes;
   boxes: Obstacle[];
-  keys: Map<string, string>;
+  base: Map<string, { key: string; area: Region; edge: Route }>;
+  selections: Selections;
 };
+function byId(a: { id: string }, b: { id: string }) {
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
 export function routeGraph(
   nodes: Map<string, Item>,
   edges: Link[],
   previous?: Network,
 ): Network {
-  const links = edges.filter((l) => nodes.has(l.from) && nodes.has(l.to));
-  const boxes = [...nodes.values()].map((n) => ({ id: n.id, ...bounds(n) }));
+  // Both selection and label priority must survive undo and restoration
+  // of deleted links, which can change their insertion order.
+  const links = edges
+    .filter((l) => nodes.has(l.from) && nodes.has(l.to))
+    .sort(byId);
+  const boxes = [...nodes.values()]
+    .map((n) => ({ id: n.id, ...bounds(n) }))
+    .sort(byId);
   const old = new Map(previous?.boxes.map((b) => [b.id, b]));
   const dirty: Box[] = [];
   for (const box of boxes) {
@@ -322,43 +377,55 @@ export function routeGraph(
   dirty.push(...old.values());
   const ends = ports(nodes, links),
     routes: Routes = new Map(),
-    keys = new Map<string, string>();
+    base: Network["base"] = new Map();
   for (const l of links) {
     const s = ends.get(l.from + ":" + l.id)!,
       t = ends.get(l.to + ":" + l.id)!;
-    const key = JSON.stringify([s, t, l.label]);
-    keys.set(l.id, key);
-    const old = previous?.routes.get(l.id);
-    const keep =
-      old &&
-      !old.warning &&
-      key === previous!.keys.get(l.id) &&
-      !dirty.some(
-        (b) =>
-          hits(old.points, b, 14) || (old.label && overlaps(old.label, b, 8)),
-      );
-    routes.set(l.id, keep ? old : connect(s, t, boxes, l));
+    const key = JSON.stringify([l.from, l.to, s, t, l.label]);
+    const prior = previous?.base.get(l.id);
+    // Reuse only the initial search. An optimized line may stay clear long
+    // after the obstacle or neighboring line that caused the detour is gone.
+    if (
+      prior?.key === key &&
+      !dirty.some((b) => intersects(prior.area.min, prior.area.max, b, 10))
+    ) {
+      base.set(l.id, prior);
+      routes.set(l.id, prior.edge);
+    } else {
+      const area = region(s, t),
+        edge = connect(s, t, boxes, l, area);
+      base.set(l.id, { key, area, edge });
+      routes.set(l.id, edge);
+    }
   }
-  for (const [id, points] of improveRoutes(links, routes, boxes)) {
+  const { changes, selections } = improveRoutes(
+    links,
+    routes,
+    boxes,
+    previous?.selections,
+    dirty,
+  );
+  for (const [id, points] of changes) {
     routes.set(id, polyline(points, routes.get(id)!.exits!));
   }
+  // Always take the first available label site, including newly vacated
+  // space. Preserve identity only after resolving the canonical geometry.
   const occupied: Box[] = [...boxes];
   for (const l of links) {
     const edge = routes.get(l.id)!;
     const text = edge.warning ? "⚠ " + (l.label || l.id) : l.label;
-    if (!text) continue;
-    const cached = edge.label;
+    const label = text ? labelFor(edge, text, occupied, routes) : undefined;
+    if (label) occupied.push(label);
+    const cached = previous?.routes.get(l.id);
     if (
       cached &&
-      !occupied.some((r) => overlaps(r, cached, 6)) &&
-      ![...routes.values()].some((r) => r !== edge && hits(r.points, cached, 4))
+      previous!.base.get(l.id)?.key === base.get(l.id)!.key &&
+      cached.path === edge.path &&
+      cached.label?.x === label?.x &&
+      cached.label?.y === label?.y
     )
-      occupied.push(cached);
-    else {
-      const label = labelFor(edge, text, occupied, routes);
-      routes.set(l.id, { ...edge, label });
-      occupied.push(label);
-    }
+      routes.set(l.id, cached);
+    else if (label) routes.set(l.id, { ...edge, label });
   }
-  return { routes, boxes, keys };
+  return { routes, boxes, base, selections };
 }

@@ -1,5 +1,5 @@
 import { experimental_useTabVisible, useRpc } from "@get-bb/plugin-sdk/app";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { rpcContract } from "../server";
 import type { HistoryStep } from "../server/history";
@@ -63,7 +63,10 @@ function Board({ threadId }: { threadId: string }) {
 
   const rpc = useRpc<typeof rpcContract>();
   const base = scene ?? empty;
-  const view = mapView(base, level.id, widgets);
+  const view = useMemo(
+    () => mapView(base, level.id, widgets),
+    [base, level.id, widgets],
+  );
   const ink = useAnnotations(
     base,
     level.id ?? "",

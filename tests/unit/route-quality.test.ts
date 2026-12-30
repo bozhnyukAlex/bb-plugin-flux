@@ -105,7 +105,7 @@ test("two shared detours can both shorten while retaining their fixed ports and 
     { x: 30, y: 48, width: 60, height: 24 },
     { x: 170, y: 48, width: 60, height: 24 },
   ];
-  const changed = improveRoutes(links, routes, boxes);
+  const { changes: changed } = improveRoutes(links, routes, boxes);
   expect(changed.size).toBe(2);
   for (const [id, path] of changed) {
     expect(path).toHaveLength(4);

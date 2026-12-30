@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 
 import { diagnose } from "../../src/shared/layout/diagnostics";
 import { reviewEdit, reviewLayout } from "../../src/shared/layout/review";
+import { routeGraph } from "../../src/shared/layout/routing";
 import { presentation } from "../../src/shared/presentation";
 import {
   apply,
@@ -153,6 +154,62 @@ test("Flux architecture investigation separates both merged paths without moving
   });
 });
 
+test("dragging in one area keeps the other area's detours, anchors and labels through undo and reload", () => {
+  function area(prefix: string, dy: number) {
+    const nodes = [
+      card("a", 0, 0),
+      card("b", 750, 280),
+      card("obstacle", 380, 140),
+      card("c", 0, 280),
+      card("d", 750, 0),
+    ];
+    return {
+      nodes: nodes.map((n) => ({ ...n, id: prefix + n.id, y: n.y + dy })),
+      links: edges("read:a:b write:c:d back:b:a").map((l) => ({
+        id: prefix + l.id,
+        from: prefix + l.from,
+        to: prefix + l.to,
+        label: "Длинная подпись для " + l.id,
+      })),
+    };
+  }
+  const auth = area("auth", 0),
+    cache = area("cache", 2000);
+  const scene = {
+    ...empty,
+    nodes: [...auth.nodes, ...cache.nodes],
+    links: [...auth.links, ...cache.links],
+  };
+  const original = mapView(scene, undefined);
+  const moved = apply(scene, {
+    rev: 0,
+    move: [{ id: "authobstacle", x: 450, y: 560 }],
+  });
+  const dragged = routeGraph(
+    new Map(moved.nodes.map((n) => [n.id, n])),
+    moved.links,
+    original.network,
+  );
+  expect(dragged.routes).not.toEqual(original.network.routes);
+  for (const { id } of cache.links)
+    expect(dragged.routes.get(id)).toBe(original.network.routes.get(id));
+  const reloaded = mapView(
+    {
+      ...moved,
+      nodes: [...moved.nodes].reverse(),
+      links: [...moved.links].reverse(),
+    },
+    undefined,
+  );
+  expect(dragged.routes).toEqual(reloaded.network.routes);
+  for (const { id, x, y } of reloaded.describe().links)
+    expect(dragged.routes.get(id)).toMatchObject({ x, y });
+  const restored = routeGraph(original.nodes, scene.links, dragged);
+  expect(restored.routes).toEqual(original.network.routes);
+  expect(routeGraph(reloaded.nodes, moved.links, restored).routes).toEqual(
+    dragged.routes,
+  );
+});
 function paths() {
   const view = mapView(
     {
