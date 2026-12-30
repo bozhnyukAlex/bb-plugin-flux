@@ -1867,3 +1867,187 @@ test("a late delivered older Open cannot beat a newer Open choice", async () => 
     await host.harness.lifecycle.dispose();
   }
 });
+
+test("a delayed initial registration keeps the older creation order", async () => {
+  const host = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk(),
+  });
+  plugin(host.bb);
+  const rpc = host.harness.behavior.callRpc;
+  try {
+    const A = await createMap(host.harness, "t1", "A");
+    const B = await createMap(host.harness, "t3", "B");
+    let holdFirst = true;
+    let arrived!: () => void;
+    const held = new Promise<void>((resolve) => {
+      arrived = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let done!: () => void;
+    const settled = new Promise<void>((resolve) => {
+      done = resolve;
+    });
+    hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
+      if (method === "boardState" && holdFirst) {
+        holdFirst = false;
+        arrived();
+        await gate;
+        const result = await rpc(method, input);
+        done();
+        return result;
+      }
+      return rpc(method, input);
+    });
+    const report = () => {};
+    const stopRef = { current: async () => {} };
+    function OldPanel() {
+      usePanelBoards(
+        "t1",
+        hoisted.rpc as unknown as Parameters<typeof usePanelBoards>[1],
+        report,
+        stopRef,
+      );
+      return null;
+    }
+    const oldView = await mount(createElement(OldPanel));
+    await held;
+    await oldView.cleanup();
+    let state: ReturnType<typeof usePanelBoards> | undefined;
+    function NewPanel() {
+      state = usePanelBoards(
+        "t1",
+        hoisted.rpc as unknown as Parameters<typeof usePanelBoards>[1],
+        report,
+        stopRef,
+      );
+      return null;
+    }
+    const newView = await mount(createElement(NewPanel));
+    await vi.waitFor(() => expect(state?.board).toBe(A.id));
+    await vi.waitFor(() => expect(state?.maps).toHaveLength(2));
+    release();
+    await settled;
+    await act(async () => {
+      await state!.switchBoard(B.id);
+    });
+    expect(state?.board).toBe(B.id);
+    expect(await rpc("boardFor", "t1")).toBe(B.id);
+    await act(async () => {
+      await state!.newBoard();
+    });
+    const created = state!.board!;
+    expect(created).not.toBe(B.id);
+    expect(await rpc("boardFor", "t1")).toBe(created);
+    const listed = (await rpc("boardState", {
+      thread: "t1",
+      panel: "44444444-4444-4444-8444-444444444444",
+    })) as {
+      board: string | null;
+      boards: { id: string; selected: boolean }[];
+    };
+    expect(listed.board).toBe(created);
+    expect(listed.boards.find((item) => item.selected)?.id).toBe(created);
+    await newView.cleanup();
+  } finally {
+    await host.harness.lifecycle.dispose();
+  }
+});
+
+test("a next Open rejected before the server still cancels an earlier delayed Open", async () => {
+  let holdGet = false;
+  let getArrived!: () => void;
+  const getHeld = new Promise<void>((resolve) => {
+    getArrived = resolve;
+  });
+  let releaseGet!: () => void;
+  const getGate = new Promise<void>((resolve) => {
+    releaseGet = resolve;
+  });
+  const host = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk({
+      get: async ({ threadId }: { threadId: string }) => {
+        if (threadId === "t1" && holdGet) {
+          holdGet = false;
+          getArrived();
+          await getGate;
+        }
+        return makeThreadResponse({ id: threadId, projectId: "p1" });
+      },
+    }),
+  });
+  plugin(host.bb);
+  const rpc = host.harness.behavior.callRpc;
+  try {
+    const A = await createMap(host.harness, "t1", "A");
+    const B = await createMap(host.harness, "t2", "B");
+    const C = await createMap(host.harness, "t3", "C");
+    await rpc("openBoard", { thread: "t1", board: A.id, generation: 3 });
+    hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
+      const args = input as { board?: string };
+      if (method === "openBoard" && args.board === C.id)
+        throw Error("C lost before server");
+      return rpc(method, input);
+    });
+    const report = () => {};
+    const stopRef = { current: async () => {} };
+    let state: ReturnType<typeof usePanelBoards> | undefined;
+    function App() {
+      state = usePanelBoards(
+        "t1",
+        hoisted.rpc as unknown as Parameters<typeof usePanelBoards>[1],
+        report,
+        stopRef,
+      );
+      return null;
+    }
+    const view = await mount(createElement(App));
+    await vi.waitFor(() => expect(state?.board).toBe(A.id));
+    expect(state?.generation).toBe(3);
+    holdGet = true;
+    let switchB!: Promise<void>;
+    await act(async () => {
+      switchB = state!.switchBoard(B.id);
+    });
+    await getHeld;
+    await act(async () => {
+      await state!.switchBoard(C.id);
+    });
+    expect(state?.board).toBe(A.id);
+    expect(await rpc("boardFor", "t1")).toBe(A.id);
+    releaseGet();
+    await act(async () => {
+      await switchB;
+    });
+    expect(state?.board).toBe(A.id);
+    expect(state?.maps.find((item) => item.selected)?.id).toBe(A.id);
+    expect(await rpc("boardFor", "t1")).toBe(A.id);
+    const trace = (await rpc("startTrace", {
+      thread: "t1",
+      board: A.id,
+      panel: crypto.randomUUID(),
+    })) as { board: string; session: string };
+    expect(trace.board).toBe(A.id);
+    await rpc("stopTrace", {
+      thread: "t1",
+      board: A.id,
+      session: trace.session,
+    });
+    await expect(
+      rpc("startTrace", {
+        thread: "t1",
+        board: B.id,
+        panel: crypto.randomUUID(),
+      }),
+    ).rejects.toThrow(/Select this map/);
+    await view.cleanup();
+  } finally {
+    await host.harness.lifecycle.dispose();
+  }
+});

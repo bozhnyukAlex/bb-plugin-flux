@@ -38,7 +38,7 @@ export const boardMigrations = [
 ];
 
 type Db = ReturnType<BbPluginApi["storage"]["database"]>;
-type LeaseRequest = { panel?: string; lease?: number };
+type PanelRequest = { panel?: string; creation?: number; lease?: number };
 
 const legacyTables = [
   ["scenes", "thread"],
@@ -174,38 +174,62 @@ export function createBoards(
     if (project) bb.realtime.publish("boards:" + project, null);
   };
   const deletions = new Map<string, Promise<void>>();
-  // Panel registration and selection attempts share one synchronous order space:
-  // the newest ticket for a thread owns the right to change its binding.
-  const panels = new Map<string, Map<string, number>>();
+  // Panels are ordered by their client creation sequence; switches share the
+  // same synchronous order before any SDK lookup.
+  type PanelRecord = { lease: number; creation: number };
+  const panels = new Map<string, Map<string, PanelRecord>>();
+  const activePanel = new Map<string, string>();
   const latest = new Map<string, number>();
   const generations = new Map<string, Map<string, number>>();
   let order = 0;
-  function registerPanel(thread: string, panel: string) {
+  let fallbackCreation = 0;
+  function registerPanel(thread: string, panel: string, creation?: number) {
     let byThread = panels.get(thread);
     if (!byThread) {
       byThread = new Map();
       panels.set(thread, byThread);
     }
-    let lease = byThread.get(panel);
-    if (lease === undefined) {
-      lease = ++order;
-      byThread.set(panel, lease);
-      latest.set(thread, lease);
+    const existing = byThread.get(panel);
+    if (existing) return existing.lease;
+    const currentPanel = activePanel.get(thread);
+    const current = currentPanel ? byThread.get(currentPanel) : undefined;
+    const value =
+      creation ?? (current ? current.creation + 1 : ++fallbackCreation);
+    const record = { lease: value, creation: value };
+    byThread.set(panel, record);
+    if (!current || value > current.creation) {
+      activePanel.set(thread, panel);
+      latest.set(thread, ++order);
     }
-    return lease;
+    return record.lease;
   }
   function activeLease(thread: string) {
-    let active = 0;
-    for (const lease of panels.get(thread)?.values() ?? []) {
-      if (lease > active) active = lease;
-    }
-    return active;
+    const panel = activePanel.get(thread);
+    return panel ? (panels.get(thread)?.get(panel)?.lease ?? 0) : 0;
   }
-  function beginAttempt(thread: string, panel?: string, generation?: number) {
+  function noteGeneration(thread: string, panel: string, generation?: number) {
+    if (activePanel.get(thread) !== panel || generation === undefined) return;
+    let byThread = generations.get(thread);
+    if (!byThread) {
+      byThread = new Map();
+      generations.set(thread, byThread);
+    }
+    const previous = byThread.get(panel);
+    if (previous !== undefined && generation <= previous) return;
+    byThread.set(panel, generation);
+    latest.set(thread, ++order);
+  }
+  function beginAttempt(
+    thread: string,
+    panel?: string,
+    generation?: number,
+    creation?: number,
+  ) {
     let lease: number | undefined;
     if (panel) {
-      lease = registerPanel(thread, panel);
-      if (lease !== activeLease(thread)) return { lease, ticket: undefined };
+      lease = registerPanel(thread, panel, creation);
+      if (activePanel.get(thread) !== panel)
+        return { lease, ticket: undefined };
     }
     const key = panel ?? "";
     let byThread = generations.get(thread);
@@ -228,10 +252,10 @@ export function createBoards(
   function currentAttempt(
     thread: string,
     ticket: number | undefined,
-    lease: number | undefined,
+    panel?: string,
   ) {
     if (ticket === undefined || latest.get(thread) !== ticket) return false;
-    if (lease !== undefined && lease !== activeLease(thread)) return false;
+    if (panel && activePanel.get(thread) !== panel) return false;
     return true;
   }
   const activeSwitches = new Map<string, Map<string, number>>();
@@ -407,14 +431,20 @@ export function createBoards(
     await chain;
     return projectRows(p, selectedThread, lease);
   }
-  async function list(thread: string, panel?: string) {
-    const lease = panel ? registerPanel(thread, panel) : undefined;
+  async function list(thread: string, panel?: string, creation?: number) {
+    const lease = panel ? registerPanel(thread, panel, creation) : undefined;
     await chain;
     const p = await project(thread);
     return projectRows(p, thread, lease ?? activeLease(thread));
   }
-  async function panelState(thread: string, panel: string) {
-    const lease = registerPanel(thread, panel);
+  async function panelState(
+    thread: string,
+    panel: string,
+    creation?: number,
+    generation?: number,
+  ) {
+    const lease = registerPanel(thread, panel, creation);
+    noteGeneration(thread, panel, generation);
     await chain;
     const p = await project(thread);
     // Snapshot board, generation, lease and list without another async gap.
@@ -429,14 +459,19 @@ export function createBoards(
     thread: string,
     name?: string,
     generation?: number,
-    request?: LeaseRequest,
+    request?: PanelRequest,
   ) {
-    const { lease, ticket } = beginAttempt(thread, request?.panel, generation);
+    const { lease, ticket } = beginAttempt(
+      thread,
+      request?.panel,
+      generation,
+      request?.creation,
+    );
     beginSwitch(thread, request?.panel);
     try {
       await chain;
       const p = await project(thread);
-      if (!currentAttempt(thread, ticket, lease))
+      if (!currentAttempt(thread, ticket, request?.panel))
         throw Error("Map selection is stale.");
       const existing = db
         .prepare<[string], { generation: number }>(
@@ -471,16 +506,21 @@ export function createBoards(
     thread: string,
     board: string,
     generation?: number,
-    request?: LeaseRequest,
+    request?: PanelRequest,
   ) {
-    const { lease, ticket } = beginAttempt(thread, request?.panel, generation);
+    const { lease, ticket } = beginAttempt(
+      thread,
+      request?.panel,
+      generation,
+      request?.creation,
+    );
     beginSwitch(thread, request?.panel);
     try {
       await chain;
       const p = await project(thread);
       const r = row(board);
       if (!r || r.project !== p) throw Error("Map unavailable.");
-      if (currentAttempt(thread, ticket, lease)) {
+      if (currentAttempt(thread, ticket, request?.panel)) {
         const applied = bind(thread, board, p, generation);
         if (applied) publish(p);
       }

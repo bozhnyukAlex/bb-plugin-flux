@@ -7,13 +7,40 @@ import { switchPanelBoard } from "./board-switch";
 
 type Rpc = ReturnType<typeof useRpc<typeof rpcContract>>;
 
+const panelOrderKey = "flux.panelOrder";
+function nextPanelOrder() {
+  try {
+    const storage =
+      typeof window === "undefined" ? undefined : window.localStorage;
+    if (storage) {
+      const next = Number(storage.getItem(panelOrderKey) ?? "0") + 1;
+      if (Number.isSafeInteger(next) && next > 0) {
+        storage.setItem(panelOrderKey, String(next));
+        return next;
+      }
+    }
+  } catch {
+    // Fall back to the shared in-context counter below.
+  }
+  const scope = globalThis as typeof globalThis & {
+    __fluxPanelOrder?: number;
+  };
+  scope.__fluxPanelOrder = (scope.__fluxPanelOrder ?? 0) + 1;
+  return scope.__fluxPanelOrder;
+}
+
 export function usePanelBoards(
   threadId: string,
   rpc: Rpc,
   report: (error: unknown) => void,
   stopOwnRef: { current: () => Promise<void> },
 ) {
-  const [panel] = useState(() => crypto.randomUUID());
+  const [identity] = useState(() => ({
+    panel: crypto.randomUUID(),
+    creation: nextPanelOrder(),
+  }));
+  const panel = identity.panel;
+  const creation = identity.creation;
   const [generation, setGeneration] = useState(0);
   const generationRef = useRef(0);
   const leaseRef = useRef<number | undefined>(undefined);
@@ -37,7 +64,12 @@ export function usePanelBoards(
   const refreshMaps = useCallback(async () => {
     const request = requestRef.current;
     const state = ++stateRequest.current;
-    const snapshot = await rpc.call("boardState", { thread: threadId, panel });
+    const snapshot = await rpc.call("boardState", {
+      thread: threadId,
+      panel,
+      creation,
+      generation: generationRef.current,
+    });
     if (
       !alive.current ||
       state !== stateRequest.current ||
@@ -49,7 +81,7 @@ export function usePanelBoards(
     setMaps(snapshot.boards);
     setBoard(snapshot.board);
     return snapshot.boards;
-  }, [panel, rpc, threadId, syncGeneration]);
+  }, [creation, panel, rpc, threadId, syncGeneration]);
   function beginSwitch() {
     switches.current++;
     switchingRef.current = true;
@@ -102,6 +134,7 @@ export function usePanelBoards(
             board: next,
             generation: attempt,
             panel,
+            creation,
             ...leasePart(),
           }),
         apply: (selected) => {
@@ -148,6 +181,7 @@ export function usePanelBoards(
             thread: threadId,
             generation: attempt,
             panel,
+            creation,
             ...leasePart(),
           }),
         apply: (created) => {
