@@ -27,7 +27,17 @@ Choose a node kind from `client|service|database|compute|function|class|chart|ta
 
 ## Check the layout
 
-`bb flux read` returns all levels. A snapshot shows only the visible area of the current level. The user can open Flux from the thread header or the **+** menu in the side panel. Keep the tab visible until capture finishes. The command fails immediately if no visible panel is connected. Closing the last panel or cancelling the command stops the wait. When a visual check is needed and the panel is visible, capture a PNG on macOS and inspect it for overlaps and clipping using an image viewer.
+Graph edits report `layout` for the edited level (`null` at the root). `total` includes existing issues. `changes` lists new, worse and resolved ones, even on indirectly rerouted links. An empty list can coexist with old issues. `unavailable` means the geometry was not checked reliably. Never resubmit a saved edit because of it.
+
+For a requested check or a complex tree, use `flux_canvas` with `{"action":"review"}`. Add the active `run` when delegated. It checks all reachable levels in one saved revision with widget defaults. A live voice review uses the current scenario. Pass a parent ID in `level` to check just its branch. The report lists up to 20 issues and flags `truncated` when more remain. Use `inspect` with the reported level and ID in `option` for details.
+
+- Overlaps, blocked routes, paths through nodes and label collisions impair reading. A single ID on a collision can mean an opaque obstacle. Adjust only objects in scope. Prefer a shorter caption, a nested explanation or a relative move of your own new node.
+- `shared_segment` names two links and their coincident length in map units. Check whether their direction is ambiguous. Ordinary `crossings` are informational. Preserve manual positions.
+- `size` describes the starting level. Supply e.g. `viewport: {width: 900, height: 600}` in pixels for an estimated `fitScale`. A small scale alone is inconclusive.
+
+`clear` covers visible graph geometry. It cannot certify font rendering, illustration interiors or the meaning of the diagram. A closed panel does not prevent geometry review. Skip snapshot attempts when the panel is closed.
+
+A snapshot shows only the visible area of the current level. The user can open Flux from the thread header or the **+** menu in the side panel. Keep the tab visible until capture finishes. The command fails immediately if no visible panel is connected. Closing the last panel or cancelling the command stops the wait. When a visual check is needed and the panel is visible, capture a PNG on macOS and inspect it for overlaps and clipping using an image viewer.
 
 ```sh
 set -o pipefail

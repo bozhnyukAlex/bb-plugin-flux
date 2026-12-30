@@ -101,7 +101,9 @@ In both canvas modes, voice updates include task and material counts and a refer
 
 Ask two agents to draw in separate named areas. Their edits appear immediately, including while you talk. An activity badge identifies the agent and its latest step near the objects it changed. Click it to open **Tasks**. Interim sources are available to the voice assistant during the task. Stopping a run keeps its edits and prevents late writes. Undo an individual change in **History**.
 
-BB agents use the same library and layout as voice via native tools. Start with `flux_canvas` (inspect, search, describe), then use `flux_edit_graph`, `flux_update_objects`, `flux_organize`, `flux_draw_vector` or `flux_annotate`. Pass the current revision and, for delegated agents, the run ID. Tools use the saved widget defaults. Your camera, form entries and temporary explanations stay local.
+BB agents use the same library and layout as voice via native tools. Start with `flux_canvas` (inspect, review, search, describe), then use `flux_edit_graph`, `flux_update_objects`, `flux_organize`, `flux_draw_vector` or `flux_annotate`. Pass the current revision and, for delegated agents, the run ID. Tools use the saved widget defaults. Your camera, form entries and temporary explanations stay local.
+
+Graph edits report new, worsened and resolved layout issues without moving objects or adding history entries. `flux_canvas` with `{"action":"review"}` checks the saved graph and all visible child levels even with the panel closed. Add `level` to check one branch. Voice can review the current scenario without navigating. These checks cover nodes, routes and link labels. Geometry reports alone never trigger snapshots.
 
 **New task** starts a dedicated BB thread in the map thread’s environment. **Follow up** sends new instructions to that agent. **Stop** interrupts the selected run. The BB thread keeps working if you close the tray, hang up or switch tabs. Returning to the map restores progress. **Interim** and **Result** open materials from that run. An idle thread without a final publication is marked separately.
 

@@ -129,15 +129,20 @@ export function useAnnotations(
             ],
           }
         : undefined;
+    let prior: Scene | undefined;
     if (patch) {
       apply(scene, patch);
-      if (
-        !(await send(patch, material ? "user" : "voice", undefined, commandId))
-      )
-        throw Error("Map edit failed. Inspect the current map.");
+      const saved = await send(
+        patch,
+        material ? "user" : "voice",
+        undefined,
+        commandId,
+      );
+      if (!saved) throw Error("Map edit failed. Inspect the current map.");
+      prior = saved.prior;
     }
     if (commands.length) replace(result.temporary);
-    return result.groups;
+    return { groups: result.groups, prior };
   }
   function move(a: Annotation, index: number, offset: Point, scale: number) {
     manual();

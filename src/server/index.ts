@@ -8,7 +8,7 @@ import { vectors } from "../shared/examples/vectors";
 import { place } from "../shared/layout/place";
 import { plan, positions } from "../shared/layout/plan";
 import { customId, customTemplate } from "../shared/library/catalog";
-import { type Patch, patch } from "../shared/scene";
+import { type Patch, patch, scene } from "../shared/scene";
 import { voicePreferences } from "../shared/voice-settings";
 import { material, memoryCommand, thread } from "../shared/work";
 import { registerAgentTools } from "./agent-tools";
@@ -48,7 +48,7 @@ export const rpcContract = defineRpcContract({
       edit: patch,
       actor: z.enum(["voice", "user"]).optional(),
     }),
-    output: board,
+    output: board.safeExtend({ prior: scene.optional() }),
   },
   changes: {
     input: z.strictObject({
@@ -213,8 +213,23 @@ export default function plugin(bb: BbPluginApi) {
     changes: async ({ threadId, before }) => changes(threadId, before),
     history: async ({ threadId, edit, operation }) =>
       write(threadId, edit, undefined, "panel", operation),
-    patch: async ({ threadId, edit, actor, operation }) =>
-      write(threadId, edit, { actor: actor ?? "user" }, "panel", operation),
+    patch: async ({ threadId, edit, actor, operation }) => {
+      // Only a rebased voice edit needs the missing baseline on the panel.
+      // Keep it outside the saved scene, broadcasts and diagnostic recording.
+      const prior =
+        actor === "voice" &&
+        (edit.nodes || edit.links || edit.move || edit.drop)
+          ? read(threadId)
+          : undefined;
+      const next = write(
+        threadId,
+        edit,
+        { actor: actor ?? "user" },
+        "panel",
+        operation,
+      );
+      return prior && prior.rev !== edit.rev ? { ...next, prior } : next;
+    },
     captureQueue: async (threadId) => [...(panels.get(threadId)?.keys() ?? [])],
     frame: async ({ threadId, ticket, png }) => {
       const finish = panels.get(threadId)?.get(ticket);

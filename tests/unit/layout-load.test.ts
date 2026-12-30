@@ -2,8 +2,10 @@ import { expect, test } from "vitest";
 
 import { labelSize } from "../../src/shared/layout/geometry";
 import { place } from "../../src/shared/layout/place";
+import { reviewLayout } from "../../src/shared/layout/review";
 import { routeGraph } from "../../src/shared/layout/routing";
-import type { Item, Link } from "../../src/shared/scene";
+import { empty, type Item, type Link } from "../../src/shared/scene";
+import { mapView } from "../../src/shared/view";
 test.each([24, 80])(
   "reroutes a leaf and a busy junction through obstacles on a %i-node graph",
   (count) => {
@@ -44,7 +46,14 @@ test.each([24, 80])(
       ]),
     );
 
-    const initial = routeGraph(byId, links);
+    const scene = { ...empty, nodes: [...byId.values()], links };
+    const view = mapView(scene, undefined);
+    const initial = view.network;
+    const report = reviewLayout(scene, view, { subtree: true });
+    expect.assert(report.status !== "unavailable");
+    expect(report.levels).toBe(1);
+    expect(report.issues.length).toBeLessThanOrEqual(20);
+    expect(report.crossings).toBeGreaterThan(0);
     expect(initial.routes.size).toBe(count === 80 ? 105 : 30);
     expect([...initial.routes.values()].some((r) => r.warning)).toBe(false);
     const degrees = nodes

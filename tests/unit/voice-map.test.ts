@@ -819,3 +819,68 @@ test("interrupting a snapshot drops the frame and distinguishes a changed view f
   });
   channel.close();
 });
+
+test("canvas review reaches the voice trace with its revision and no image permission", async () => {
+  const send = vi.fn(),
+    write = vi.fn(),
+    emit = vi.fn();
+  const bridge = canvasBridge(
+    false,
+    "map",
+    send,
+    write,
+    undefined,
+    true,
+    undefined,
+    emit,
+  );
+  try {
+    bridge.view(1, "{}");
+    bridge.event({ type: "response.created", response: { id: "r" } });
+    const command = { action: "review", targets: ["api"], option: "subtree" };
+    bridge.event({
+      type: "response.output_item.done",
+      response_id: "r",
+      item: {
+        type: "function_call",
+        name: "canvas",
+        call_id: "c",
+        arguments: JSON.stringify(command),
+      },
+    });
+    bridge.event({
+      type: "response.done",
+      response: { id: "r", status: "completed" },
+    });
+    const request = send.mock.calls[0][0];
+    expect(request.command).toEqual(command);
+    const output = {
+      ok: true,
+      sceneRevision: 7,
+      layout: {
+        level: "api",
+        rev: 7,
+        status: "issues",
+        basis: "current",
+        total: 1,
+        issues: [{ kind: "shared_segment", ids: ["a", "b"], length: 23 }],
+      },
+    };
+    bridge.result(request.id, JSON.stringify(output));
+    await Promise.resolve();
+    expect(emit).toHaveBeenCalledWith(
+      "tool.result",
+      expect.objectContaining({
+        callId: "c",
+        id: request.id,
+        rev: 7,
+        output,
+        message: "layout 1",
+      }),
+      "warning",
+      undefined,
+    );
+  } finally {
+    bridge.close();
+  }
+});

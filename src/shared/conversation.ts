@@ -71,6 +71,7 @@ export type Choice = {
 
 export const actions = [
   "inspect",
+  "review",
   "inside",
   "enter",
   "back",

@@ -59,6 +59,34 @@ export function traceArguments(name: string, args: string) {
   }
 }
 
+// Both tool transports retain the structured report in output. Surface only
+// new concerns in the warning filter to avoid repeating known issues on edits.
+export function layoutTrace(result: object) {
+  if (
+    !result ||
+    typeof result !== "object" ||
+    !("layout" in result) ||
+    !result.layout ||
+    typeof result.layout !== "object"
+  )
+    return;
+  const report = result.layout;
+  if (!("total" in report))
+    return { message: "layout unavailable", warning: true };
+  const changes =
+    "changes" in report && Array.isArray(report.changes)
+      ? report.changes
+      : undefined;
+  const warning = changes
+    ? changes.some((c) => c?.change !== "resolved")
+    : Boolean(report.total);
+  const first = changes?.[0];
+  const message = ["layout " + report.total, first?.change, first?.kind]
+    .filter(Boolean)
+    .join(" ");
+  return { message, warning };
+}
+
 function summary(data: object) {
   return Object.entries(data)
     .flatMap(([k, v]) =>

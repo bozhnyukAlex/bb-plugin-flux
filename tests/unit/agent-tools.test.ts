@@ -2,10 +2,11 @@ import {
   createFakePluginHost,
   makeThreadResponse,
 } from "@get-bb/plugin-sdk/testing";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 
 import plugin from "../../src/server";
 import { board } from "../../src/server/history";
+import * as diagnostics from "../../src/shared/layout/diagnostics";
 import { overlaps } from "../../src/shared/layout/geometry";
 import { frameBox, frames } from "../../src/shared/organize";
 import { recording, traceRow } from "../../src/shared/trace";
@@ -211,6 +212,16 @@ test("a worker shares the first path with voice and expands a manually moved nod
       nodes: [{ id: "router", template: "service", title: "Router" }],
     };
     const next = await worker("edit_graph", edit);
+    expect(next.layout).toMatchObject({
+      level: api,
+      status: "clear",
+      basis: "saved",
+    });
+    expect(await worker("canvas", { action: "review" })).toMatchObject({
+      board: map,
+      rev: next.rev,
+      layout: { levels: 2, total: 0 },
+    });
     await worker("publish", {
       final: true,
       entry: {
@@ -347,8 +358,10 @@ test("native calls join the shared board trace by operation and run, including f
           {
             id: "field",
             template: "input",
+            placement: { x: 0, y: 0 },
             inputs: [{ name: "v", value: "private value" }],
           },
+          { id: "cover", template: "service", placement: { x: 0, y: 0 } },
         ],
       },
       "child0",
@@ -394,11 +407,147 @@ test("native calls join the shared board trace by operation and run, including f
       rows.map(({ seq }) => rpc("traceEvent", { ...key, seq })),
     );
     expect(JSON.stringify(data)).not.toContain("private value");
+    expect(data).toContainEqual(
+      expect.objectContaining({
+        name: "bb.toolResult",
+        run,
+        level: "warning",
+        operation: saved.operation,
+        summary: expect.stringContaining("layout 1 new node_overlap"),
+        data: expect.objectContaining({
+          rev: 1,
+          output: expect.objectContaining({
+            layout: expect.objectContaining({ total: 1 }),
+          }),
+        }),
+      }),
+    );
     expect(await rpc("sessions", "child0")).toEqual([]);
     await tool("canvas", { action: "inspect" });
     expect(await rpc("trace", key)).toEqual(rows);
     expect((await read()).rev).toBe(1);
   } finally {
+    await h.lifecycle.dispose();
+  }
+});
+
+test("review is scoped, compact and compares edits to the live revision through hide, undo and deletion", async () => {
+  const { h, tool, read } = setup();
+  const rpc = h.behavior.callRpc;
+  try {
+    const parent = (
+      await tool("edit_graph", {
+        rev: 0,
+        nodes: [{ id: "scope", template: "service", title: "Parent" }],
+      })
+    ).ids[0];
+    const nested = await tool("edit_graph", {
+      rev: 1,
+      level: parent,
+      nodes: ["left", "right"].map((id) => ({
+        id,
+        template: "service",
+        title: "private title",
+        placement: { x: 42, y: 17 },
+      })),
+    });
+    const ids = [...nested.ids].sort();
+    const overlap = { kind: "node_overlap", ids, severity: "error" };
+    expect(nested.layout).toMatchObject({
+      level: parent,
+      rev: 2,
+      total: 1,
+      changes: [{ ...overlap, change: "new" }],
+    });
+    const before = await read();
+    const full = await tool("canvas", { action: "review" });
+    expect(full).toMatchObject({
+      rev: 2,
+      layout: { levels: 2, total: 1, issues: [{ ...overlap, level: parent }] },
+    });
+    expect(JSON.stringify(full)).not.toContain("private title");
+    const scoped = await tool("canvas", {
+      action: "review",
+      level: parent,
+      viewport: { width: 180, height: 240 },
+    });
+    expect(scoped.layout).toMatchObject({
+      basis: "saved",
+      levels: 1,
+      total: 1,
+      fitScale: expect.any(Number),
+    });
+    expect(await read()).toEqual(before);
+    // A worker who started before the other insert must not claim its overlap.
+    const extra = await tool("edit_graph", {
+      rev: 1,
+      level: parent,
+      nodes: [
+        { id: "third", template: "service", placement: { x: 750, y: 0 } },
+      ],
+    });
+    expect(extra.layout).toMatchObject({ rev: 3, total: 1, changes: [] });
+    const hidden = await tool("organize", {
+      rev: 3,
+      level: parent,
+      action: "hide",
+      ids: [ids[0]],
+    });
+    expect(hidden.layout).toMatchObject({
+      total: 0,
+      changes: [{ ...overlap, change: "resolved" }],
+    });
+    await rpc("history", {
+      threadId: map,
+      edit: { rev: 4, direction: "undo" },
+    });
+    expect(await tool("canvas", { action: "review" })).toMatchObject({
+      rev: 5,
+      layout: { total: 1 },
+    });
+    await rpc("patch", {
+      threadId: map,
+      edit: { rev: 5, move: [{ id: ids[1], x: 400, y: 0 }] },
+    });
+    expect(await tool("canvas", { action: "review" })).toMatchObject({
+      rev: 6,
+      layout: { total: 0 },
+    });
+    const removed = await tool("edit_graph", {
+      rev: 6,
+      level: parent,
+      drop: [ids[1]],
+    });
+    expect(removed.layout).toMatchObject({ total: 0, changes: [] });
+    await tool("organize", { rev: 7, action: "hide", ids: [parent] });
+    await expect(
+      tool("canvas", { action: "review", level: parent }),
+    ).rejects.toThrow("visible parent");
+    expect((await tool("canvas", { action: "review" })).layout.levels).toBe(1);
+  } finally {
+    await h.lifecycle.dispose();
+  }
+});
+
+test("failed diagnostics leave a native edit committed exactly once", async () => {
+  const { h, tool, read } = setup();
+  const fail = vi.spyOn(diagnostics, "diagnose").mockImplementationOnce(() => {
+    throw Error("private diagnostic detail");
+  });
+  try {
+    const saved = await tool("edit_graph", {
+      rev: 0,
+      nodes: [{ id: "node", template: "service" }],
+    });
+    expect(saved).toMatchObject({ rev: 1, layout: { status: "unavailable" } });
+    expect(JSON.stringify(saved)).not.toContain("private diagnostic detail");
+    expect((await read()).nodes).toHaveLength(1);
+    expect(await tool("canvas", { action: "review" })).toMatchObject({
+      rev: 1,
+      layout: { status: "clear" },
+    });
+  } finally {
+    fail.mockRestore();
     await h.lifecycle.dispose();
   }
 });

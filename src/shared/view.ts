@@ -131,6 +131,8 @@ export function mapView(
   ]);
   return {
     key,
+    level: parent ?? null,
+    rev: scene.rev,
     network,
     // Occupied geometry stays opaque to voice and cannot be targeted by ID.
     obstacles: network.boxes

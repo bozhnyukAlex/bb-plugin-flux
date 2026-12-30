@@ -5,6 +5,7 @@ import {
   type FromCanvas,
 } from "../../shared/conversation";
 import type { Positions } from "../../shared/layout/plan";
+import type { reviewEdit } from "../../shared/layout/review";
 import type { GraphEdit } from "../../shared/scene";
 import type { Emit } from "../../shared/trace";
 import { memorySource, type Rights, type Workspace } from "../../shared/work";
@@ -16,6 +17,7 @@ type WorkCommand = Extract<
 type Result = {
   info?: object;
   image?: () => Promise<string>;
+  layout?: () => ReturnType<typeof reviewEdit>;
   review?: () => string[];
   commit?: boolean;
   navigate?: boolean;
@@ -291,8 +293,13 @@ export class CanvasChannel {
         result.navigate && version + 1 === this.version
           ? this.version
           : version;
-      const feedback: { warnings?: string[]; reviewError?: string } = {};
+      const feedback: {
+        layout?: ReturnType<typeof reviewEdit>;
+        warnings?: string[];
+        reviewError?: string;
+      } = {};
       try {
+        feedback.layout = result.layout?.();
         if (result.review) {
           if (appliedVersion !== this.version)
             throw Error("View changed before drawing review.");

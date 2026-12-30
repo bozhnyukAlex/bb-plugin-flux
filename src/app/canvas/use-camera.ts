@@ -180,6 +180,7 @@ export function useCamera({
     overview: (nodes: Item[], routes: Routes, notes: boolean) =>
       view ?? overview(nodes, routes, notes),
     size,
+    usable,
     frame,
     cancelCamera,
     setView,

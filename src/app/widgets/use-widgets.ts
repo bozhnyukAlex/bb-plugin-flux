@@ -7,6 +7,12 @@ import type { Values } from "../../shared/widget";
 
 type Session = { node: WidgetNode; values: Values };
 
+function matching(edits: Map<string, Session>, n: WidgetNode) {
+  const edit = edits.get(n.id);
+  if (edit && (edit.node === n || definition(edit.node) === definition(n)))
+    return edit;
+}
+
 export function useWidgets(nodes: Item[], emit?: Emit) {
   const [edits, setEdits] = useState(new Map<string, Session>());
   // A scene read creates fresh objects even for an unrelated move. Keep input
@@ -15,9 +21,8 @@ export function useWidgets(nodes: Item[], emit?: Emit) {
     const current = new Map<string, Session>();
     for (const n of nodes) {
       if (n.kind !== "widget") continue;
-      const edit = edits.get(n.id);
-      if (edit && (edit.node === n || definition(edit.node) === definition(n)))
-        current.set(n.id, edit);
+      const edit = matching(edits, n);
+      if (edit) current.set(n.id, edit);
     }
     return current;
   }, [edits, nodes]);
@@ -27,6 +32,11 @@ export function useWidgets(nodes: Item[], emit?: Emit) {
     return {
       ...presentation(nodes, values),
       values,
+      forScene(nodes: Item[]) {
+        const values = (n: WidgetNode) =>
+          matching(current, n)?.values ?? n.initial;
+        return { ...presentation(nodes, values), values };
+      },
       update(n: WidgetNode, change?: Values) {
         emit?.("widget", {
           target: n.id,

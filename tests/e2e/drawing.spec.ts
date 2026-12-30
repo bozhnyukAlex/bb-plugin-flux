@@ -144,6 +144,7 @@ async function call(page: Page, temporary = false) {
 async function openPair(
   page: Page,
   preferences: Partial<VoicePreferences> = {},
+  initial = demo,
 ) {
   const context = page.context();
   test.setTimeout(60000);
@@ -198,6 +199,7 @@ async function openPair(
     const read = async () =>
       board.parse(await harness.behavior.callRpc("read", threadId));
     let lostReply = false;
+    let concurrentEdit: object | undefined;
     function broadcast(signals: number) {
       for (const signal of harness.inspection.realtimeSignals.slice(signals)) {
         for (const ws of sockets)
@@ -214,6 +216,11 @@ async function openPair(
     await context.route("**/plugins/flux/rpc/**", async (route) => {
       const method = new URL(route.request().url()).pathname.split("/").pop()!;
       const signals = harness.inspection.realtimeSignals.length;
+      if (method === "patch" && concurrentEdit) {
+        const edit = concurrentEdit;
+        concurrentEdit = undefined;
+        await harness.behavior.callRpc("patch", { threadId, edit });
+      }
       const result = await harness.behavior.callRpc(
         method,
         route.request().postDataJSON(),
@@ -227,7 +234,7 @@ async function openPair(
     });
     await harness.behavior.callRpc("patch", {
       threadId,
-      edit: { rev: 0, ...demo },
+      edit: { rev: 0, ...initial },
     });
     const open = async (p: Page) => {
       await p.goto(new URL("/threads/" + threadId, base).href, {
@@ -295,6 +302,9 @@ async function openPair(
           },
         );
         broadcast(signals);
+      },
+      beforePatch: (edit: object) => {
+        concurrentEdit = edit;
       },
       loseReply: () => {
         lostReply = true;
@@ -788,6 +798,96 @@ test("clean drawings only send a snapshot when explicitly requested", async ({
   await root.getByLabel("End conversation").click();
 });
 
+test("voice reviews a nested branch without navigation or an extra history step", async ({
+  page,
+}) => {
+  const { root, read, dispose } = await openPair(
+    page,
+    {},
+    {
+      ...demo,
+      nodes: [
+        ...demo.nodes!,
+        ...["a", "b"].map((id) => ({
+          id,
+          title: id,
+          kind: "service" as const,
+          color: "ice" as const,
+          x: 0,
+          y: 0,
+          parent: "gateway",
+        })),
+      ],
+    },
+  );
+  try {
+    const { command, version } = await call(page);
+    const start = version();
+    const check = (targets: string[], option = "") =>
+      command({ action: "review", targets, option });
+    expect(await check([])).toMatchObject({
+      ok: true,
+      layout: { levels: 1, total: 0 },
+    });
+    expect(await check(["gateway"])).toMatchObject({
+      ok: true,
+      level: null,
+      layout: {
+        levels: 1,
+        total: 1,
+        level: "gateway",
+        issues: [{ level: "gateway", ids: ["a", "b"] }],
+      },
+    });
+    expect(await check([], "subtree")).toMatchObject({
+      ok: true,
+      layout: { levels: 2, total: 1 },
+    });
+    expect(await check(["a"])).toMatchObject({ ok: false });
+    expect(version()).toBe(start);
+    await expect(root.locator("[data-node=gateway]")).toBeVisible();
+    expect((await read()).rev).toBe(1);
+  } finally {
+    await dispose();
+  }
+});
+
+test("voice compares a rebased edit with the commit immediately before it", async ({
+  page,
+}) => {
+  const { beforePatch, read, dispose } = await openPair(page);
+  try {
+    const { command } = await call(page);
+    const card = {
+      kind: "service",
+      title: "Worker",
+      color: "ice",
+      x: 1250,
+      y: 500,
+    };
+    beforePatch({
+      rev: 1,
+      nodes: [
+        { ...card, id: "worker1" },
+        { ...card, id: "worker2" },
+      ],
+    });
+    const result = await command({
+      action: "graph",
+      edit: { action: "update", nodes: [{ ...card, id: "voice", x: 1700 }] },
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      sceneRevision: 3,
+      layout: { basis: "current", status: "issues", total: 1, changes: [] },
+    });
+    expect(result).not.toHaveProperty("prior");
+    expect(await read()).not.toHaveProperty("prior");
+  } finally {
+    await dispose();
+  }
+});
+
 test("voice reroutes immediately, handles lost acknowledgements and rejects invalid batches", async ({
   page,
 }) => {
@@ -821,8 +921,41 @@ test("voice reroutes immediately, handles lost acknowledgements and rejects inva
     const shared = await map.evaluate(renderFrame);
     const result = await change(insert);
     expect(result.ok).toBe(true);
-    expect(result.warnings?.join()).toContain("buffer overlaps cache");
-    expect(result.image).toMatch(/^iVBOR/);
+    expect(result).toMatchObject({
+      layout: {
+        basis: "current",
+        status: "issues",
+        rev: 2,
+        changes: expect.arrayContaining([
+          {
+            kind: "node_overlap",
+            ids: ["buffer", "cache"],
+            severity: "error",
+            change: "new",
+          },
+        ]),
+      },
+    });
+    expect(result.warnings).toEqual([]);
+    expect(result.image).toBeUndefined();
+    const beforeReview = await map.evaluate(renderFrame);
+    const review = await command({ action: "review", targets: [], option: "" });
+    expect(review).toMatchObject({
+      ok: true,
+      sceneRevision: 2,
+      layout: {
+        levels: 1,
+        level: null,
+        basis: "current",
+        fitScale: expect.any(Number),
+        issues: expect.arrayContaining([
+          expect.objectContaining({ ids: ["buffer", "cache"] }),
+        ]),
+      },
+    });
+    expect(review.image).toBeUndefined();
+    expect(review).not.toHaveProperty("nodes");
+    expect(await map.evaluate(renderFrame)).toBe(beforeReview);
     await expect(root.locator(original)).toHaveCount(0);
     await expect(root.locator(added)).toBeVisible();
     await expect(peer.locator(added)).toBeVisible();
@@ -832,6 +965,16 @@ test("voice reroutes immediately, handles lost acknowledgements and rejects inva
     const moved = await change({
       action: "update",
       move: [{ id: "buffer", x: 899, y: 335 }],
+    });
+    expect(moved).toMatchObject({
+      layout: {
+        changes: expect.arrayContaining([
+          expect.objectContaining({
+            change: "resolved",
+            ids: ["buffer", "cache"],
+          }),
+        ]),
+      },
     });
     expect(moved.warnings).toEqual([]);
     expect(moved.image).toBeUndefined();

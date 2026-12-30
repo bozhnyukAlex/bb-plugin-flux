@@ -7,7 +7,9 @@ Choose one question the user should be able to answer from the next change. Inve
 1. Inspect the relevant level. Reuse earlier evidence if its version and scope match. For an implementation question, trace one real entry point to its next meaningful destination. For a specific incident, check that execution. Code alone establishes a possible route.
 2. Ask yourself what the user learns from that relationship. “The voice assistant can change this map directly” is useful. A frame labelled “Investigating” or a list of files gives no answer.
 3. When drawing is requested, show this first verified part now. A single missing link may suffice. Keep checks needed to support the claim. Defer unrelated research, broad tests and layout polishing. Start with built-in placement.
-4. Check the result. In a longer delegated task, publish the finding and its evidence. Continue with the next unanswered part of the request. If the evidence is missing, describe the gap. Never add a guessed dependency to meet a deadline.
+4. Check what changed using the edit reply. Preserve the reader’s spatial context. Never shift someone’s layout simply to eliminate a crossing. In a longer delegated task, publish the finding and its evidence. Continue with the next unanswered part of the request. If the evidence is missing, describe the gap. Never add a guessed dependency to meet a deadline.
+
+Use one `flux_canvas` call with `{"action":"review"}` to check a complex tree at the end. Include `run` for delegated tasks. Inspect only the reported levels and IDs that need attention. Skip repeat checks of the same revision and scenario. Flux calculates paths and overlaps directly, so leave renderer code and distance calculations out of the investigation.
 
 ## Decide what changes next
 

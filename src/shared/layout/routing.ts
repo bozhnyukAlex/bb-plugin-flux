@@ -15,6 +15,7 @@ type Port = Point & { exit: Point; horizontal: boolean; offset: number };
 export type Route = Point & {
   path: string;
   points: Point[];
+  exits?: [Point, Point];
   label?: Label;
   warning?: string;
 };
@@ -263,6 +264,7 @@ function connect(s: Port, t: Port, boxes: Obstacle[], l: Link): Route {
   const points = simplify([{ x, y }, ...line, end]);
   return {
     ...anchor(points),
+    exits: [s.exit, t.exit],
     points,
     path: points.map(({ x, y }, i) => (i ? " L" : "M") + x + " " + y).join(""),
   };

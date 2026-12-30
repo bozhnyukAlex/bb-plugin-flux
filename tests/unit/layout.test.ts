@@ -2,9 +2,9 @@ import { expect, test, vi } from "vitest";
 
 import { fit } from "../../src/app/canvas/geometry";
 import { CanvasChannel } from "../../src/app/live/channel";
-import { reviewLayout } from "../../src/app/live/review";
 import type { FromCanvas } from "../../src/shared/conversation";
 import { planEdit } from "../../src/shared/edit";
+import { diagnose } from "../../src/shared/layout/diagnostics";
 import {
   bounds,
   caption,
@@ -191,8 +191,10 @@ test.each(["above", "below", "left", "right"])(
   },
 );
 test("absolute overlap warns without moving nodes, malformed placements and cycles reject the batch", () => {
-  const { scene, patch } = update(empty, { nodes: [item("a"), item("b")] });
-  expect(reviewLayout(view(scene), patch).join()).toMatch(/a overlaps b/);
+  const { scene } = update(empty, { nodes: [item("a"), item("b")] });
+  expect([...diagnose(view(scene)).issues.values()]).toMatchObject([
+    { kind: "node_overlap", ids: ["a", "b"] },
+  ]);
   expect(scene.nodes[1]).toMatchObject({ x: 0, y: 0 });
   for (const n of [
     { x: 2 },

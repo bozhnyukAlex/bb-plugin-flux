@@ -16,9 +16,16 @@ import {
 import type { rpcContract } from "../server";
 import type { BoardState, HistoryStep } from "../server/history";
 import { captureContract } from "../shared/capture";
-import { apply, type Patch, scene as sceneSchema } from "../shared/scene";
+import {
+  apply,
+  type Patch,
+  type Scene,
+  scene as sceneSchema,
+} from "../shared/scene";
 import type { Emit } from "../shared/trace";
 import { renderFrame } from "./canvas/snapshot";
+
+type CommitResult = BoardState & { prior?: Scene };
 
 type SceneOptions = {
   threadId: string;
@@ -118,7 +125,7 @@ export function useScene({
     actor: "voice" | "user" = "user",
     target?: number,
     commandId?: string,
-  ) {
+  ): Promise<CommitResult | undefined> {
     const operation = crypto.randomUUID();
     emit?.("edit", {
       id: commandId,
@@ -149,7 +156,7 @@ export function useScene({
       if (edit === "redo" && !current.canRedo) return current;
       report("");
       const started = performance.now();
-      const next =
+      const response: CommitResult =
         typeof edit === "string"
           ? await rpc.call("history", {
               threadId,
@@ -161,13 +168,15 @@ export function useScene({
               },
             })
           : await rpc.call("patch", { threadId, edit, actor, operation });
+      const { prior, ...next } = response;
       emit?.("acknowledged", {
         operation,
+        base: prior?.rev,
         rev: next.rev,
         durationMs: Math.round(performance.now() - started),
       });
       accept(next);
-      return next;
+      return response;
     })()
       .catch(async (e) => {
         emit?.("unconfirmed", { operation }, "warning");

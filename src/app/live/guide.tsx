@@ -7,6 +7,7 @@ import type { Command } from "../../shared/conversation";
 import { planEdit } from "../../shared/edit";
 import { diagramLayout } from "../../shared/layout/drawings";
 import { layoutPlan } from "../../shared/layout/plan";
+import { reviewEdit, reviewLayout } from "../../shared/layout/review";
 import type { Routes } from "../../shared/layout/routing";
 import type { Item, Scene } from "../../shared/scene";
 import { type MapData, mapView } from "../../shared/view";
@@ -18,7 +19,7 @@ import type { Level, useCamera } from "../canvas/use-camera";
 import { Tool } from "../components/tool";
 import type { useWidgets } from "../widgets/use-widgets";
 import type { CanvasChannel } from "./channel";
-import { reviewLayout, reviewRendered } from "./review";
+import { reviewRendered } from "./review";
 
 function artGeometry(part: Extract<Part, { kind: "vector" | "diagram" }>) {
   const { width, height } = part.kind === "vector" ? part : diagramLayout(part);
@@ -257,7 +258,7 @@ export function useGuide({
               : [command.edit, ...(command.more ?? [])];
           return ink
             .commit(marks, camera, patch, undefined, commandId)
-            .then((groups) => {
+            .then(({ groups, prior }) => {
               show(undefined);
               if (
                 !patch &&
@@ -276,13 +277,24 @@ export function useGuide({
               return {
                 commit: true,
                 navigate: true,
+                layout: patch
+                  ? () =>
+                      reviewEdit(
+                        data.level,
+                        "current",
+                        () =>
+                          prior
+                            ? mapView(
+                                prior,
+                                level.id,
+                                widgets.forScene(prior.nodes),
+                              )
+                            : data,
+                        () => latest.current,
+                      )
+                  : undefined,
                 review: () => [
-                  ...(patch
-                    ? [
-                        ...reviewLayout(latest.current, patch),
-                        ...reviewRendered(map(), patch),
-                      ]
-                    : []),
+                  ...(patch ? reviewRendered(map(), patch) : []),
                   ...groups.flatMap((g) => reviewDrawing(map(), g)),
                 ],
                 image,
@@ -301,6 +313,20 @@ export function useGuide({
             if (!single || !(node || links.has(id)))
               throw Error("Inspect one visible target.");
             return { info: { details: data.inspect(id) } };
+          }
+          case "review": {
+            if (targets.length && (!single || !node || !children.has(id)))
+              throw Error("Choose one visible child level or use [] here.");
+            const view = single ? mapView(scene, id, widgets) : data;
+            return {
+              info: {
+                layout: reviewLayout(scene, view, {
+                  widgets,
+                  viewport: camera.usable,
+                  subtree: option === "subtree",
+                }),
+              },
+            };
           }
           case "snapshot":
             return { image };

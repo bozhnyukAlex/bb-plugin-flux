@@ -1,0 +1,342 @@
+import { expect, test } from "vitest";
+
+import { diagnose } from "../../src/shared/layout/diagnostics";
+import { reviewEdit, reviewLayout } from "../../src/shared/layout/review";
+import { presentation } from "../../src/shared/presentation";
+import {
+  apply,
+  empty,
+  type Item,
+  type Scene,
+  type WidgetNode,
+} from "../../src/shared/scene";
+import { mapView } from "../../src/shared/view";
+import { scenario } from "../widgets";
+
+function card(id: string, x = 0, y = 0, parent?: string): Item {
+  return {
+    id,
+    x,
+    y,
+    parent,
+    title: id,
+    color: "ice",
+    kind: "vector",
+    width: 208,
+    height: id === "graph" ? 154 : 135,
+    layers: [{ id: "mark", shapes: [{ type: "circle", r: 10 }] }],
+  };
+}
+function edges(text: string) {
+  return text.split(" ").map((entry) => {
+    const [id, from, to] = entry.split(":");
+    return { id, from, to };
+  });
+}
+function delta(a: Scene, b: Scene, parent?: string) {
+  return reviewEdit(
+    parent ?? null,
+    "saved",
+    () => mapView(a, parent),
+    () => mapView(b, parent),
+  );
+}
+function review(scene: Scene, parent?: string) {
+  return reviewLayout(scene, mapView(scene, parent), { subtree: true });
+}
+
+test("Flux architecture investigation detects both merged paths, including indirect rerouting", () => {
+  // Actual dimensions and connections from the two affected levels. Omit
+  // artwork, captions and the six unrelated subgraphs from the recording.
+  const row = (names: string[], y: number, parent?: string) =>
+    names.map((id, i) => card(id, i * 420, y, parent));
+  const first = apply(empty, {
+    rev: 0,
+    nodes: row(["human", "panel", "voice", "executor"], 0),
+    links: edges("ask:human:panel audio:panel:voice delegate:voice:executor"),
+  });
+  const second = apply(first, {
+    rev: 1,
+    nodes: [
+      card("bridge", 1260, 285),
+      card("channel", 840, 285),
+      card("scene", 420, 285),
+    ],
+    links: edges(
+      "realtime:voice:bridge live:executor:bridge map_command:bridge:channel view:panel:channel sync:panel:scene write:channel:scene",
+    ),
+  });
+  const third = apply(second, {
+    rev: 2,
+    nodes: [
+      card("main", 0, 285),
+      ...row(["native", "worker", "tasks", "memory"], 570),
+    ],
+    links: edges(
+      "chat:human:main dictate:panel:main standard:main:native delegated:worker:native commit:native:scene work:channel:tasks materials:channel:memory launch:tasks:worker publish:worker:tasks save:tasks:memory",
+    ),
+  });
+  const pair = {
+    kind: "shared_segment",
+    ids: ["realtime", "view"],
+    severity: "warning",
+  };
+  expect(delta(empty, first)).toMatchObject({
+    status: "clear",
+    total: 0,
+    changes: [],
+  });
+  expect(delta(first, second)).toMatchObject({
+    changes: [{ ...pair, change: "new", length: 23 }],
+  });
+  expect(delta(second, third)).toMatchObject({
+    changes: [{ ...pair, change: "worse", previousLength: 23, length: 34.5 }],
+  });
+  const nested = apply(third, {
+    rev: 3,
+    nodes: [
+      ...row(["dispatch", "marks", "result"], 285, "channel"),
+      card("canvasTool", 420, 0, "channel"),
+      card("local", 840, 0, "channel"),
+      card("graph", 420, 570, "channel"),
+      card("shared", 840, 570, "channel"),
+    ],
+    links: edges(
+      "nav:dispatch:canvasTool art:dispatch:marks mutate:dispatch:graph present:canvasTool:local temp:marks:local persist:marks:shared graphPatch:graph:shared info:local:result drawn:shared:result",
+    ),
+  });
+  const inner = {
+    kind: "shared_segment",
+    ids: ["nav", "temp"],
+    severity: "warning",
+    length: 11.5,
+  };
+  expect(delta(third, nested, "channel")).toMatchObject({
+    level: "channel",
+    changes: [{ ...inner, change: "new" }],
+  });
+  expect(delta(third, nested)).toMatchObject({ total: 1, changes: [] });
+  expect(review(nested)).toMatchObject({
+    levels: 2,
+    total: 2,
+    crossings: 0,
+    issues: [
+      { ...pair, level: null, length: 34.5 },
+      { ...inner, level: "channel" },
+    ],
+  });
+  const moved = apply(nested, {
+    rev: 4,
+    move: [{ id: "voice", x: 862, y: 0 }],
+  });
+  expect(delta(nested, moved)).toMatchObject({
+    total: 0,
+    status: "clear",
+    changes: [{ ...pair, change: "resolved" }],
+  });
+  expect(review(moved)).toMatchObject({
+    total: 1,
+    issues: [{ ...inner, level: "channel" }],
+  });
+  const final = apply(moved, {
+    rev: 5,
+    move: moved.nodes
+      .filter((n) => n.parent === "channel" && n.y)
+      .map(({ id, x, y }) => ({ id, x, y: y === 285 ? 265 : 530 })),
+  });
+  expect(delta(moved, final, "channel")).toMatchObject({
+    changes: [{ ...inner, change: "resolved" }],
+  });
+  expect(review(final)).toMatchObject({
+    levels: 2,
+    status: "clear",
+    total: 0,
+    issues: [],
+  });
+});
+
+function paths() {
+  const view = mapView(
+    {
+      ...empty,
+      nodes: [card("a", -500), card("b", 500)],
+      links: edges("out:a:b back:b:a"),
+    },
+    undefined,
+  );
+  const routes = view.network.routes;
+  const line = (id: string, ...points: number[][]) => {
+    const route = {
+      path: "M",
+      x: 0,
+      y: 0,
+      points: points.map(([x, y]) => ({ x, y })),
+    };
+    routes.set(id, route);
+    return routes.get(id)!;
+  };
+  return { view, line, issues: () => [...diagnose(view).issues.values()] };
+}
+test("shared paths count length once per pair and exclude exits, touches and transverse crossings", () => {
+  const { view, line, issues } = paths();
+  line("out", [0, 0], [20, 0], [50, 0]);
+  line("back", [70, 0], [10, 0]);
+  expect(issues()).toMatchObject([{ ids: ["back", "out"], length: 40 }]);
+  line("back", [50, 0], [50, 10]);
+  expect(diagnose(view).crossings).toBe(0);
+  expect(issues()).toEqual([]);
+  line("back", [40, -10], [40, 10]);
+  expect(diagnose(view).crossings).toBe(1);
+  expect(issues()).toEqual([]);
+  line("out", [0, 0], [12, 0], [12, 20]).exits = [
+    { x: 12, y: 0 },
+    { x: 12, y: 10 },
+  ];
+  line("back", [12, -20], [12, 0], [0, 0]).exits = [
+    { x: 12, y: -10 },
+    { x: 12, y: 0 },
+  ];
+  expect(issues()).toEqual([]);
+  line("back", [19, -20], [19, 0], [0, 0]).exits = [
+    { x: 19, y: -10 },
+    { x: 12, y: 0 },
+  ];
+  line("out", [19, 20], [19, 0], [0, 0]).exits = [
+    { x: 19, y: 10 },
+    { x: 12, y: 0 },
+  ];
+  expect(issues()).toMatchObject([{ length: 19 }]); // Different endpoint IDs.
+  line("out", [0, 0], [19, 0], [19, 20]).exits = [
+    { x: 12, y: 0 },
+    { x: 19, y: 10 },
+  ];
+  expect(issues()).toMatchObject([{ length: 7 }]); // Same 12-unit exit.
+});
+test("labels may cover their own route, blocked routes have no phantom line", () => {
+  const { view, line, issues } = paths();
+  const label = { x: 0, y: 0, width: 20, height: 20, lines: ["secret"] };
+  line("out", [-50, 0], [50, 0]).label = label;
+  const back = line("back", [0, -30], [0, 30]);
+  back.path = "";
+  expect(issues()).toMatchObject([{ kind: "blocked_route", ids: ["back"] }]);
+  back.path = "M";
+  back.label = label;
+  expect(
+    issues()
+      .map((i) => i.kind)
+      .sort(),
+  ).toEqual(["label_overlap", "label_route", "label_route"]);
+  view.network.boxes.push({ id: "opaque", x: 0, y: 0, width: 10, height: 10 });
+  expect(issues()).toContainEqual({
+    kind: "label_node",
+    severity: "error",
+    ids: ["out"],
+  });
+  expect(issues()).toContainEqual({
+    kind: "route_node",
+    severity: "error",
+    ids: ["back"],
+  });
+  expect(JSON.stringify(issues())).not.toMatch(/secret|opaque/);
+});
+test("tree coverage follows scenario visibility without exposing private data", () => {
+  const scene = apply(empty, scenario);
+  scene.nodes.push(
+    card("sibling", 442, 0),
+    card("child", 0, 0, "api"),
+    card("other", 0, 0, "api"),
+    { ...card("hidden"), hidden: true },
+    card("invisible", 0, 0, "hidden"),
+    {
+      id: "browser",
+      kind: "browser",
+      x: 0,
+      y: 0,
+      width: 360,
+      height: 240,
+      url: "https://private.example",
+      title: "secret",
+      color: "ice",
+    },
+  );
+  const saved = review(scene);
+  expect(saved).toMatchObject({ basis: "saved", levels: 2, total: 4 });
+  expect.assert(saved.status !== "unavailable");
+  expect(saved.issues).toContainEqual({
+    level: null,
+    kind: "blocked_route",
+    ids: ["call"],
+    severity: "error",
+  });
+  const values = (n: WidgetNode) => ({
+    ...n.initial,
+    show: "false",
+    path: "private path",
+  });
+  const widgets = { ...presentation(scene.nodes, values), values };
+  const live = reviewLayout(scene, mapView(scene, undefined, widgets), {
+    widgets,
+    subtree: true,
+  });
+  expect(live).toMatchObject({
+    basis: "current",
+    levels: 1,
+    total: 1,
+    issues: [{ kind: "node_overlap", ids: ["request"] }],
+  });
+  expect(JSON.stringify([saved, live])).not.toMatch(
+    /hidden|browser|private|secret|orders/,
+  );
+});
+test("bounded results report the true count and failures never look like clearance", () => {
+  const dense = {
+    ...empty,
+    rev: 1,
+    nodes: Array.from({ length: 10 }, (_, i) => card("n" + i)),
+  };
+  expect(review(dense)).toMatchObject({ total: 45, truncated: true });
+  expect(delta(empty, dense)).toHaveProperty("changes.length", 20);
+  expect(delta(empty, { ...dense, rev: 2 }).status).toBe("unavailable");
+  const invalid = mapView(empty, undefined);
+  invalid.links.set("missing", { id: "missing", from: "a", to: "b" });
+  expect(reviewLayout(empty, invalid, { subtree: true }).status).toBe(
+    "unavailable",
+  );
+  expect(
+    reviewEdit(
+      null,
+      "current",
+      () => invalid,
+      () => mapView(dense, undefined),
+    ).status,
+  ).toBe("unavailable");
+});
+
+test("review follows a node between levels and ignores removed subtrees", () => {
+  const initial = apply(empty, {
+    rev: 0,
+    nodes: [
+      card("root"),
+      card("inner", 0, 0, "root"),
+      card("other", 0, 0, "root"),
+    ],
+  });
+  expect(review(initial)).toMatchObject({
+    levels: 2,
+    issues: [{ level: "root", ids: ["inner", "other"] }],
+  });
+  const moved = apply(initial, { rev: 1, nodes: [card("other")] });
+  expect(review(moved)).toMatchObject({
+    levels: 2,
+    issues: [{ level: null, ids: ["other", "root"] }],
+  });
+  expect(review(moved, "root")).toMatchObject({ total: 0 });
+  expect(
+    reviewLayout(moved, mapView(initial, undefined), { subtree: true }),
+  ).toMatchObject({ status: "unavailable" });
+  const removed = apply(moved, { rev: 2, drop: ["root"] });
+  expect(delta(moved, removed)).toMatchObject({
+    changes: [{ change: "resolved", ids: ["other", "root"] }],
+  });
+  expect(review(removed)).toMatchObject({ levels: 1, total: 0 });
+});
