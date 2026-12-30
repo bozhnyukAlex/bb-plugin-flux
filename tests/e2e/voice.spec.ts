@@ -53,6 +53,7 @@ async function openFlux(
     "captureQueue",
     "boardFor",
     "boards",
+    "boardState",
     "openBoard",
     "createBoard",
     "renameBoard",

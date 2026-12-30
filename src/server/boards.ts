@@ -178,6 +178,7 @@ export function createBoards(
   // the newest ticket for a thread owns the right to change its binding.
   const panels = new Map<string, Map<string, number>>();
   const latest = new Map<string, number>();
+  const generations = new Map<string, Map<string, number>>();
   let order = 0;
   function registerPanel(thread: string, panel: string) {
     let byThread = panels.get(thread);
@@ -200,12 +201,26 @@ export function createBoards(
     }
     return active;
   }
-  function beginAttempt(thread: string, panel?: string) {
+  function beginAttempt(thread: string, panel?: string, generation?: number) {
     let lease: number | undefined;
     if (panel) {
       lease = registerPanel(thread, panel);
       if (lease !== activeLease(thread)) return { lease, ticket: undefined };
     }
+    const key = panel ?? "";
+    let byThread = generations.get(thread);
+    if (!byThread) {
+      byThread = new Map();
+      generations.set(thread, byThread);
+    }
+    const previous = byThread.get(key);
+    if (
+      generation !== undefined &&
+      previous !== undefined &&
+      generation <= previous
+    )
+      return { lease, ticket: undefined };
+    if (generation !== undefined) byThread.set(key, generation);
     const ticket = ++order;
     latest.set(thread, ticket);
     return { lease, ticket };
@@ -416,7 +431,7 @@ export function createBoards(
     generation?: number,
     request?: LeaseRequest,
   ) {
-    const { lease, ticket } = beginAttempt(thread, request?.panel);
+    const { lease, ticket } = beginAttempt(thread, request?.panel, generation);
     beginSwitch(thread, request?.panel);
     try {
       await chain;
@@ -458,7 +473,7 @@ export function createBoards(
     generation?: number,
     request?: LeaseRequest,
   ) {
-    const { lease, ticket } = beginAttempt(thread, request?.panel);
+    const { lease, ticket } = beginAttempt(thread, request?.panel, generation);
     beginSwitch(thread, request?.panel);
     try {
       await chain;

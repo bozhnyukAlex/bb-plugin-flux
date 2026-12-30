@@ -580,6 +580,7 @@ async function openEmptyMap(page: Page, snapshots = false) {
         "history",
         "boardFor",
         "boards",
+        "boardState",
         "openBoard",
         "createBoard",
         "renameBoard",

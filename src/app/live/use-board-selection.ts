@@ -18,6 +18,7 @@ export function usePanelBoards(
   const generationRef = useRef(0);
   const leaseRef = useRef<number | undefined>(undefined);
   const requestRef = useRef(0);
+  const stateRequest = useRef(0);
   const [board, setBoard] = useState<string | null>();
   const boardRef = useRef<string | null | undefined>(board);
   boardRef.current = board;
@@ -34,8 +35,15 @@ export function usePanelBoards(
     }
   }, []);
   const refreshMaps = useCallback(async () => {
+    const request = requestRef.current;
+    const state = ++stateRequest.current;
     const snapshot = await rpc.call("boardState", { thread: threadId, panel });
-    if (!alive.current) return snapshot.boards;
+    if (
+      !alive.current ||
+      state !== stateRequest.current ||
+      request !== requestRef.current
+    )
+      return snapshot.boards;
     syncGeneration(snapshot.generation);
     leaseRef.current = snapshot.lease;
     setMaps(snapshot.boards);
