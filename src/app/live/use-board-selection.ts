@@ -1,0 +1,138 @@
+import type { useRpc } from "@get-bb/plugin-sdk/app";
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import type { rpcContract } from "../../server";
+import type { BoardInfo } from "../../shared/boards";
+import { switchPanelBoard } from "./board-switch";
+
+type Rpc = ReturnType<typeof useRpc<typeof rpcContract>>;
+
+export function usePanelBoards(
+  threadId: string,
+  rpc: Rpc,
+  report: (error: unknown) => void,
+  stopOwnRef: { current: () => Promise<void> },
+) {
+  const [panel] = useState(() => crypto.randomUUID());
+  const [generation, setGeneration] = useState(0);
+  const generationRef = useRef(0);
+  const [board, setBoard] = useState<string | null>();
+  const boardRef = useRef<string | null | undefined>(board);
+  boardRef.current = board;
+  const pending = useRef<string | null>(null);
+  const [maps, setMaps] = useState<BoardInfo[]>([]);
+  const alive = useRef(true);
+  const refreshMaps = useCallback(async () => {
+    const list = await rpc.call("boards", threadId);
+    if (alive.current) setMaps(list);
+    return list;
+  }, [rpc, threadId]);
+  useEffect(() => {
+    alive.current = true;
+    let current = true;
+    Promise.all([rpc.call("boardFor", threadId), refreshMaps()]).then(
+      ([selected]) => {
+        if (current) setBoard(selected);
+      },
+      (value) => {
+        if (current) report(value);
+      },
+    );
+    return () => {
+      current = false;
+      alive.current = false;
+    };
+  }, [rpc, threadId, refreshMaps, report]);
+  function nextGeneration() {
+    const next = ++generationRef.current;
+    setGeneration(next);
+    return next;
+  }
+  async function reconcileBoard(attempt: number) {
+    try {
+      const actual = await rpc.call("boardFor", threadId);
+      if (generationRef.current === attempt) setBoard(actual);
+    } catch {
+      // Keep the last confirmed selection when reconciliation is unavailable.
+    }
+  }
+  async function switchBoard(next: string) {
+    if (next === boardRef.current && pending.current === null) return;
+    report("");
+    const attempt = nextGeneration();
+    pending.current = next;
+    try {
+      await switchPanelBoard({
+        stopOwn: () => stopOwnRef.current(),
+        open: () =>
+          rpc.call("openBoard", {
+            thread: threadId,
+            board: next,
+            generation: attempt,
+          }),
+        apply: (selected) => {
+          if (generationRef.current === attempt) setBoard(selected.id);
+        },
+      });
+    } catch (value) {
+      if (generationRef.current === attempt) {
+        await reconcileBoard(attempt);
+        report(value);
+      }
+      return;
+    } finally {
+      if (generationRef.current === attempt) {
+        pending.current = null;
+        await refreshMaps().catch(report);
+      }
+    }
+  }
+  async function newBoard() {
+    report("");
+    const attempt = nextGeneration();
+    pending.current = "new";
+    try {
+      await switchPanelBoard({
+        stopOwn: () => stopOwnRef.current(),
+        open: () =>
+          rpc.call("createBoard", {
+            thread: threadId,
+            generation: attempt,
+          }),
+        apply: (created) => {
+          if (generationRef.current === attempt) setBoard(created.id);
+        },
+      });
+    } catch (value) {
+      if (generationRef.current === attempt) {
+        await reconcileBoard(attempt);
+        report(value);
+      }
+      return;
+    } finally {
+      if (generationRef.current === attempt) {
+        pending.current = null;
+        await refreshMaps().catch(report);
+      }
+    }
+  }
+  async function renameBoard(name: string) {
+    if (!boardRef.current) return;
+    await rpc.call("renameBoard", {
+      thread: threadId,
+      board: boardRef.current,
+      name,
+    });
+    await refreshMaps();
+  }
+  return {
+    panel,
+    generation,
+    board,
+    maps,
+    refreshMaps,
+    switchBoard,
+    newBoard,
+    renameBoard,
+  };
+}

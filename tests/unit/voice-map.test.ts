@@ -1,3 +1,5 @@
+import { setImmediate } from "node:timers/promises";
+
 import { expect, test, vi } from "vitest";
 
 import { CanvasChannel } from "../../src/app/live/channel";
@@ -136,7 +138,7 @@ test.each([true, false])(
     const details = vi.fn(() => ({ nodes: [{ id: "gateway", title }] }));
     const view = {
       key: "root",
-      context: { selected: null },
+      context: { boardId: "map", selected: null },
       details,
       run: () => ({}),
       cancelCamera: vi.fn(),
@@ -166,7 +168,11 @@ test.each([true, false])(
     });
     channel.bind({
       ...view,
-      context: { selected: "gateway", selectedTitle: title },
+      context: {
+        boardId: "map",
+        selected: "gateway",
+        selectedTitle: title,
+      },
     });
     channel.interrupt();
     const update = write.mock.calls.at(-1)![0];
@@ -187,6 +193,7 @@ test.each([true, false])(
       type: "command",
       id: "inspect",
       version,
+      boardId: "map",
       command: { action: "inspect", targets: [], option: "" },
     });
     expect(JSON.parse(results[0])).toMatchObject({
@@ -203,12 +210,12 @@ test("Canvas accepts large target lists but cannot start agents in memory mode",
     write = vi.fn();
   const bridge = canvasBridge(false, "map", send, write, "memory");
   const targets = Array.from({ length: 33 }, (_, i) => "node" + i);
-  bridge.view(1, "{}");
+  bridge.view(1, JSON.stringify({ boardId: "map", sceneRevision: 1 }));
   write.mockClear();
   bridge.event({ type: "response.created", response: { id: "r" } });
   for (const [name, args] of [
-    ["tasks", { action: "start", prompt: "run" }],
-    ["canvas", { action: "highlight", targets, option: "" }],
+    ["tasks", { action: "start", prompt: "run", boardId: "map" }],
+    ["canvas", { action: "highlight", targets, option: "", boardId: "map" }],
   ] as const) {
     bridge.event({
       type: "response.output_item.done",
@@ -250,7 +257,7 @@ test("voice can quote across pages it actually read, even out of order", async (
   });
   channel.bind({
     key: "map",
-    context: {},
+    context: { boardId: "map" },
     details: () => ({}),
     run: () => ({}),
     cancelCamera: vi.fn(),
@@ -262,6 +269,7 @@ test("voice can quote across pages it actually read, even out of order", async (
       type: "command",
       id: String(offset),
       version: 1,
+      boardId: "map",
       command: { action: "memory", edit: { action: "read", id, offset } },
     });
   await read(24000);
@@ -295,7 +303,7 @@ test("command acknowledgements wait for committed presets and stale or duplicate
   const run = vi.fn(() => ({ commit: true, navigate: true }));
   const view = {
     key: "price",
-    context: { case: "price" },
+    context: { boardId: "map", case: "price" },
     details: () => ({}),
     run,
     pause: vi.fn(),
@@ -307,13 +315,18 @@ test("command acknowledgements wait for committed presets and stale or duplicate
     type: "command",
     id: "a",
     version: 1,
+    boardId: "map",
     command: { action: "choose", targets: ["picker"], option: "reviews" },
   } as const;
   const command = { ...req, command: { ...req.command, targets: ["picker"] } };
   const first = channel.dispatch(command);
   await channel.dispatch(command);
   expect(sent.map((m) => m.type)).toEqual(["view"]);
-  channel.bind({ ...view, key: "reviews", context: { case: "reviews" } });
+  channel.bind({
+    ...view,
+    key: "reviews",
+    context: { boardId: "map", case: "reviews" },
+  });
   channel.confirm("a");
   await first;
   expect(sent.at(-1)).toMatchObject({
@@ -326,6 +339,7 @@ test("command acknowledgements wait for committed presets and stale or duplicate
     ...command,
     id: "c",
     version: 2,
+    boardId: "map",
     command: { action: "snapshot", targets: [], option: "" },
   });
   expect(run).toHaveBeenCalledTimes(1);
@@ -350,7 +364,7 @@ test.each(["reply", "interrupt", "close"])(
     try {
       const view = {
         key: "map",
-        context: {},
+        context: { boardId: "map" },
         details: () => ({}),
         run: () => ({ commit: true }),
         cancelCamera: vi.fn(),
@@ -367,7 +381,12 @@ test.each(["reply", "interrupt", "close"])(
           type: "function_call",
           name: "canvas",
           call_id: "call",
-          arguments: JSON.stringify({ action: "fit", targets: [], option: "" }),
+          arguments: JSON.stringify({
+            action: "fit",
+            targets: [],
+            option: "",
+            boardId: "map",
+          }),
         },
       });
       bridge.event({
@@ -387,7 +406,10 @@ test.each(["reply", "interrupt", "close"])(
         bridge.event({ type: "input_audio_buffer.speech_started" });
         channel.interrupt();
       } else {
-        channel.bind({ ...view, context: { sceneRevision: 7 } });
+        channel.bind({
+          ...view,
+          context: { boardId: "map", sceneRevision: 7 },
+        });
         channel.confirm(request.id);
       }
       await done;
@@ -418,7 +440,7 @@ test("Live cannot continue a previous delegation after an interruption", async (
   const send = vi.fn(),
     write = vi.fn();
   const bridge = canvasBridge(true, "map", send, write);
-  bridge.view(1, "view");
+  bridge.view(1, JSON.stringify({ boardId: "map", sceneRevision: 1 }));
   bridge.event({ type: "session.delegation.created", delegation: { id: "d" } });
   const call = (id: string) => {
     const event = (event: Parameters<typeof bridge.event>[0]) =>
@@ -434,6 +456,7 @@ test("Live cannot continue a previous delegation after an interruption", async (
           action: "enter",
           targets: ["api"],
           option: "",
+          boardId: "map",
         }),
       },
     });
@@ -444,7 +467,7 @@ test("Live cannot continue a previous delegation after an interruption", async (
   };
   call("one");
   expect(send).toHaveBeenCalledOnce();
-  bridge.view(2, "inside");
+  bridge.view(2, JSON.stringify({ boardId: "map", sceneRevision: 1 }));
   bridge.result(send.mock.calls[0][0].id, "ok", undefined, 2);
   await Promise.resolve();
   await Promise.resolve();
@@ -468,7 +491,7 @@ test("voice references the specific mark at speech start even after the pointer 
   const channel = new CanvasChannel((m) => sent.push(m), "map", vi.fn());
   channel.bind({
     key: "map",
-    context: {},
+    context: { boardId: "map" },
     details: () => ({}),
     run: () => ({}),
     pause: vi.fn(),
@@ -559,7 +582,7 @@ test.each([true, false])(
     const send = vi.fn(),
       write = vi.fn();
     const bridge = canvasBridge(live, "map", send, write);
-    bridge.view(1, "map");
+    bridge.view(1, JSON.stringify({ boardId: "map", sceneRevision: 1 }));
     const event = (e: Parameters<typeof bridge.event>[0]) =>
       bridge.event(
         live
@@ -591,6 +614,8 @@ test.each([true, false])(
       JSON.stringify({
         action: "put",
         groups: ["sample"],
+        boardId: "map",
+        rev: 1,
         parts: [{ ...streams, layers: [{ id: "l", shapes: [s] }] }],
       });
     const bad = await reject(
@@ -611,9 +636,9 @@ test.each([true, false])(
       await reject(shape({ type: "symbol", name: "client", markup: "<svg/>" })),
     ).toContain("Remove unsupported fields markup");
     expect(await reject('{"action":')).toContain("Invalid draw_vector JSON");
-    expect(await reject('{"action":"fit","targets":[]}', "canvas")).toContain(
-      "option",
-    );
+    expect(
+      await reject('{"action":"fit","targets":[],"boardId":"map"}', "canvas"),
+    ).toContain("option");
     bridge.close();
   },
 );
@@ -623,7 +648,7 @@ test.each([true, false])(
   (live) => {
     const send = vi.fn();
     const bridge = canvasBridge(live, "map", send, vi.fn());
-    bridge.view(1, "map");
+    bridge.view(1, JSON.stringify({ boardId: "map", sceneRevision: 1 }));
     const event = (e: Parameters<typeof bridge.event>[0]) =>
       bridge.event(
         live
@@ -657,7 +682,7 @@ test.each([true, false])(
         type: "function_call",
         name: "annotate",
         call_id: "red",
-        arguments: JSON.stringify(raw),
+        arguments: JSON.stringify({ ...raw, boardId: "map", rev: 1 }),
       },
     });
     event({
@@ -714,7 +739,7 @@ test.each([
     const warnings = Array.from({ length: count }, () => "clipped");
     const view = {
       key: "test",
-      context: {},
+      context: { boardId: "map" },
       details: () => ({}),
       run: () => ({ commit: true, review: () => warnings, image }),
       pause: vi.fn(),
@@ -726,6 +751,7 @@ test.each([
       type: "command",
       id: "a",
       version: 1,
+      boardId: "map",
       command: {
         action: "marks",
         edit: { action: "put", groups: ["a"], parts: [] },
@@ -758,7 +784,7 @@ test.each([
     const send = vi.fn(),
       write = vi.fn();
     const bridge = canvasBridge(false, access, send, write);
-    bridge.view(1, "map");
+    bridge.view(1, JSON.stringify({ boardId: "map", sceneRevision: 1 }));
     bridge.event({ type: "response.created", response: { id: "r" } });
     bridge.event({
       type: "response.output_item.done",
@@ -771,6 +797,8 @@ test.each([
           action: "put",
           groups: ["traffic"],
           parts: [streams],
+          boardId: "map",
+          rev: 1,
         }),
       },
     });
@@ -796,7 +824,7 @@ test("interrupting a snapshot drops the frame and distinguishes a changed view f
   const channel = new CanvasChannel((m) => sent.push(m), "on-warning", vi.fn());
   const view = {
     key: "test",
-    context: {},
+    context: { boardId: "map" },
     details: () => ({}),
     run: () => ({ image: async () => "iVBORw0KGgo=" }),
     pause: vi.fn(),
@@ -808,6 +836,7 @@ test("interrupting a snapshot drops the frame and distinguishes a changed view f
     type: "command",
     id: "s",
     version: 1,
+    boardId: "map",
     command: { action: "snapshot", targets: [], option: "" },
   });
   channel.invalidate();
@@ -835,7 +864,7 @@ test("canvas review reaches the voice trace with its revision and no image permi
     emit,
   );
   try {
-    bridge.view(1, "{}");
+    bridge.view(1, JSON.stringify({ boardId: "map", sceneRevision: 1 }));
     bridge.event({ type: "response.created", response: { id: "r" } });
     const command = { action: "review", targets: ["api"], option: "subtree" };
     bridge.event({
@@ -845,7 +874,7 @@ test("canvas review reaches the voice trace with its revision and no image permi
         type: "function_call",
         name: "canvas",
         call_id: "c",
-        arguments: JSON.stringify(command),
+        arguments: JSON.stringify({ ...command, boardId: "map" }),
       },
     });
     bridge.event({
@@ -884,3 +913,258 @@ test("canvas review reaches the voice trace with its revision and no image permi
     bridge.close();
   }
 });
+
+test.each([
+  ["memory", false],
+  ["agents", true],
+] as const)(
+  "saved task listing enforces %s session rights and returns the target boardId",
+  async (work, keepsInternalStep) => {
+    const send = vi.fn(),
+      write = vi.fn();
+    const marker = "SECRET_PENDING_TODO_7131";
+    const saved = {
+      list: vi.fn(),
+      canvas: vi.fn(),
+      change: vi.fn(),
+      memory: vi.fn(),
+      tasks: vi.fn(async (boardId: string) => ({
+        boardId,
+        tasks: [
+          {
+            id: "worker-thread",
+            title: "Hidden task",
+            status: "needs input",
+            step: marker,
+            run: "66666666-6666-4666-8666-666666666666",
+            bound: true,
+            outcome: "running",
+            initiator: "t1",
+            updatedAt: 123,
+            targets: ["node"],
+          },
+        ],
+      })),
+    };
+    const bridge = canvasBridge(
+      false,
+      "map",
+      send,
+      write,
+      work,
+      true,
+      undefined,
+      undefined,
+      saved,
+    );
+    bridge.view(1, JSON.stringify({ boardId: "A", sceneRevision: 1 }));
+    bridge.event({ type: "response.created", response: { id: "r" } });
+    bridge.event({
+      type: "response.output_item.done",
+      response_id: "r",
+      item: {
+        type: "function_call",
+        name: "tasks",
+        call_id: "tasks-list",
+        arguments: JSON.stringify({ action: "list", boardId: "B" }),
+      },
+    });
+    bridge.event({
+      type: "response.done",
+      response: { id: "r", status: "completed" },
+    });
+    await setImmediate();
+    const output = write.mock.calls
+      .map(([message]) => message as { item?: { output?: string } })
+      .find((message) => message.item?.output)?.item?.output;
+    expect(output).toBeTruthy();
+    const parsed = JSON.parse(output!);
+    expect(parsed).toMatchObject({ ok: true, boardId: "B" });
+    expect(parsed.tasks[0]).toMatchObject({
+      run: "66666666-6666-4666-8666-666666666666",
+      title: "Hidden task",
+      status: "needs input",
+      targets: ["node"],
+    });
+    expect(saved.tasks).toHaveBeenCalledWith("B", "tasks-list", {
+      action: "list",
+    });
+    if (keepsInternalStep) expect(parsed.tasks[0].step).toBe(marker);
+    else {
+      expect(JSON.stringify(parsed)).not.toContain(marker);
+      expect(parsed.tasks[0]).not.toHaveProperty("id");
+      expect(parsed.tasks[0]).not.toHaveProperty("step");
+      expect(parsed.tasks[0]).not.toHaveProperty("updatedAt");
+    }
+    expect(send).not.toHaveBeenCalled();
+    bridge.close();
+  },
+);
+
+test.each([true, false])(
+  "content tools require a valid boardId and late A commands stay on A while B loads (Live = %s)",
+  async (live) => {
+    const send = vi.fn(),
+      write = vi.fn();
+    const saved = {
+      list: vi.fn(async () => ({ boards: [] })),
+      canvas: vi.fn(async (boardId: string) => ({ boardId, rev: 1 })),
+      change: vi.fn(async (boardId: string, _change: object, rev: number) => ({
+        boardId,
+        rev: rev + 1,
+        ids: ["node"],
+      })),
+      memory: vi.fn(async (boardId: string) => ({ boardId, id: "m1" })),
+      tasks: vi.fn(async (boardId: string) => ({
+        boardId,
+        run: "77777777-7777-4777-8777-777777777777",
+        state: "starting",
+      })),
+    };
+    const bridge = canvasBridge(
+      live,
+      "map",
+      send,
+      write,
+      "agents",
+      true,
+      undefined,
+      undefined,
+      saved,
+    );
+    bridge.view(1, JSON.stringify({ boardId: "A", sceneRevision: 1 }));
+    let seq = 0;
+    const call = async (name: string, args: object) => {
+      const id = "r" + ++seq;
+      write.mockClear();
+      const event = (event: Parameters<typeof bridge.event>[0]) =>
+        bridge.event(
+          live
+            ? { type: "response.event", delegation_id: "d" + id, event }
+            : { ...event, response_id: id },
+        );
+      event({ type: "response.created", response: { id } });
+      event({
+        type: "response.output_item.done",
+        item: {
+          type: "function_call",
+          name,
+          call_id: "c" + seq,
+          arguments: JSON.stringify(args),
+        },
+      });
+      event({
+        type: live ? "response.completed" : "response.done",
+        response: { id, status: "completed" },
+      });
+      await setImmediate();
+      return write.mock.calls
+        .map(([message]) => message as { item?: { output?: string } })
+        .find((message) => message.item?.output)?.item?.output;
+    };
+    const edit = {
+      action: "put",
+      groups: ["mark"],
+      parts: [
+        {
+          kind: "ring",
+          target: "node",
+          color: "#FF0000",
+          shape: "hand",
+          style: { width: 5 },
+        },
+      ],
+    };
+    for (const args of [
+      { ...edit, rev: 1 },
+      { ...edit, boardId: null, rev: 1 },
+      { ...edit, boardId: "", rev: 1 },
+      { ...edit, boardId: "../bad", rev: 1 },
+    ]) {
+      const output = await call("annotate", args);
+      expect(output).toMatch(/boardId/);
+    }
+    for (const [name, args] of [
+      ["memory", { action: "search", query: "x" }],
+      ["tasks", { action: "list" }],
+      ["tasks", { action: "start", prompt: "x", boardId: null }],
+    ] as const) {
+      const output = await call(name, args);
+      expect(output).toMatch(/boardId/);
+    }
+    expect(saved.change).not.toHaveBeenCalled();
+    expect(saved.memory).not.toHaveBeenCalled();
+    expect(saved.tasks).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+
+    // A response started on A; B starts loading (new view generation) before
+    // its commands complete. Addressed edits still apply to A, not B.
+    const id = "r" + ++seq;
+    write.mockClear();
+    const event = (event: Parameters<typeof bridge.event>[0]) =>
+      bridge.event(
+        live
+          ? { type: "response.event", delegation_id: "d" + id, event }
+          : { ...event, response_id: id },
+      );
+    event({ type: "response.created", response: { id } });
+    const calls = [
+      ["annotate", { ...edit, boardId: "A", rev: 1 }],
+      [
+        "memory",
+        {
+          action: "remember",
+          boardId: "A",
+          entry: {
+            title: "T",
+            body: "B",
+            source: "s",
+            targets: [],
+          },
+        },
+      ],
+      ["tasks", { action: "start", prompt: "Work", boardId: "A" }],
+    ] as const;
+    for (const [i, [name, args]] of calls.entries())
+      event({
+        type: "response.output_item.done",
+        item: {
+          type: "function_call",
+          name,
+          call_id: "late" + i,
+          arguments: JSON.stringify(args),
+        },
+      });
+    bridge.view(2, JSON.stringify({ available: false, boardId: "B" }));
+    event({
+      type: live ? "response.completed" : "response.done",
+      response: { id, status: "completed" },
+    });
+    await setImmediate();
+    expect(saved.change).toHaveBeenCalledWith(
+      "A",
+      expect.objectContaining({ action: "marks" }),
+      1,
+    );
+    expect(saved.memory).toHaveBeenCalledWith(
+      "A",
+      expect.objectContaining({
+        action: "remember",
+      }),
+    );
+    expect(saved.tasks).toHaveBeenCalledWith("A", "late2", {
+      action: "start",
+      prompt: "Work",
+    });
+    expect(send).not.toHaveBeenCalled();
+    const outputs = write.mock.calls
+      .map(([message]) => message as { item?: { output?: string } })
+      .map((message) => message.item?.output)
+      .filter((output): output is string => !!output)
+      .map((output) => JSON.parse(output));
+    expect(outputs).toHaveLength(3);
+    expect(outputs.every((output) => output.ok === true)).toBe(true);
+    expect(outputs.map((output) => output.boardId)).toEqual(["A", "A", "A"]);
+    bridge.close();
+  },
+);

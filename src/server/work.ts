@@ -25,13 +25,18 @@ export const workContract = {
   boardFor: { input: thread, output: thread.nullable() },
   boards: { input: thread, output: z.array(boardInfo) },
   openBoard: {
-    input: z.strictObject({ thread, board: thread }),
+    input: z.strictObject({
+      thread,
+      board: thread,
+      generation: z.number().int().nonnegative().optional(),
+    }),
     output: boardInfo,
   },
   createBoard: {
     input: z.strictObject({
       thread,
       name: boardInfo.shape.name.optional(),
+      generation: z.number().int().nonnegative().optional(),
     }),
     output: boardInfo,
   },
@@ -117,6 +122,35 @@ export function createWork(
     if (db.prepare("SELECT 1 FROM materials WHERE previous=?").get(id))
       throw Error("Material already revised. Open the latest version.");
   }
+  function validateTargets(board: string, targets: string[]) {
+    if (!targets.length) return;
+    const row = db
+      .prepare<[string], { body: string }>(
+        "SELECT body FROM scenes WHERE thread=?",
+      )
+      .get(board);
+    const ids = new Set<string>();
+    if (row) {
+      try {
+        const scene = JSON.parse(row.body) as {
+          nodes?: { id?: string }[];
+          links?: { id?: string }[];
+          annotations?: { id?: string }[];
+        };
+        for (const item of scene.nodes ?? [])
+          if (typeof item?.id === "string") ids.add(item.id);
+        for (const item of scene.links ?? [])
+          if (typeof item?.id === "string") ids.add(item.id);
+        for (const item of scene.annotations ?? [])
+          if (typeof item?.id === "string") ids.add(item.id);
+      } catch {
+        // Malformed saved scene has no valid targets.
+      }
+    }
+    for (const target of targets)
+      if (!ids.has(target))
+        throw Error("Material targets must be existing objects on this map.");
+  }
   function publish(
     board: string,
     author: string,
@@ -127,6 +161,7 @@ export function createWork(
   ) {
     const { body, ...info } = entry;
     if (entry.previous) current(board, entry.previous);
+    validateTargets(board, entry.targets);
     const id = randomUUID(),
       h: Heading = {
         ...info,
@@ -302,13 +337,15 @@ export function createWork(
       openBoard: ({
         thread,
         board,
+        generation,
       }: z.infer<typeof workContract.openBoard.input>) =>
-        boards.open(thread, board),
+        boards.open(thread, board, generation),
       createBoard: ({
         thread,
         name,
+        generation,
       }: z.infer<typeof workContract.createBoard.input>) =>
-        boards.create(thread, name),
+        boards.create(thread, name, generation),
       renameBoard: ({
         thread,
         board,
@@ -323,9 +360,12 @@ export function createWork(
       tasks: async (req: z.infer<typeof taskRequest>) => {
         if (req.command.action === "list") {
           await boards.authorize(req.thread, req.board);
-          return { tasks: (await activity(req.board)).tasks };
+          return {
+            boardId: req.board,
+            tasks: (await activity(req.board)).tasks,
+          };
         }
-        return jobs.command(req);
+        return { boardId: req.board, ...(await jobs.command(req)) };
       },
       workspace: async ({
         thread,

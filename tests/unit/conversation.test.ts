@@ -385,7 +385,11 @@ test.each([true, false])(
           : { tools, instructions },
       );
       await client.receive(
-        JSON.stringify({ type: "view", version: 7, text: "map here" }),
+        JSON.stringify({
+          type: "view",
+          version: 7,
+          text: JSON.stringify({ boardId: h.boardId, sceneRevision: 1 }),
+        }),
       );
       expect(api.sent[0].type).toBe(
         live ? "session.thinking.append" : "conversation.item.create",
@@ -407,7 +411,7 @@ test.each([true, false])(
             type: "function_call",
             name: "canvas",
             call_id: "read",
-            arguments: JSON.stringify(command),
+            arguments: JSON.stringify({ ...command, boardId: h.boardId }),
           },
         });
       expect(client.sent.length).toBe(2);
@@ -481,7 +485,11 @@ test("rejects images without permission and discards a route after the view chan
 
     const view = (version: number) =>
       client.receive(
-        JSON.stringify({ type: "view", version, text: "current" }),
+        JSON.stringify({
+          type: "view",
+          version,
+          text: JSON.stringify({ boardId: h.boardId, sceneRevision: 1 }),
+        }),
       );
     await view(1);
     for (const action of ["snapshot", "trace"]) {
@@ -493,7 +501,12 @@ test("rejects images without permission and discards a route after the view chan
           type: "function_call",
           name: "canvas",
           call_id: action,
-          arguments: JSON.stringify({ action, targets: [], option: "" }),
+          arguments: JSON.stringify({
+            action,
+            targets: [],
+            option: "",
+            boardId: h.boardId,
+          }),
         },
       });
       api.emit("response.done", {

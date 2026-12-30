@@ -16,6 +16,7 @@ export function threadSdk(
         makeThreadResponse({ id: threadId }),
       list: async (args: { threadIds?: string[] } = {}) =>
         (args.threadIds ?? []).map((id) => makeThreadResponse({ id })),
+      getPluginMetadata: async () => ({}),
       ...extra,
       ...overrides,
     },

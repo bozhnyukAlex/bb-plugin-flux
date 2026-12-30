@@ -85,7 +85,10 @@ export function createTasks(
     "SELECT * FROM runs WHERE worker=? ORDER BY rowid DESC LIMIT 1",
   );
   const pending = db.prepare<[string], Run>(
-    "SELECT * FROM runs WHERE board=? AND worker IS NULL AND state!='dismissed'",
+    "SELECT * FROM runs WHERE board=? AND worker IS NULL",
+  );
+  const visiblePending = db.prepare<[string], Run>(
+    "SELECT * FROM runs WHERE board=? AND worker IS NULL AND dismissed=0",
   );
   const watching = db.prepare(
     "INSERT OR REPLACE INTO watching(board,worker,targets) VALUES(?,?,?)",
@@ -123,10 +126,11 @@ export function createTasks(
   }
   function bind(run: Run, worker: string) {
     if (get.get(run.id)?.worker !== null) return;
+    // Establish worker identity before any ordinary path can observe the thread.
+    boards.markWorker(worker, run.project);
     db.prepare(
       "UPDATE runs SET worker=?,state='running',detail='' WHERE id=?",
     ).run(worker, run.id);
-    boards.markWorker(worker, run.project);
     watching.run(run.board, worker, run.targets);
     log(run.board, "bb.bound", { run: run.id, worker, state: "running" });
     notify(run.board);
@@ -138,22 +142,48 @@ export function createTasks(
       .all(board)
       .filter((r) => r.id === publishing || !inflight.has(r.id));
     if (!unknown.length) return;
-    for (let offset = 0; ; offset += 100) {
-      const rows = await api.list({
-        parentThreadId: board,
-        originPluginId: "flux",
-        offset,
-        limit: 100,
-      });
-      for (const t of rows) {
-        const meta = await api.getPluginMetadata({ threadId: t.id });
-        const match = unknown.find(
-          (r) => r.id === meta.fluxRun && r.project === t.projectId,
-        );
-        if (match) bind(match, t.id);
-      }
-      if (rows.length < 100) break;
+    const byInitiator = new Map<string, Run[]>();
+    for (const run of unknown) {
+      const initiator = run.initiator ?? run.board;
+      const list = byInitiator.get(initiator) ?? [];
+      list.push(run);
+      byInitiator.set(initiator, list);
     }
+    for (const [initiator, runs] of byInitiator) {
+      for (let offset = 0; ; offset += 100) {
+        const rows = await api.list({
+          parentThreadId: initiator,
+          originPluginId: "flux",
+          offset,
+          limit: 100,
+        });
+        for (const t of rows) {
+          const meta = await api.getPluginMetadata({ threadId: t.id });
+          const match = runs.find(
+            (r) =>
+              r.worker === null &&
+              r.id === meta.fluxRun &&
+              r.project === t.projectId,
+          );
+          if (match) bind(match, t.id);
+        }
+        if (rows.length < 100) break;
+      }
+    }
+  }
+
+  async function isWorker(threadId: string) {
+    if (boards.role(threadId) || bound.get(threadId)) return true;
+    // A failed metadata lookup denies ordinary access instead of falling back.
+    const meta = await api.getPluginMetadata({ threadId });
+    if (typeof meta?.fluxRun !== "string") return false;
+    const run = get.get(meta.fluxRun);
+    if (!run) return false;
+    const origin = run.initiator ?? run.board;
+    if (threadId === origin) return false;
+    boards.markWorker(threadId, run.project);
+    if (run.worker === null) bind(run, threadId);
+    return true;
   }
   async function deliver(run: Run, goal: string, environmentId: string | null) {
     inflight.add(run.id);
@@ -259,6 +289,14 @@ export function createTasks(
       Date.now(),
       caller,
     );
+    if (worker && prev) {
+      db.prepare(
+        `INSERT OR IGNORE INTO board_run_access(run,board,at)
+         SELECT ?,board,at FROM board_run_access WHERE run=?`,
+      ).run(id, prev.id);
+      if (["running", "queued", "stopping", "unconfirmed"].includes(prev.state))
+        update(prev, "superseded", "Replaced by follow-up");
+    }
     log(board, "bb.request", {
       worker,
       run: id,
@@ -296,17 +334,19 @@ export function createTasks(
     id?: string,
     boardId?: string,
   ) {
-    const isWorker = boards.role(worker) || !!bound.get(worker);
-    if (isWorker) {
+    if (id) {
+      const expected = get.get(id);
+      if (expected?.worker === null && expected.project === project)
+        await reconcile(expected.board, id);
+    }
+    const workerRole = await isWorker(worker);
+    if (workerRole) {
       const run = id ? get.get(id) : bound.get(worker);
       if (!activeRun(run, worker, project, id))
         throw Error("Use the active run ID for this delegated Flux thread.");
       if (!boardId)
         throw Error("Specify the target map ID for this Flux call.");
-      if (boards.deleting(boardId)) throw Error("Map unavailable.");
-      const target = boards.row(boardId);
-      if (!target || target.project !== project)
-        throw Error("Map unavailable.");
+      await boards.authorize(worker, boardId, project);
       boards.allow(run!.id, boardId);
       return {
         board: boardId,
@@ -319,13 +359,19 @@ export function createTasks(
         },
       };
     }
+    if (id) throw Error("Only a delegated Flux thread may pass a run ID.");
     if (!boardId) throw Error("Specify the target map ID for this Flux call.");
     await boards.authorize(worker, boardId, project);
     return { board: boardId, writer: { actor: "bb:" + worker } };
   }
   async function resolveList(worker: string, project: string, runId?: string) {
-    const isWorker = boards.role(worker) || !!bound.get(worker);
-    if (isWorker) {
+    if (runId) {
+      const expected = get.get(runId);
+      if (expected?.worker === null && expected.project === project)
+        await reconcile(expected.board, runId);
+    }
+    const workerRole = await isWorker(worker);
+    if (workerRole) {
       const run = runId ? get.get(runId) : bound.get(worker);
       if (!activeRun(run, worker, project, runId))
         throw Error("Use the active run ID for this delegated Flux thread.");
@@ -374,17 +420,14 @@ export function createTasks(
         !openStates.includes(run.state)
       )
         throw Error("This run is not open for publication from this thread.");
-      if (boards.deleting(boardId)) throw Error("Map unavailable.");
-      const target = boards.row(boardId);
-      if (!target || target.project !== run.project)
-        throw Error("Map unavailable.");
+      boards.assertAlive(boardId, run.project);
       if (boardId !== run.board) {
         if (final)
           throw Error(
             "Publish final results only to the originating map with final=false on another map.",
           );
-        boards.allow(run.id, boardId);
         const materialId = save(boardId, ctx.threadId, entry, id, false);
+        boards.allow(run.id, boardId);
         return JSON.stringify({ id: materialId, boardId, final: false });
       }
       const materialId = save(run.board, ctx.threadId, entry, id, final);
@@ -407,8 +450,16 @@ export function createTasks(
         : null;
     },
     boardFor: (thread: string) => bound.get(thread)?.board ?? null,
+    isWorker,
     progress(id: string, ids: string[], board?: string) {
-      const run = get.get(id)!;
+      const run = get.get(id);
+      if (
+        !run ||
+        !run.worker ||
+        !["running", "queued"].includes(run.state) ||
+        latest.get(run.board, run.worker)?.id !== run.id
+      )
+        return;
       if (board && board !== run.board) return;
       const targets = JSON.stringify(ids);
       db.prepare("UPDATE runs SET targets=? WHERE id=?").run(targets, id);
@@ -424,11 +475,11 @@ export function createTasks(
     dismiss: (board: string, id: string) =>
       db
         .prepare(
-          "UPDATE runs SET state='dismissed' WHERE board=? AND id=? AND worker IS NULL",
+          "UPDATE runs SET dismissed=1 WHERE board=? AND id=? AND worker IS NULL",
         )
         .run(board, id),
     pending: (board: string): Activity[] =>
-      pending.all(board).map((r) => ({
+      visiblePending.all(board).map((r) => ({
         id: r.id,
         run: r.id,
         title: r.title,

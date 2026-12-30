@@ -60,30 +60,56 @@ export function plan(
   canQuote: (source: string, quote: string) => boolean,
 ): Patch {
   const { view } = context;
+  function planMarks(
+    target: Scene,
+    commands: Parameters<typeof planDrawings>[0],
+  ) {
+    const marks = projection(target);
+    if (marks.view.cases.some((c) => c.ambiguous))
+      throw Error("Choose an unambiguous scenario.");
+    const { patch } = planDrawings(commands, {
+      ...marks,
+      temporary: [],
+      canQuote,
+      // Background edits have no camera. Use a fixed workspace centred on the
+      // target so placement never depends on which panel happens to be open.
+      position(a, others) {
+        const part = a.parts.find((p) => p.kind === "vector");
+        if (!part) return;
+        const at =
+          marks.view.nodes.get(part.target) ??
+          marks.view.network.routes.get(part.target);
+        positionArt(a, others, marks.view, {
+          cam: { x: 720 - (at?.x ?? 0), y: 450 - (at?.y ?? 0), k: 1 },
+          size: { width: 1440, height: 900 },
+        });
+      },
+    });
+    return patch;
+  }
   if (command.action === "graph") {
     const { edit } = command;
     const positions = needsPlacement(edit) ? place(layoutPlan(view, edit)) : [];
-    return planEdit(s, view, view.level ?? undefined, edit, positions).patch;
+    const planned = planEdit(s, view, view.level ?? undefined, edit, positions);
+    const marks = command.marks?.length
+      ? planMarks(planned.scene, command.marks)
+      : undefined;
+    if (command.marks?.length && !marks)
+      throw Error("No saved drawing changed.");
+    const merged: Patch = { ...planned.patch };
+    if (marks?.addAnnotations)
+      merged.addAnnotations = [
+        ...(merged.addAnnotations ?? []),
+        ...marks.addAnnotations,
+      ];
+    if (marks?.removeAnnotations)
+      merged.removeAnnotations = [
+        ...(merged.removeAnnotations ?? []),
+        ...marks.removeAnnotations,
+      ];
+    return { ...merged, rev: s.rev };
   }
-  if (view.cases.some((c) => c.ambiguous))
-    throw Error("Choose an unambiguous scenario.");
-  const { patch } = planDrawings([command.edit], {
-    ...context,
-    temporary: [],
-    canQuote,
-    // Background edits have no camera. Use a fixed workspace centred on the
-    // target so placement never depends on which panel happens to be open.
-    position(a, others) {
-      const part = a.parts.find((p) => p.kind === "vector");
-      if (!part) return;
-      const at =
-        view.nodes.get(part.target) ?? view.network.routes.get(part.target);
-      positionArt(a, others, view, {
-        cam: { x: 720 - (at?.x ?? 0), y: 450 - (at?.y ?? 0), k: 1 },
-        size: { width: 1440, height: 900 },
-      });
-    },
-  });
+  const patch = planMarks(s, [command.edit, ...(command.more ?? [])]);
   if (!patch) throw Error("No saved drawing changed.");
   return { rev: s.rev, ...patch };
 }
@@ -126,6 +152,13 @@ export function registerAgentTools(
       await boards.ready;
       if (listOnly) {
         await jobs.resolveList(worker, ctx.projectId, input.run);
+        if (targetBoard) {
+          await boards.authorize(worker, targetBoard, ctx.projectId);
+          board = targetBoard;
+        } else if (knownWorkerBoard) {
+          await boards.authorize(worker, knownWorkerBoard, ctx.projectId);
+          board = knownWorkerBoard;
+        } else board = "";
       } else {
         if (!targetBoard)
           throw Error(
@@ -226,24 +259,14 @@ export function registerAgentTools(
     execute(input, ctx) {
       const { level, action, option = "" } = input;
       if (action === "list") {
-        return execute(
-          "canvas",
-          ctx,
-          input,
-          async (board) => {
-            const selected = board || null;
-            const items = await boards.listProject(ctx.projectId, ctx.threadId);
-            return {
-              ...(selected ? { selected } : {}),
-              boards: items,
-            };
-          },
-          true,
-        ).then((text) => {
-          // The list reports the selected map inside each entry; no extra field
-          // is derived from the thread address.
-          return text;
-        });
+        // Listing metadata spans every map of the project; it is never part
+        // of one map's diagnostic recording.
+        return (async () => {
+          await boards.ready;
+          await jobs.resolveList(ctx.threadId, ctx.projectId, input.run);
+          const items = await boards.listProject(ctx.projectId, ctx.threadId);
+          return JSON.stringify({ boards: items });
+        })();
       }
       if (action === "search" || action === "describe")
         return execute(
@@ -310,8 +333,9 @@ export function registerAgentTools(
         ...schemas[name].shape,
       }),
       execute(input, ctx) {
-        const { run, level, rev, ...args } = input;
-        delete (args as { boardId?: string }).boardId;
+        const { level, rev, ...args } = input;
+        delete (args as { boardId?: string; run?: string }).boardId;
+        delete (args as { boardId?: string; run?: string }).run;
         return execute(name, ctx, input, async (board, writer, operation) => {
           const command = prepare(
             name,
@@ -327,7 +351,7 @@ export function registerAgentTools(
           );
           const result = write(board, patch, writer, operation);
           const ids = changedIds(current, result);
-          if (run && ids.length) jobs.progress(run, ids, board);
+          if (writer.run && ids.length) jobs.progress(writer.run, ids, board);
           const edited = new Set(ids);
           const items = result.nodes
             .filter((n) => edited.has(n.id))

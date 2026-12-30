@@ -3,7 +3,12 @@ import { randomUUID } from "node:crypto";
 import { type BbPluginApi, defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
-import { captureContract, captureTags } from "../shared/capture";
+import {
+  captureContract,
+  type CaptureRequest,
+  captureRequest,
+  captureTags,
+} from "../shared/capture";
 import { vectors } from "../shared/examples/vectors";
 import { place } from "../shared/layout/place";
 import { plan, positions } from "../shared/layout/plan";
@@ -84,6 +89,8 @@ export const rpcContract = defineRpcContract({
     input: z.strictObject({
       thread,
       board: thread,
+      panel: z.uuid(),
+      generation: z.number().int().nonnegative(),
       ticket: z.uuid(),
       png: z.string().nullable(),
     }),
@@ -91,7 +98,12 @@ export const rpcContract = defineRpcContract({
   },
 });
 
-export default function plugin(bb: BbPluginApi) {
+export default function plugin(
+  bb: BbPluginApi,
+  options: {
+    browsers?: ReturnType<typeof import("./browser").browserWindows>;
+  } = {},
+) {
   const store = sceneStore(bb.storage);
   const { read, state, commit, remove, changes } = store;
   const owners: {
@@ -103,11 +115,17 @@ export default function plugin(bb: BbPluginApi) {
     trace: (b) => owners.trace?.eraseBoard(b),
     work: (b) => owners.work?.eraseBoard(b),
   });
+  store.guard((boardId) => boards.assertAlive(boardId));
   const trace = createTrace(bb, read, boards);
   owners.trace = trace;
   const work = createWork(bb, trace.log, boards);
   owners.work = work;
-  registerBrowser(bb, read);
+  registerBrowser(
+    bb,
+    read,
+    (thread, board) => boards.authorize(thread, board),
+    options.browsers,
+  );
   const kv = bb.storage.kv;
   const prefix = "template:";
   async function library() {
@@ -158,11 +176,16 @@ export default function plugin(bb: BbPluginApi) {
       }
       throw Error("Unknown canvas action.");
     },
-    async change(boardId: string, change: Parameters<typeof planChange>[2]) {
+    async change(
+      boardId: string,
+      change: Parameters<typeof planChange>[2],
+      rev: number,
+    ) {
       await boards.authorize(thread, boardId, project);
       const current = store.read(boardId);
-      const context = projection(current);
-      const content = planChange(current, context, change, (source, quote) =>
+      const base = store.at(boardId, rev, current);
+      const context = projection(base);
+      const content = planChange(base, context, change, (source, quote) =>
         work.read(boardId, source.slice(7)).body.includes(quote),
       );
       const result = write(
@@ -232,6 +255,7 @@ export default function plugin(bb: BbPluginApi) {
       direction: "direction" in edit ? edit.direction : undefined,
     };
     try {
+      boards.assertAlive(boardId);
       const next = applyEdit(boardId, edit, writer);
       if (next.rev !== edit.rev || "layout" in edit) boards.touch(boardId);
       if (emit)
@@ -288,35 +312,43 @@ export default function plugin(bb: BbPluginApi) {
       write(boardId, patch, writer, "agent", operation),
   );
 
-  // One watch per visible panel map. The first reply settles the ticket.
-  // Late replies cannot complete a different request or another map.
+  // Each visible panel instance and its view generation owns its own queue.
   type Finish = (result: string | Error) => void;
-  const panels = new Map<string, Map<string, Finish>>();
-  const panelKey = (threadId: string, boardId: string) =>
-    threadId + ":" + boardId;
+  type Panel = CaptureRequest & {
+    key: string;
+    queue: Map<string, Finish>;
+  };
+  const panels = new Map<string, Panel>();
+  const tickets = new Map<string, { panel: Panel; finish: Finish }>();
+  const panelKey = (input: CaptureRequest) => captureTags(input)[0];
+  const invalidate = (panel: CaptureRequest) =>
+    bb.rpc.experimental_invalidate(captureTags(panel));
   function snapshot(threadId: string, boardId: string, signal?: AbortSignal) {
-    const queue = panels.get(panelKey(threadId, boardId));
-    if (!queue)
+    const candidates = [...panels.values()].filter(
+      (panel) => panel.thread === threadId && panel.board === boardId,
+    );
+    if (!candidates.length)
       throw Error("Open the Flux tab in this thread to take a snapshot.");
     if (signal?.aborted) throw Error("Snapshot cancelled.");
+    // Spread concurrent requests across panels instead of sharing one ticket.
+    const panel = candidates.reduce((best, next) =>
+      next.queue.size < best.queue.size ? next : best,
+    );
     return new Promise<string>((resolve, reject) => {
       const ticket = randomUUID();
       const cancel = () => finish(Error("Snapshot cancelled."));
       const finish: Finish = (result) => {
-        if (!queue.delete(ticket)) return;
+        if (!panel.queue.delete(ticket)) return;
+        tickets.delete(ticket);
         signal?.removeEventListener("abort", cancel);
         if (result instanceof Error) reject(result);
         else resolve(result);
-        if (panels.has(panelKey(threadId, boardId)))
-          bb.rpc.experimental_invalidate(
-            captureTags({ thread: threadId, board: boardId }),
-          );
+        if (panels.get(panel.key) === panel) invalidate(panel);
       };
       signal?.addEventListener("abort", cancel, { once: true });
-      queue.set(ticket, finish);
-      bb.rpc.experimental_invalidate(
-        captureTags({ thread: threadId, board: boardId }),
-      );
+      panel.queue.set(ticket, finish);
+      tickets.set(ticket, { panel, finish });
+      invalidate(panel);
     });
   }
   bb.rpc.register(rpcContract, {
@@ -379,47 +411,73 @@ export default function plugin(bb: BbPluginApi) {
       );
       return prior && prior.rev !== edit.rev ? { ...next, prior } : next;
     },
-    captureQueue: async ({ thread: caller, board: boardId }) => {
-      await boards.bound(caller, boardId);
-      return [...(panels.get(panelKey(caller, boardId))?.keys() ?? [])];
+    captureQueue: async (input: CaptureRequest) => {
+      await boards.bound(input.thread, input.board);
+      const panel = panels.get(panelKey(input));
+      return [...(panel?.queue.keys() ?? [])];
     },
-    frame: async ({ thread: caller, board: boardId, ticket, png }) => {
+    frame: async ({
+      thread: caller,
+      board: boardId,
+      panel: panelId,
+      generation,
+      ticket,
+      png,
+    }) => {
       await boards.bound(caller, boardId);
-      const finish = panels.get(panelKey(caller, boardId))?.get(ticket);
-      if (!finish) return null;
-      // Reject the request too if the panel could not produce a valid PNG.
+      const entry = tickets.get(ticket);
+      if (
+        !entry ||
+        entry.panel.thread !== caller ||
+        entry.panel.board !== boardId ||
+        entry.panel.panel !== panelId ||
+        entry.panel.generation !== generation ||
+        panels.get(entry.panel.key) !== entry.panel
+      )
+        return null;
       if (png && png.length > 2500000)
-        finish(Error("The snapshot exceeds the PNG size limit."));
+        entry.finish(Error("The snapshot exceeds the PNG size limit."));
       else if (!png || !/^iVBORw0KGgo[A-Za-z0-9+/=]+$/.test(png))
-        finish(Error("Flux could not render the snapshot."));
-      else finish(png);
+        entry.finish(Error("Flux could not render the snapshot."));
+      else entry.finish(png);
       return null;
     },
   });
   bb.rpc.experimental_whileWatched("captureQueue", async (input, signal) => {
     if (!("input" in input) || signal.aborted) return;
-    const parsed = z
-      .strictObject({ thread, board: thread })
-      .safeParse(input.input);
+    const parsed = captureRequest.safeParse(input.input);
     if (!parsed.success) return;
-    const { thread: caller, board: boardId } = parsed.data;
+    const request = parsed.data;
     try {
-      await boards.bound(caller, boardId);
+      await boards.bound(request.thread, request.board);
     } catch {
       return;
     }
     if (signal.aborted) return;
-    const key = panelKey(caller, boardId);
-    const queue = new Map<string, Finish>();
-    panels.set(key, queue);
+    const key = panelKey(request);
+    const panel: Panel = { ...request, key, queue: new Map() };
+    const previous = panels.get(key);
+    if (previous) {
+      panels.delete(key);
+      for (const [ticket, finish] of previous.queue) {
+        tickets.delete(ticket);
+        finish(
+          Error("The Flux panel disconnected before the snapshot was ready."),
+        );
+      }
+    }
+    panels.set(key, panel);
     signal.addEventListener(
       "abort",
       () => {
-        if (panels.get(key) === queue) panels.delete(key);
-        for (const finish of queue.values())
+        if (panels.get(key) === panel) panels.delete(key);
+        for (const [ticket, finish] of panel.queue) {
+          tickets.delete(ticket);
           finish(
             Error("The Flux panel disconnected before the snapshot was ready."),
           );
+        }
+        panel.queue.clear();
       },
       { once: true },
     );
@@ -480,7 +538,7 @@ export default function plugin(bb: BbPluginApi) {
       const worker = thread.parse(ctx.threadId);
       await boards.ready;
       const [cmd, ...rest] = argv;
-      const isWorker = work.jobs.role(worker);
+      const isWorker = await work.jobs.isWorker(worker);
       async function authorizeContent(boardId: string) {
         if (isWorker) {
           const run = work.jobs.active(worker);

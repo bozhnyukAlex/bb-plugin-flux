@@ -275,7 +275,7 @@ test("a late layout response cannot overwrite a newer scene revision", async () 
   });
   const current = {
     key: "map",
-    context: { sceneRevision: 1 },
+    context: { boardId: "map", sceneRevision: 1 },
     details: () => ({}),
     run: vi.fn(() => ({})),
     place: () => deferred,
@@ -288,9 +288,13 @@ test("a late layout response cannot overwrite a newer scene revision", async () 
     type: "command",
     id: "a",
     version: 1,
+    boardId: "map",
     command: { action: "graph", edit: booking },
   });
-  channel.bind({ ...current, context: { sceneRevision: 2 } });
+  channel.bind({
+    ...current,
+    context: { boardId: "map", sceneRevision: 2 },
+  });
   finish();
   await pending;
   expect(current.run).not.toHaveBeenCalled();

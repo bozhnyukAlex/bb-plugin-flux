@@ -61,7 +61,7 @@ export class CanvasChannel {
     private requestCommit: (id: string) => void,
     private work?: {
       rights: Rights;
-      execute: (command: WorkCommand) => Promise<object>;
+      execute: (command: WorkCommand, boardId: string) => Promise<object>;
     },
     private emit?: Emit,
   ) {}
@@ -219,7 +219,7 @@ export class CanvasChannel {
     this.commits.delete(id);
   }
 
-  async dispatch({ id, version, command }: CanvasRequest) {
+  async dispatch({ id, version, boardId, rev, command }: CanvasRequest) {
     if (this.closed || this.seen.has(id)) {
       this.emit?.(
         "ignored",
@@ -234,6 +234,23 @@ export class CanvasChannel {
     try {
       if (!this.view || version !== this.version)
         throw Error("Stale action. Inspect the new view.");
+      const viewBoard =
+        typeof this.view.context.boardId === "string"
+          ? this.view.context.boardId
+          : undefined;
+      if (
+        !boardId ||
+        !/^[A-Za-z0-9_-]+$/.test(boardId) ||
+        (viewBoard !== undefined && boardId !== viewBoard)
+      )
+        throw Error("Stale action. Inspect the new view.");
+      if (
+        (command.action === "graph" || command.action === "marks") &&
+        rev !== undefined &&
+        typeof this.view.context.sceneRevision === "number" &&
+        rev !== this.view.context.sceneRevision
+      )
+        throw Error("The map has changed. Inspect the current view.");
       if (command.action === "tasks" || command.action === "memory") {
         if (
           command.action === "tasks" &&
@@ -242,7 +259,7 @@ export class CanvasChannel {
         )
           throw Error("BB tasks disabled.");
         if (!this.work) throw Error("Memory disabled.");
-        const data = await this.work.execute(command);
+        const data = await this.work.execute(command, boardId);
         if (this.closed) return;
         if (this.view?.key !== startKey)
           throw Error("Map changed. Inspect the new view.");

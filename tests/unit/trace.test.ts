@@ -6,7 +6,7 @@ import { expect, test } from "vitest";
 
 import plugin from "../../src/server";
 import { canvasBridge } from "../../src/server/canvas-tools";
-import { recording } from "../../src/shared/trace";
+import { recording, traceRow } from "../../src/shared/trace";
 import { createMap, threadSdk } from "../maps";
 
 test("session isolation, revisions, late frames, CLI pagination and cleanup", async () => {
@@ -102,6 +102,62 @@ test("session isolation, revisions, late frames, CLI pagination and cleanup", as
   }
 });
 
+test("stopping one map's recording leaves a neighbouring panel recording intact", async () => {
+  const { bb, harness: h } = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk(),
+  });
+  plugin(bb);
+  try {
+    const board = await createMap(h, "t1", "A");
+    const neighbour = await createMap(h, "t2", "C");
+    const rpc = h.behavior.callRpc;
+    const first = recording.parse(
+      await rpc("startTrace", {
+        thread: "t1",
+        board: board.id,
+        panel: crypto.randomUUID(),
+      }),
+    );
+    const second = recording.parse(
+      await rpc("startTrace", {
+        thread: "t2",
+        board: neighbour.id,
+        panel: crypto.randomUUID(),
+      }),
+    );
+    await rpc("stopTrace", {
+      thread: "t1",
+      board: board.id,
+      session: first.session,
+    });
+    await rpc("record", {
+      thread: "t2",
+      ...second,
+      name: "frame",
+      order: 1,
+      at: 1,
+      data: { marker: "NEIGHBOUR_OK" },
+      level: "info",
+    });
+    const rows = traceRow.array().parse(
+      await rpc("trace", {
+        thread: "t2",
+        board: neighbour.id,
+        session: second.session,
+      }),
+    );
+    expect(rows.map((row) => row.name)).toEqual(["map.initial", "panel.frame"]);
+    expect(rows).toHaveLength(2);
+    expect(
+      await rpc("sessions", { thread: "t1", board: board.id }),
+    ).toMatchObject([{ id: first.session, ended: expect.any(Number) }]);
+  } finally {
+    await h.lifecycle.dispose();
+  }
+});
+
 test("tool IDs join responses to dispatch and warnings survive a successful result", async () => {
   const rows: object[] = [];
   let id = "";
@@ -117,7 +173,7 @@ test("tool IDs join responses to dispatch and warnings survive a successful resu
     undefined,
     (name, data, level) => rows.push({ name, data, level }),
   );
-  bridge.view(1, "{}");
+  bridge.view(1, JSON.stringify({ boardId: "map", sceneRevision: 1 }));
   const response = { id: "r", status: "completed" };
   bridge.event({ type: "response.created", response });
   bridge.event({
@@ -127,7 +183,12 @@ test("tool IDs join responses to dispatch and warnings survive a successful resu
       type: "function_call",
       name: "canvas",
       call_id: "c",
-      arguments: JSON.stringify({ action: "fit", targets: [], option: "" }),
+      arguments: JSON.stringify({
+        action: "fit",
+        targets: [],
+        option: "",
+        boardId: "map",
+      }),
     },
   });
   bridge.event({ type: "response.done", response });
@@ -159,6 +220,7 @@ test("late BB publications remain discoverable by run without extending a stoppe
     sdk: {
       threads: {
         get: async ({ threadId }) => makeThreadResponse({ id: threadId }),
+        getPluginMetadata: async () => ({}),
         spawn: async (args) => {
           prompt = String(args.prompt);
           return worker;

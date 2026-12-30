@@ -224,6 +224,7 @@ export function sceneStore(storage: BbPluginApi["storage"]) {
   const runPair = db.prepare<[string, string], { board: string }>(
     "SELECT board FROM board_run_access WHERE run=? AND board=?",
   );
+  let guard: (board: string) => void = () => {};
   function assertActive(threadId: string, writer: Writer) {
     if (!writer.run) return;
     const run = runById.get(writer.run);
@@ -244,6 +245,7 @@ export function sceneStore(storage: BbPluginApi["storage"]) {
       edit: Patch | HistoryStep,
       writer: Writer = { actor: "user" },
     ) => {
+      guard(threadId);
       assertActive(threadId, writer);
       const current = read(threadId);
       let operation = "edit";
@@ -315,5 +317,16 @@ export function sceneStore(storage: BbPluginApi["storage"]) {
       return state(threadId, next);
     },
   );
-  return { read, state, commit, remove, changes, at, assertActive };
+  return {
+    read,
+    state,
+    commit,
+    remove,
+    changes,
+    at,
+    assertActive,
+    guard(check: (board: string) => void) {
+      guard = check;
+    },
+  };
 }

@@ -43,6 +43,16 @@ export const activity = z.strictObject({
   targets: z.array(text),
 });
 export type Activity = z.infer<typeof activity>;
+export function publicTask({
+  run,
+  title,
+  status,
+  outcome,
+  materialId,
+  targets,
+}: Activity) {
+  return { run, title, status, outcome, materialId, targets };
+}
 export const workspace = z.strictObject({
   tasks: z.array(activity),
   materials: z.array(heading),
@@ -73,6 +83,7 @@ export const taskRequest = z.strictObject({
   command: taskCommand,
 });
 export const taskResult = z.strictObject({
+  boardId: thread,
   run: z.uuid().optional(),
   state: text.optional(),
   tasks: z.array(activity).optional(),

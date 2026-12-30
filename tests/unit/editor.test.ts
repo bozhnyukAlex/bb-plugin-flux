@@ -165,7 +165,10 @@ function harness(
     library,
     (name, data, level, image) => trace.push({ name, data, level, image }),
   );
-  bridge.view(1, "");
+  bridge.view(1, JSON.stringify({ boardId: "map", sceneRevision: 1 }));
+  events.length = 0;
+  outputs.clear();
+  trace.length = 0;
   function emit(calls: [string, object][]) {
     const event = (type: string, data: object = {}) =>
       bridge.event(
@@ -175,10 +178,17 @@ function harness(
               delegation_id: "d",
               event: { type, ...data },
             }
-          : { type, response_id: "r", ...data },
+          : { response_id: "r", type, ...data },
       );
     event("response.created");
-    for (const [i, [name, args]] of calls.entries())
+    const prepared = calls.map(([name, raw]) => {
+      const args = raw as Record<string, unknown>;
+      if (name === "canvas") return [name, { boardId: "map", ...args }];
+      if (name === "tasks" || name === "memory")
+        return [name, { boardId: "map", ...args }];
+      return [name, { boardId: "map", rev: 1, ...args }];
+    });
+    for (const [i, [name, args]] of prepared.entries())
       event("response.output_item.done", {
         item: {
           type: "function_call",
@@ -308,7 +318,7 @@ test("the panel confirms overlapping operations by request ID in reverse order",
   const channel = new CanvasChannel(send, "map", commit);
   channel.bind({
     key: "x",
-    context: {},
+    context: { boardId: "A" },
     details: () => ({}),
     run: () => ({ commit: true }),
     pause: vi.fn(),
@@ -320,6 +330,7 @@ test("the panel confirms overlapping operations by request ID in reverse order",
       id,
       type: "command",
       version: 1,
+      boardId: "A",
       command: { action: "fit", targets: [], option: "" },
     }),
   );

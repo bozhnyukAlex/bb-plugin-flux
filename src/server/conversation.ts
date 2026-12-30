@@ -258,6 +258,7 @@ export function registerConversation(
     const controller = new AbortController();
     const { signal } = controller;
     let emit: Emit | undefined;
+    let recordingBoard: string | undefined;
     const transcriptIds = new Set<string>();
     let bridge: ReturnType<typeof canvasBridge> | undefined;
     let socket: WebSocket | undefined;
@@ -476,6 +477,7 @@ export function registerConversation(
           library,
           emit,
           savedFactory(threadParam!, scopeProject!),
+          recordingBoard,
         );
       const endpoint = result.url;
       attach = () => connect(endpoint, authorization);
@@ -509,7 +511,8 @@ export function registerConversation(
             if (m.trace) {
               const trace = callTrace.parse(m.trace);
               const record = writer(trace.board, trace);
-              if (record)
+              if (record) {
+                recordingBoard = trace.board;
                 emit = (name, data, level, png) =>
                   record(
                     name,
@@ -517,6 +520,7 @@ export function registerConversation(
                     level,
                     png,
                   );
+              }
             }
             emit?.("call.negotiating");
             return void offer(m.sdp).catch(() => finish(errorMessage(null)));

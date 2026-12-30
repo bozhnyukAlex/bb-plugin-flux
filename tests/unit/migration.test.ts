@@ -1,4 +1,10 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -8,7 +14,7 @@ import {
   makeThreadResponse,
 } from "@get-bb/plugin-sdk/testing";
 import Database from "better-sqlite3";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 
 import plugin from "../../src/server";
 import {
@@ -477,7 +483,7 @@ test("loading the plugin migrates legacy data before operations and thread.delet
   }
 });
 
-test("an unconfirmed legacy key stays closed with anonymous diagnostics", async () => {
+test("an unconfirmed legacy key stays pending with anonymous diagnostics", async () => {
   const logs: string[] = [];
   const { dir, db } = legacyDb();
   const content = JSON.stringify({
@@ -512,8 +518,8 @@ test("an unconfirmed legacy key stays closed with anonymous diagnostics", async 
       .prepare("SELECT state,reason FROM board_legacy WHERE key='mystery'")
       .get(),
   ).toEqual({
-    state: "closed",
-    reason: "unconfirmed",
+    state: "pending",
+    reason: null,
   });
   expect(
     db.prepare("SELECT thread,body FROM scenes WHERE thread='mystery'").get(),
@@ -528,10 +534,617 @@ test("an unconfirmed legacy key stays closed with anonymous diagnostics", async 
     n: 0,
   });
   const text = logs.join("\n");
-  expect(text).toContain("closed");
+  expect(text).toContain("unconfirmed");
   expect(text).not.toContain("Secret");
   expect(text).not.toContain("mystery");
   expect(text).not.toContain("secret material");
   db.close();
   rmSync(dir, { recursive: true, force: true });
+});
+
+const listedScene = (title: string, rev = 0) =>
+  JSON.stringify({
+    title,
+    source: "legacy",
+    say: "",
+    rev,
+    nodes: [],
+    links: [],
+  });
+
+const serviceNode = (title: string) => ({
+  id: "n1",
+  kind: "service",
+  title,
+  color: "ice",
+  x: 0,
+  y: 0,
+});
+
+function legacyHost(
+  list: (args: {
+    threadIds?: string[];
+    includeHidden?: boolean;
+    limit?: number;
+  }) => Promise<ReturnType<typeof makeThreadResponse>[]>,
+) {
+  return createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk({
+      get: async ({ threadId }: { threadId: string }) =>
+        makeThreadResponse({ id: threadId, projectId: "p1" }),
+      list,
+    }),
+  });
+}
+
+test("large legacy snapshots migrate in bounded batches with archived threads and material versions", async () => {
+  const { dir, db } = legacyDb();
+  const header = (id: string, version: number) =>
+    JSON.stringify({
+      id,
+      title: "Versioned " + version,
+      source: "synthetic",
+      targets: [],
+      author: "old-key",
+      origin: "agent",
+      time: 10 + version,
+      previous: version ? "00000000-0000-4000-8000-000000000101" : undefined,
+    });
+  const keys = Array.from(
+    { length: 205 },
+    (_, i) => "k" + String(i).padStart(3, "0"),
+  );
+  for (const [i, key] of keys.entries())
+    db.prepare("INSERT INTO scenes VALUES(?,?)").run(
+      key,
+      listedScene("Map " + i),
+    );
+  // Version chain on k000: two linked rows with different headers/bodies.
+  db.prepare("INSERT INTO materials VALUES(?,?,?,?,?)").run(
+    "k000",
+    "00000000-0000-4000-8000-000000000101",
+    header("00000000-0000-4000-8000-000000000101", 0),
+    "first body",
+    null,
+  );
+  db.prepare("INSERT INTO materials VALUES(?,?,?,?,?)").run(
+    "k000",
+    "00000000-0000-4000-8000-000000000102",
+    header("00000000-0000-4000-8000-000000000102", 1),
+    "second body",
+    "00000000-0000-4000-8000-000000000101",
+  );
+  initializeLegacySnapshot(db);
+  const batches: number[] = [];
+  const bb = {
+    sdk: {
+      threads: {
+        list: async ({
+          threadIds,
+          includeHidden,
+          limit,
+        }: {
+          threadIds: string[];
+          includeHidden?: boolean;
+          limit?: number;
+        }) => {
+          expect(includeHidden).toBe(true);
+          expect(limit).toBe(threadIds.length);
+          batches.push(threadIds.length);
+          return threadIds.map((id) =>
+            makeThreadResponse({
+              id,
+              projectId: "p1",
+              archivedAt: id === "k001" ? 42 : null,
+            }),
+          );
+        },
+      },
+    },
+    log: { warn() {}, error() {} },
+  } as unknown as BbPluginApi;
+  await migrateLegacy(bb, db);
+  expect(Math.max(...batches)).toBeLessThanOrEqual(200);
+  expect(batches.reduce((sum, n) => sum + n, 0)).toBe(205);
+  const rows = db
+    .prepare("SELECT key,board,state FROM board_legacy ORDER BY key")
+    .all() as { key: string; board: string; state: string }[];
+  expect(rows).toHaveLength(205);
+  expect(rows.every((row) => row.state === "migrated")).toBe(true);
+  expect(new Set(rows.map((row) => row.board)).size).toBe(205);
+  expect(
+    (db.prepare("SELECT count(*) AS n FROM boards").get() as { n: number }).n,
+  ).toBe(205);
+  // An archived BB thread keeps its map unarchived.
+  const archivedBoard = rows.find((row) => row.key === "k001")!.board;
+  expect(
+    db.prepare("SELECT archived FROM boards WHERE id=?").get(archivedBoard),
+  ).toEqual({ archived: 0 });
+  expect(
+    db.prepare("SELECT board FROM board_bindings WHERE thread='k001'").get(),
+  ).toEqual({ board: archivedBoard });
+  // Material version links and rows moved together without rewriting IDs/bodies.
+  const materialRows = db
+    .prepare(
+      "SELECT board,id,header,body,previous FROM materials ORDER BY rowid",
+    )
+    .all() as {
+    board: string;
+    id: string;
+    header: string;
+    body: string;
+    previous: string | null;
+  }[];
+  expect(materialRows).toHaveLength(2);
+  expect(new Set(materialRows.map((row) => row.board))).toEqual(
+    new Set([rows.find((row) => row.key === "k000")!.board]),
+  );
+  expect(materialRows[1].previous).toBe(materialRows[0].id);
+  expect(materialRows[1].body).toBe("second body");
+  expect(materialRows[1].header).toBe(
+    header("00000000-0000-4000-8000-000000000102", 1),
+  );
+  db.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("migrated scenes support real Undo and Redo bodies", async () => {
+  const { bb, harness } = legacyHost(async ({ threadIds }) =>
+    (threadIds ?? []).map((id) => makeThreadResponse({ id, projectId: "p1" })),
+  );
+  const db = bb.storage.database();
+  bb.storage.migrate(db, oldMigrations);
+  const oldNode = serviceNode("Old title");
+  const newNode = serviceNode("New title");
+  db.prepare("INSERT INTO scenes VALUES(?,?)").run(
+    "undo-key",
+    JSON.stringify({
+      title: "Undo map",
+      source: "legacy",
+      say: "",
+      rev: 2,
+      nodes: [newNode],
+      links: [],
+    }),
+  );
+  db.prepare("INSERT INTO history VALUES(?,?,?,?)").run(
+    "undo-key",
+    "undo",
+    1,
+    JSON.stringify({ nodes: [oldNode], links: [] }),
+  );
+  plugin(bb);
+  try {
+    const boards = (await harness.behavior.callRpc("boards", "undo-key")) as {
+      id: string;
+    }[];
+    expect(boards).toHaveLength(1);
+    const boardId = boards[0].id;
+    const undone = await harness.behavior.callRpc("history", {
+      thread: "undo-key",
+      board: boardId,
+      edit: { rev: 2, direction: "undo" },
+    });
+    expect(undone).toMatchObject({
+      boardId,
+      rev: 3,
+      canUndo: false,
+      canRedo: true,
+      nodes: [{ id: "n1", title: "Old title" }],
+    });
+    const redone = await harness.behavior.callRpc("history", {
+      thread: "undo-key",
+      board: boardId,
+      edit: { rev: 3, direction: "redo" },
+    });
+    expect(redone).toMatchObject({
+      boardId,
+      rev: 4,
+      canUndo: true,
+      canRedo: false,
+      nodes: [{ id: "n1", title: "New title" }],
+    });
+  } finally {
+    await harness.lifecycle.dispose();
+  }
+});
+
+test("migrated recordings keep PNG bytes and trace rows readable", async () => {
+  const session = "00000000-0000-4000-8000-000000000201";
+  const legacyPng = Buffer.from("iVBORw0KGgoSYNTHETICBYTES");
+  const { bb, harness } = legacyHost(async ({ threadIds }) =>
+    (threadIds ?? []).map((id) => makeThreadResponse({ id, projectId: "p1" })),
+  );
+  const db = bb.storage.database();
+  bb.storage.migrate(db, oldMigrations);
+  db.prepare("INSERT INTO scenes VALUES(?,?)").run(
+    "png-key",
+    listedScene("PNG map"),
+  );
+  db.prepare(
+    "INSERT INTO recordings(id,board,started,ended,reason,bytes,events) VALUES(?,?,?,?,?,?,?)",
+  ).run(session, "png-key", 10, 20, "Stopped", 3, 1);
+  db.prepare("INSERT INTO trace_events VALUES(?,?,?,?,?,?,?,?,?)").run(
+    session,
+    1,
+    11,
+    "frame",
+    "info",
+    "frame",
+    null,
+    1,
+    JSON.stringify({ text: "kept" }),
+  );
+  const directory = join(
+    bb.storage.experimental_directory(),
+    "traces",
+    session,
+  );
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(join(directory, "1.png"), legacyPng);
+  plugin(bb);
+  try {
+    const boards = (await harness.behavior.callRpc("boards", "png-key")) as {
+      id: string;
+    }[];
+    expect(boards).toHaveLength(1);
+    const boardId = boards[0].id;
+    const image = await harness.behavior.callRpc("traceImage", {
+      thread: "png-key",
+      board: boardId,
+      session,
+      seq: 1,
+    });
+    expect(Buffer.from(String(image), "base64")).toEqual(legacyPng);
+    expect(existsSync(join(directory, "1.png"))).toBe(true);
+    expect(
+      db
+        .prepare("SELECT board,started,ended FROM recordings WHERE id=?")
+        .get(session),
+    ).toEqual({ board: boardId, started: 10, ended: 20 });
+    expect(
+      db
+        .prepare("SELECT session,seq,body FROM trace_events WHERE session=?")
+        .get(session),
+    ).toEqual({ session, seq: 1, body: JSON.stringify({ text: "kept" }) });
+  } finally {
+    await harness.lifecycle.dispose();
+  }
+});
+
+test("a failure after the first committed key resumes without re-importing it", async () => {
+  const { dir, db } = legacyDb();
+  for (const key of ["key-a", "key-b"]) {
+    db.prepare("INSERT INTO scenes VALUES(?,?)").run(key, listedScene(key));
+    db.prepare("INSERT INTO materials VALUES(?,?,?,?,?)").run(
+      key,
+      "00000000-0000-4000-8000-00000000030" + (key === "key-a" ? "1" : "2"),
+      "{}",
+      "body " + key,
+      null,
+    );
+  }
+  initializeLegacySnapshot(db);
+  db.exec(
+    "CREATE TRIGGER fail_b BEFORE UPDATE ON materials WHEN OLD.board='key-b' BEGIN SELECT RAISE(ABORT,'injected second key'); END",
+  );
+  const bb = {
+    sdk: {
+      threads: {
+        list: async ({ threadIds }: { threadIds: string[] }) =>
+          threadIds.map((id) => makeThreadResponse({ id, projectId: "p1" })),
+      },
+    },
+    log: { warn() {}, error() {} },
+  } as unknown as BbPluginApi;
+  await expect(migrateLegacy(bb, db)).rejects.toThrow(/injected second key/);
+  const first = db
+    .prepare("SELECT board,state FROM board_legacy WHERE key='key-a'")
+    .get() as { board: string; state: string };
+  expect(first.state).toBe("migrated");
+  expect(
+    db.prepare("SELECT state FROM board_legacy WHERE key='key-b'").get(),
+  ).toEqual({ state: "pending" });
+  expect(
+    (db.prepare("SELECT count(*) AS n FROM boards").get() as { n: number }).n,
+  ).toBe(1);
+  expect(
+    db
+      .prepare("SELECT board FROM materials WHERE id=?")
+      .get("00000000-0000-4000-8000-000000000302"),
+  ).toEqual({ board: "key-b" });
+  db.exec("DROP TRIGGER fail_b");
+  await migrateLegacy(bb, db);
+  expect(
+    db.prepare("SELECT board,state FROM board_legacy WHERE key='key-a'").get(),
+  ).toEqual({ board: first.board, state: "migrated" });
+  const second = db
+    .prepare("SELECT board,state FROM board_legacy WHERE key='key-b'")
+    .get() as { board: string; state: string };
+  expect(second.state).toBe("migrated");
+  expect(second.board).not.toBe(first.board);
+  expect(
+    (db.prepare("SELECT count(*) AS n FROM boards").get() as { n: number }).n,
+  ).toBe(2);
+  db.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("late confirmation does not reopen a conflicting key and sources stay closed", async () => {
+  const { dir, db } = legacyDb();
+  for (const key of ["conflict-runs", "conflict-fact"]) {
+    db.prepare("INSERT INTO scenes VALUES(?,?)").run(key, listedScene(key));
+  }
+  for (const [request, project] of [
+    ["r1", "p1"],
+    ["r2", "p2"],
+  ])
+    db.prepare(
+      "INSERT INTO runs(id,board,request,project,worker,title,targets,created,state) VALUES(?,?,?,?,?,?,?,?,?)",
+    ).run(
+      "00000000-0000-4000-8000-00000000040" + (request === "r1" ? "1" : "2"),
+      "conflict-runs",
+      request,
+      project,
+      null,
+      "Task",
+      "[]",
+      1,
+      "complete",
+    );
+  db.prepare(
+    "INSERT INTO board_facts(thread,project,deleted,at) VALUES(?,?,?,?)",
+  ).run("conflict-fact", "p2", 0, 1);
+  initializeLegacySnapshot(db);
+  const logs: string[] = [];
+  let listed = true;
+  const bb = {
+    sdk: {
+      threads: {
+        list: async ({ threadIds }: { threadIds: string[] }) =>
+          listed
+            ? threadIds.map((id) => makeThreadResponse({ id, projectId: "p1" }))
+            : [],
+      },
+    },
+    log: {
+      warn: (message: string) => logs.push(message),
+      error() {},
+    },
+  } as unknown as BbPluginApi;
+  await migrateLegacy(bb, db);
+  const closed = db
+    .prepare("SELECT key,state,reason FROM board_legacy ORDER BY key")
+    .all();
+  expect(closed).toEqual([
+    { key: "conflict-fact", state: "closed", reason: "conflict" },
+    { key: "conflict-runs", state: "closed", reason: "conflict" },
+  ]);
+  expect(
+    (db.prepare("SELECT count(*) AS n FROM boards").get() as { n: number }).n,
+  ).toBe(0);
+  // A later confirming listing cannot reopen the closed keys or import them.
+  await migrateLegacy(bb, db);
+  listed = false;
+  await migrateLegacy(bb, db);
+  expect(
+    db.prepare("SELECT key,state,reason FROM board_legacy ORDER BY key").all(),
+  ).toEqual(closed);
+  expect(
+    (db.prepare("SELECT count(*) AS n FROM boards").get() as { n: number }).n,
+  ).toBe(0);
+  expect(
+    db.prepare("SELECT thread FROM scenes WHERE thread='conflict-runs'").get(),
+  ).toEqual({ thread: "conflict-runs" });
+  expect(logs.join("\n")).not.toContain("conflict-runs");
+  expect(logs.join("\n")).not.toContain("conflict-fact");
+  db.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("late deletion fact and successful restart after an SDK error recover pending keys once", async () => {
+  const mode = { list: "empty" as "empty" | "ok" | "error" };
+  const listing = async () => {
+    if (mode.list === "error") throw Error("SDK temporary failure");
+    if (mode.list === "empty") return [];
+    return [
+      makeThreadResponse({ id: "late-deleted", projectId: "p1" }),
+      makeThreadResponse({ id: "sdk-error-map", projectId: "p1" }),
+    ];
+  };
+  const host = legacyHost(async () => listing());
+  const db = host.bb.storage.database();
+  host.bb.storage.migrate(db, oldMigrations);
+  db.prepare("INSERT INTO scenes VALUES(?,?)").run(
+    "late-deleted",
+    listedScene("Late deleted map"),
+  );
+  let second = legacyHost(async () => listing());
+  const secondDb = second.bb.storage.database();
+  second.bb.storage.migrate(secondDb, oldMigrations);
+  secondDb
+    .prepare("INSERT INTO scenes VALUES(?,?)")
+    .run("sdk-error-map", listedScene("SDK error map"));
+  plugin(host.bb);
+  plugin(second.bb);
+  try {
+    // Empty listing leaves the key pending with no map or binding.
+    expect(await host.harness.behavior.callRpc("boards", "new-thread")).toEqual(
+      [],
+    );
+    expect(
+      db
+        .prepare("SELECT state FROM board_legacy WHERE key='late-deleted'")
+        .get(),
+    ).toEqual({ state: "pending" });
+    // A later deletion fact carries the proven project without reviving the thread.
+    await host.harness.behavior.emitThreadEvent("thread.deleted", {
+      thread: makeThreadResponse({ id: "late-deleted", projectId: "p1" }),
+    });
+    let boards: { id: string; name: string }[] = [];
+    await vi.waitFor(async () => {
+      boards = (await host.harness.behavior.callRpc(
+        "boards",
+        "new-thread",
+      )) as { id: string; name: string }[];
+      expect(boards).toHaveLength(1);
+    });
+    expect(boards[0].name).toBe("Late deleted map");
+    expect(
+      await host.harness.behavior.callRpc("boardFor", "late-deleted"),
+    ).toBeNull();
+    expect(
+      await host.harness.behavior.callRpc("read", {
+        thread: "new-thread",
+        board: boards[0].id,
+      }),
+    ).toMatchObject({ title: "Late deleted map" });
+    await expect(
+      host.harness.behavior.callRpc("read", {
+        thread: "new-thread",
+        board: "late-deleted",
+      }),
+    ).rejects.toThrow(/unavailable/);
+    // Re-emitting the fact creates no second import.
+    await host.harness.behavior.emitThreadEvent("thread.deleted", {
+      thread: makeThreadResponse({ id: "late-deleted", projectId: "p2" }),
+    });
+    expect(
+      (db.prepare("SELECT count(*) AS n FROM boards").get() as { n: number }).n,
+    ).toBe(1);
+
+    // SDK failure closes nothing; a successful plugin restart imports once.
+    mode.list = "error";
+    second = await second.harness.lifecycle.reload(plugin);
+    expect(
+      await second.harness.behavior.callRpc("boards", "new-thread"),
+    ).toEqual([]);
+    expect(
+      second.bb.storage
+        .database()
+        .prepare("SELECT state FROM board_legacy WHERE key='sdk-error-map'")
+        .get(),
+    ).toEqual({ state: "pending" });
+    mode.list = "ok";
+    second = await second.harness.lifecycle.reload(plugin);
+    let recovered: { id: string; name: string }[] = [];
+    await vi.waitFor(async () => {
+      recovered = (await second.harness.behavior.callRpc(
+        "boards",
+        "new-thread",
+      )) as { id: string; name: string }[];
+      expect(recovered).toHaveLength(1);
+    });
+    expect(recovered[0].name).toBe("SDK error map");
+    expect(
+      second.bb.storage
+        .database()
+        .prepare("SELECT state FROM board_legacy WHERE key='sdk-error-map'")
+        .get(),
+    ).toEqual({ state: "migrated" });
+  } finally {
+    await host.harness.lifecycle.dispose();
+    await second.harness.lifecycle.dispose();
+  }
+});
+
+test("operations wait for an in-flight asynchronous migration barrier", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const host = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk({
+      get: async ({ threadId }: { threadId: string }) =>
+        makeThreadResponse({ id: threadId, projectId: "p1" }),
+      list: async ({ threadIds }: { threadIds?: string[] }) => {
+        await gate;
+        return (threadIds ?? ["wait-key"]).map((id) =>
+          makeThreadResponse({ id, projectId: "p1" }),
+        );
+      },
+    }),
+  });
+  const db = host.bb.storage.database();
+  host.bb.storage.migrate(db, oldMigrations);
+  db.prepare("INSERT INTO scenes VALUES(?,?)").run(
+    "wait-key",
+    listedScene("Waiting map"),
+  );
+  plugin(host.bb);
+  try {
+    let finished = false;
+    const pending = host.harness.behavior
+      .callRpc("boards", "new-thread")
+      .then((list) => {
+        finished = true;
+        return list as { name: string }[];
+      });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(finished).toBe(false);
+    release();
+    const list = await pending;
+    expect(list).toHaveLength(1);
+    expect(list[0].name).toBe("Waiting map");
+  } finally {
+    await host.harness.lifecycle.dispose();
+  }
+});
+
+test("deleting a migrated map does not re-import it after restart", async () => {
+  const mode = { list: true };
+  let host = legacyHost(async ({ threadIds }) =>
+    mode.list
+      ? (threadIds ?? ["keep-deleted"]).map((id) =>
+          makeThreadResponse({ id, projectId: "p1" }),
+        )
+      : [],
+  );
+  const db = host.bb.storage.database();
+  host.bb.storage.migrate(db, oldMigrations);
+  db.prepare("INSERT INTO scenes VALUES(?,?)").run(
+    "keep-deleted",
+    listedScene("Deleted once"),
+  );
+  plugin(host.bb);
+  try {
+    let boards: { id: string }[] = [];
+    await vi.waitFor(async () => {
+      boards = (await host.harness.behavior.callRpc(
+        "boards",
+        "keep-deleted",
+      )) as { id: string }[];
+      expect(boards).toHaveLength(1);
+    });
+    const boardId = boards[0].id;
+    await host.harness.behavior.callRpc("deleteBoard", {
+      thread: "keep-deleted",
+      board: boardId,
+    });
+    mode.list = false;
+    host = await host.harness.lifecycle.reload(plugin);
+    expect(
+      await host.harness.behavior.callRpc("boards", "keep-deleted"),
+    ).toEqual([]);
+    await expect(
+      host.harness.behavior.callRpc("read", {
+        thread: "keep-deleted",
+        board: boardId,
+      }),
+    ).rejects.toThrow(/unavailable/);
+    expect(
+      host.bb.storage
+        .database()
+        .prepare(
+          "SELECT state,board FROM board_legacy WHERE key='keep-deleted'",
+        )
+        .get(),
+    ).toEqual({ state: "migrated", board: boardId });
+  } finally {
+    await host.harness.lifecycle.dispose();
+  }
 });

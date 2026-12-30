@@ -31,6 +31,8 @@ type CommitResult = BoardState & { prior?: Scene };
 type SceneOptions = {
   threadId: string;
   board: string;
+  panel: string;
+  generation: number;
   visible: boolean;
   svg: RefObject<SVGSVGElement | null>;
   onSay?: (text: string) => void;
@@ -50,6 +52,8 @@ function pageVisible() {
 export function useScene({
   threadId,
   board: boardId,
+  panel,
+  generation,
   visible,
   svg,
   onSay,
@@ -62,6 +66,10 @@ export function useScene({
   const [enqueue] = useState(createEditQueue);
   const activeBoard = useRef(boardId);
   activeBoard.current = boardId;
+  const activePanel = useRef(panel);
+  activePanel.current = panel;
+  const activeGeneration = useRef(generation);
+  activeGeneration.current = generation;
 
   const accept = useCallback(
     (next: BoardState, forBoard = activeBoard.current) => {
@@ -106,7 +114,7 @@ export function useScene({
   const { data: tickets } = experimental_useRpcQuery({
     contract: captureContract,
     method: "captureQueue",
-    input: { thread: threadId, board: boardId },
+    input: { thread: threadId, board: boardId, panel, generation },
     enabled: canCapture,
   });
   // Query refreshes can repeat tickets while a previous PNG is in flight.
@@ -118,6 +126,8 @@ export function useScene({
     }
     const previous = capturing.current;
     capturing.current = new Set(tickets);
+    const forPanel = panel;
+    const forGeneration = generation;
     for (const ticket of tickets) {
       if (previous.has(ticket)) continue;
       const capture = async () => {
@@ -131,18 +141,32 @@ export function useScene({
         if (
           !document.hidden &&
           capturing.current.has(ticket) &&
-          activeBoard.current === boardId
+          activeBoard.current === boardId &&
+          activePanel.current === forPanel &&
+          activeGeneration.current === forGeneration
         )
           await rpc.call("frame", {
             thread: threadId,
             board: boardId,
+            panel: forPanel,
+            generation: forGeneration,
             ticket,
             png,
           });
       };
       void capture().catch(report);
     }
-  }, [canCapture, tickets, threadId, boardId, svg, rpc, report]);
+  }, [
+    canCapture,
+    tickets,
+    threadId,
+    boardId,
+    panel,
+    generation,
+    svg,
+    rpc,
+    report,
+  ]);
   // Keep the original revision of a drag so it cannot overwrite a concurrent change.
   function send(
     edit: Patch | HistoryStep["direction"],

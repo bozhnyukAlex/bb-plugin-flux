@@ -5,11 +5,15 @@ import {
 import { expect, test, vi } from "vitest";
 
 import plugin from "../../src/server";
+import { board } from "../../src/server/history";
 import { workspace } from "../../src/shared/work";
 import { createMap, threadSdk } from "../maps";
 
 function setup(projects: Record<string, string>, spawnError = false) {
-  const children: ReturnType<typeof makeThreadResponse>[] = [];
+  const children: {
+    parent: string | undefined;
+    thread: ReturnType<typeof makeThreadResponse>;
+  }[] = [];
   let spawns = 0;
   const host = createFakePluginHost({
     pluginId: "flux",
@@ -28,7 +32,10 @@ function setup(projects: Record<string, string>, spawnError = false) {
               projectId: projects[id] ?? "p1",
             }),
           );
-        if (args.parentThreadId) return children;
+        if (args.parentThreadId)
+          return children
+            .filter((child) => child.parent === args.parentThreadId)
+            .map((child) => child.thread);
         return Object.entries(projects).map(([id, projectId]) =>
           makeThreadResponse({ id, projectId }),
         );
@@ -42,10 +49,15 @@ function setup(projects: Record<string, string>, spawnError = false) {
           parentThreadId: args.parentThreadId,
           originPluginId: "flux",
         });
-        children.push(child);
+        children.push({ parent: args.parentThreadId, thread: child });
         return child;
       },
       getPluginMetadata: async () => ({}),
+      send: async () => ({
+        ok: true,
+        delivery: "sent" as const,
+        messageSequence: 1,
+      }),
       stop: async () => ({ ok: true }),
     }),
   });
@@ -163,6 +175,49 @@ test("a worker reads and edits B with its active run without leaking B IDs or re
       source: "synthetic",
       targets: editB.ids,
     };
+    // Targets must belong to the target map before any material/status change.
+    await expect(
+      tool(
+        "publish",
+        {
+          run,
+          boardId: A.id,
+          entry: { ...entry, targets: editB.ids },
+          final: true,
+        },
+        "worker0",
+      ),
+    ).rejects.toThrow(/targets must be existing/);
+    await expect(
+      tool(
+        "publish",
+        {
+          run,
+          boardId: B.id,
+          entry: { ...entry, targets: editA.ids },
+          final: false,
+        },
+        "worker0",
+      ),
+    ).rejects.toThrow(/targets must be existing/);
+    expect(
+      workspace.parse(await rpc("workspace", { thread: "owner", board: A.id }))
+        .materials,
+    ).toEqual([]);
+    expect(
+      (
+        (await rpc("memory", {
+          thread: "owner",
+          board: B.id,
+          command: { action: "search" },
+        })) as { items: unknown[] }
+      ).items,
+    ).toEqual([]);
+    expect(
+      workspace.parse(await rpc("workspace", { thread: "owner", board: A.id }))
+        .tasks[0],
+    ).toMatchObject({ run, outcome: "no final result" });
+    // The same object ID on A and B is valid on either map.
     const interim = await tool(
       "publish",
       { run, boardId: B.id, entry, final: false },
@@ -372,6 +427,21 @@ test("an unconfirmed spawn keeps the map and pair guarded across restart", async
     await expect(
       rpc("deleteBoard", { thread: "owner", board: A.id }),
     ).rejects.toThrow(/Stop active tasks/);
+    // Unwatch only hides pending work; it does not remove execution protection.
+    await rpc("watch", {
+      thread: "owner",
+      board: A.id,
+      worker: result.run,
+      watch: false,
+      targets: [],
+    });
+    expect(
+      workspace.parse(await rpc("workspace", { thread: "owner", board: A.id }))
+        .tasks,
+    ).toEqual([]);
+    await expect(
+      rpc("deleteBoard", { thread: "owner", board: A.id }),
+    ).rejects.toThrow(/Stop active tasks/);
     hostRef = await h.lifecycle.reload(plugin);
     await expect(
       hostRef.harness.behavior.callRpc("deleteBoard", {
@@ -398,7 +468,7 @@ test("a BB thread cascade marks active runs interrupted while keeping completed 
       title: "Done",
       body: "Verified result",
       source: "synthetic",
-      targets: ["model"],
+      targets: [],
     };
     await tool(
       "publish",
@@ -447,5 +517,360 @@ test("a BB thread cascade marks active runs interrupted while keeping completed 
     expect(cli.exitCode).toBe(1);
   } finally {
     await h.lifecycle.dispose();
+  }
+});
+
+test("a lost spawn reply still identifies the worker once, even after dismissal and restart", async () => {
+  const children: {
+    parent: string | undefined;
+    thread: ReturnType<typeof makeThreadResponse>;
+  }[] = [];
+  const metadata = new Map<string, Record<string, string>>();
+  let spawns = 0;
+  const host = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk({
+      get: async ({ threadId }: { threadId: string }) =>
+        makeThreadResponse({ id: threadId, projectId: "p1" }),
+      list: async (
+        args: {
+          threadIds?: string[];
+          parentThreadId?: string;
+          includeHidden?: boolean;
+        } = {},
+      ) => {
+        if (args.threadIds)
+          return children
+            .filter((child) => args.threadIds!.includes(child.thread.id))
+            .map((child) => child.thread);
+        if (args.parentThreadId)
+          return children
+            .filter((child) => child.parent === args.parentThreadId)
+            .map((child) => child.thread);
+        return children.map((child) => child.thread);
+      },
+      spawn: async (args: {
+        parentThreadId?: string;
+        pluginMetadata?: Record<string, string>;
+      }) => {
+        spawns++;
+        const child = makeThreadResponse({
+          id: "worker" + children.length,
+          projectId: "p1",
+          parentThreadId: args.parentThreadId,
+          originPluginId: "flux",
+        });
+        children.push({ parent: args.parentThreadId, thread: child });
+        metadata.set(child.id, args.pluginMetadata ?? {});
+        throw Error("Connection lost after accept");
+      },
+      getPluginMetadata: async ({ threadId }: { threadId: string }) =>
+        metadata.get(threadId) ?? {},
+      send: async () => ({
+        ok: true,
+        delivery: "sent" as const,
+        messageSequence: 1,
+      }),
+      stop: async () => ({ ok: true }),
+    }),
+  });
+  plugin(host.bb);
+  let current = host;
+  try {
+    const rpc = host.harness.behavior.callRpc;
+    const A = await createMap(host.harness, "owner", "A");
+    const first = (await rpc("tasks", {
+      thread: "owner",
+      board: A.id,
+      request: crypto.randomUUID(),
+      command: { action: "start", prompt: "Lost reply task" },
+    })) as { run: string };
+    expect(spawns).toBe(1);
+    // The worker acts before any UI reconciliation or spawn confirmation.
+    const inspected = await host.harness.behavior.callAgentTool(
+      "flux_canvas",
+      { action: "inspect", run: first.run, boardId: A.id },
+      { threadId: "worker0", projectId: "p1" },
+    );
+    expect(String(inspected)).toContain(A.id);
+    expect(spawns).toBe(1);
+    const workspaceNow = workspace.parse(
+      await rpc("workspace", { thread: "owner", board: A.id }),
+    );
+    expect(workspaceNow.tasks[0]).toMatchObject({
+      id: "worker0",
+      run: first.run,
+      bound: true,
+    });
+    const forbidden = await host.harness.behavior.runCli(
+      ["patch", A.id, '{"rev":0,"title":"Worker ordinary write"}'],
+      { threadId: "worker0" },
+    );
+    expect(forbidden).toMatchObject({
+      exitCode: 1,
+      stderr: expect.stringMatching(/CLI patch is not available/),
+    });
+
+    const second = (await rpc("tasks", {
+      thread: "owner",
+      board: A.id,
+      request: crypto.randomUUID(),
+      command: { action: "start", prompt: "Lost again" },
+    })) as { run: string };
+    expect(spawns).toBe(2);
+    await rpc("watch", {
+      thread: "owner",
+      board: A.id,
+      worker: second.run,
+      watch: false,
+      targets: [],
+    });
+    current = await host.harness.lifecycle.reload(plugin);
+    const afterRestart = await current.harness.behavior.callAgentTool(
+      "flux_canvas",
+      { action: "inspect", run: second.run, boardId: A.id },
+      { threadId: "worker1", projectId: "p1" },
+    );
+    expect(String(afterRestart)).toContain(A.id);
+    expect(spawns).toBe(2);
+    const boundAfterRestart = workspace.parse(
+      await current.harness.behavior.callRpc("workspace", {
+        thread: "owner",
+        board: A.id,
+      }),
+    );
+    expect(boundAfterRestart.tasks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: "worker1",
+          run: second.run,
+          bound: true,
+        }),
+      ]),
+    );
+    const remember = await current.harness.behavior.runCli(
+      ["remember", A.id, JSON.stringify(entry("Failed"))],
+      { threadId: "worker1" },
+    );
+    expect(remember.exitCode).toBe(1);
+    expect(remember.stderr).toMatch(/CLI remember is not available/);
+  } finally {
+    await current.harness.lifecycle.dispose();
+  }
+});
+
+function entry(title: string) {
+  return {
+    title,
+    body: "body",
+    source: "synthetic",
+    targets: [],
+  };
+}
+
+test("ordinary threads cannot pass a run or change progress, revision, history or targets", async () => {
+  const { h, rpc, tool, start, bound } = setup({
+    owner: "p1",
+    other: "p1",
+    worker0: "p1",
+  });
+  try {
+    const A = await createMap(h, "owner", "A");
+    const run = await start(A.id);
+    await bound(A.id);
+    const edited = await tool(
+      "edit_graph",
+      {
+        run,
+        boardId: A.id,
+        rev: 0,
+        nodes: [{ id: "work", template: "service", title: "Worker node" }],
+      },
+      "worker0",
+    );
+    expect(edited.rev).toBe(1);
+    const snap = async () => ({
+      scene: board.parse(await rpc("read", { thread: "owner", board: A.id })),
+      changes: await rpc("changes", { thread: "owner", board: A.id }),
+      tasks: workspace.parse(
+        await rpc("workspace", { thread: "owner", board: A.id }),
+      ).tasks,
+    });
+    const active = await snap();
+    expect(active.tasks[0].targets).toEqual(edited.ids);
+    for (const runId of [run, crypto.randomUUID()]) {
+      await expect(
+        tool(
+          "edit_graph",
+          {
+            run: runId,
+            boardId: A.id,
+            rev: 1,
+            nodes: [{ id: "spoof", template: "service", title: "Spoof" }],
+          },
+          "other",
+        ),
+      ).rejects.toThrow(/Only a delegated Flux thread may pass a run ID/);
+      expect(await snap()).toEqual(active);
+    }
+    await rpc("tasks", {
+      thread: "owner",
+      board: A.id,
+      request: crypto.randomUUID(),
+      command: { action: "stop", run },
+    });
+    const stopped = await snap();
+    expect(stopped.tasks[0]).toMatchObject({ run, outcome: "stopped" });
+    for (const runId of [run, crypto.randomUUID()]) {
+      await expect(
+        tool(
+          "edit_graph",
+          {
+            run: runId,
+            boardId: A.id,
+            rev: 1,
+            nodes: [{ id: "spoof", template: "service", title: "Spoof" }],
+          },
+          "other",
+        ),
+      ).rejects.toThrow(/Only a delegated Flux thread may pass a run ID/);
+      expect(await snap()).toEqual(stopped);
+    }
+    await expect(
+      tool(
+        "edit_graph",
+        {
+          run,
+          boardId: A.id,
+          rev: 1,
+          nodes: [{ id: "late", template: "service", title: "Late" }],
+        },
+        "worker0",
+      ),
+    ).rejects.toThrow(/active run/);
+    expect(await snap()).toEqual(stopped);
+
+    const next = await start(A.id, "Complete me");
+    await bound(A.id);
+    const nextWorker = workspace
+      .parse(await rpc("workspace", { thread: "owner", board: A.id }))
+      .tasks.find((task) => task.run === next)!.id;
+    await tool(
+      "publish",
+      { run: next, boardId: A.id, entry: entry("Final"), final: true },
+      nextWorker,
+    );
+    const completed = await snap();
+    expect(completed.tasks[0]).toMatchObject({
+      run: next,
+      outcome: "complete",
+    });
+    await expect(
+      tool(
+        "edit_graph",
+        {
+          run: next,
+          boardId: A.id,
+          rev: 1,
+          nodes: [{ id: "spoof", template: "service", title: "Spoof" }],
+        },
+        "other",
+      ),
+    ).rejects.toThrow(/Only a delegated Flux thread may pass a run ID/);
+    expect(await snap()).toEqual(completed);
+  } finally {
+    await h.lifecycle.dispose();
+  }
+});
+
+test("a follow-up supersedes the old run and releases both maps after the last run", async () => {
+  const { host, h, rpc, tool, start, bound } = setup({
+    owner: "p1",
+    worker0: "p1",
+  });
+  let current = host;
+  try {
+    const A = await createMap(h, "owner", "A");
+    const B = await createMap(h, "owner", "B");
+    const first = await start(A.id, "First run");
+    await bound(A.id);
+    await tool(
+      "canvas",
+      { run: first, boardId: B.id, action: "inspect" },
+      "worker0",
+    );
+    const follow = (await rpc("tasks", {
+      thread: "owner",
+      board: A.id,
+      request: crypto.randomUUID(),
+      command: { action: "send_message", run: first, prompt: "Continue" },
+    })) as { run: string };
+    expect(follow.run).not.toBe(first);
+    await vi.waitFor(async () => {
+      const tasks = workspace.parse(
+        await rpc("workspace", { thread: "owner", board: A.id }),
+      ).tasks;
+      expect(tasks.find((task) => task.run === follow.run)).toMatchObject({
+        outcome: "no final result",
+        bound: true,
+      });
+    });
+    await expect(
+      rpc("deleteBoard", { thread: "owner", board: A.id }),
+    ).rejects.toThrow(/Stop active tasks/);
+    await expect(
+      rpc("deleteBoard", { thread: "owner", board: B.id }),
+    ).rejects.toThrow(/Stop active tasks/);
+    // The superseded run may not write to either map.
+    await expect(
+      tool(
+        "publish",
+        { run: first, boardId: A.id, entry: entry("Old"), final: true },
+        "worker0",
+      ),
+    ).rejects.toThrow(/not open/);
+    await expect(
+      tool(
+        "edit_graph",
+        {
+          run: first,
+          boardId: B.id,
+          rev: 0,
+          nodes: [{ id: "old", template: "service" }],
+        },
+        "worker0",
+      ),
+    ).rejects.toThrow(/active run/);
+    await rpc("tasks", {
+      thread: "owner",
+      board: A.id,
+      request: crypto.randomUUID(),
+      command: { action: "stop", run: follow.run },
+    });
+    // Both maps stay freed after a restart once the last run is stopped.
+    current = await h.lifecycle.reload(plugin);
+    await current.harness.behavior.callRpc("deleteBoard", {
+      thread: "owner",
+      board: B.id,
+    });
+    await current.harness.behavior.callRpc("deleteBoard", {
+      thread: "owner",
+      board: A.id,
+    });
+    await expect(
+      current.harness.behavior.callRpc("read", {
+        thread: "owner",
+        board: B.id,
+      }),
+    ).rejects.toThrow(/unavailable/);
+    await expect(
+      current.harness.behavior.callRpc("read", {
+        thread: "owner",
+        board: A.id,
+      }),
+    ).rejects.toThrow(/unavailable/);
+  } finally {
+    await current.harness.lifecycle.dispose();
   }
 });

@@ -22,12 +22,15 @@ const labels = {
 export function useVoice(
   threadId: string,
   board: string,
+  generation: number,
   visible: boolean,
   report: (error: unknown) => void,
   emit?: Emit,
 ) {
   const boardRef = useRef(board);
   boardRef.current = board;
+  const generationRef = useRef(generation);
+  generationRef.current = generation;
   const sdk = useSdk();
   const current = useRef<AbortController | null>(null);
   const [take, setTake] = useState<(Take & { title: string }) | null>(null);
@@ -59,6 +62,20 @@ export function useVoice(
     return () =>
       document.removeEventListener("visibilitychange", checkVisibility);
   }, [visible, listening, cancel]);
+  const mounted = useRef({ board, generation });
+  useEffect(() => {
+    if (
+      mounted.current.board !== board ||
+      mounted.current.generation !== generation
+    ) {
+      mounted.current = { board, generation };
+      if (current.current) {
+        current.current.abort();
+        current.current = null;
+        setTake(null);
+      }
+    }
+  }, [board, generation]);
 
   async function start(title: string, context: string, onSent?: () => void) {
     if (current.current || !visible) return;
@@ -69,6 +86,7 @@ export function useVoice(
     const operation = crypto.randomUUID();
     const started = performance.now();
     const sourceBoard = board;
+    const sourceGeneration = generation;
     emit?.("dictation.started", { operation, target: title, context });
     signal.addEventListener(
       "abort",
@@ -94,7 +112,12 @@ export function useVoice(
       if (!text) throw Error("No speech detected. Please try again.");
 
       if (signal.aborted) throw Error("Dictation cancelled.");
-      assertDictationTarget(boardRef.current, sourceBoard);
+      assertDictationTarget(
+        boardRef.current,
+        sourceBoard,
+        generationRef.current,
+        sourceGeneration,
+      );
       setTake({ title, phase: "sending" });
       emit?.("dictation.transcribed", {
         operation,

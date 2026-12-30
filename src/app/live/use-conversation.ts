@@ -16,7 +16,7 @@ import {
   type FromProvider,
 } from "../../shared/conversation";
 import type { Emit } from "../../shared/trace";
-import type { Activity } from "../../shared/work";
+import { publicTask } from "../../shared/work";
 import type { Trace } from "../trace/use-trace";
 import { openAudio } from "./audio";
 import { CanvasChannel } from "./channel";
@@ -28,18 +28,6 @@ type Phase =
   | "reconnecting"
   | "listening"
   | "speaking";
-
-// Only share task metadata in Canvas mode, without the BB thread's internal step text.
-function taskStatus({
-  run,
-  title,
-  status,
-  outcome,
-  materialId,
-  targets,
-}: Activity) {
-  return { run, title, status, outcome, materialId, targets };
-}
 
 function endpoint(id: string, choice: Choice, thread: string) {
   const url = new URL(
@@ -68,9 +56,8 @@ export function useConversation(
   const rpc = useRpc<typeof rpcContract>();
   const pluginId = experimental_usePluginId();
   const current = useRef<Call | null>(null);
-  const boardRef = useRef(board);
-  boardRef.current = board;
   const level = useRef(0);
+  const [choice, setChoice] = useState<Choice>();
   const [canvas, setCanvas] = useState<CanvasChannel>();
   const [commandIds, setCommandIds] = useState<string[]>([]);
   // React may batch several confirmations in a single render. The layout effect
@@ -96,6 +83,7 @@ export function useConversation(
     level.current = 0;
     setMuted(false);
     setStarted(0);
+    setChoice(undefined);
     setPhase("off");
     setError(message);
   }, []);
@@ -120,6 +108,7 @@ export function useConversation(
   async function start(choice: Choice) {
     if (current.current || !visible || document.hidden) return;
     const call: Call = { controller: new AbortController(), muted: false };
+    setChoice(choice);
     const binding = trace.recording && {
       ...trace.recording,
       call: crypto.randomUUID(),
@@ -254,21 +243,25 @@ export function useConversation(
                   choice.work
                     ? {
                         rights: choice.work,
-                        execute: async (command) => {
+                        execute: async (command, boardId) => {
                           if (command.action === "memory")
                             return rpc.call("memory", {
                               thread,
-                              board: boardRef.current,
+                              board: boardId,
                               command: command.edit,
                             });
                           const result = await rpc.call("tasks", {
                             thread,
-                            board: boardRef.current,
+                            board: boardId,
                             request: command.request,
                             command: command.edit,
                           });
                           if (choice.work === "memory" && result.tasks)
-                            return { tasks: result.tasks.map(taskStatus) };
+                            return {
+                              ...result,
+                              boardId,
+                              tasks: result.tasks.map(publicTask),
+                            };
                           return result;
                         },
                       }
@@ -324,6 +317,7 @@ export function useConversation(
     phase,
     commandId: commandIds.at(-1),
     canvas,
+    choice,
     active: phase !== "off",
     level,
     error,

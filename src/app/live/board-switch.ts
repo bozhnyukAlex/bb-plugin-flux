@@ -10,7 +10,17 @@ export async function switchPanelBoard<T>(steps: {
   return value;
 }
 
-export function assertDictationTarget(current: string, source: string) {
-  if (current !== source)
+export function assertDictationTarget(
+  current: string,
+  source: string,
+  currentGeneration?: number,
+  sourceGeneration?: number,
+) {
+  if (
+    current !== source ||
+    (currentGeneration !== undefined &&
+      sourceGeneration !== undefined &&
+      currentGeneration !== sourceGeneration)
+  )
     throw Error("Map changed before sending dictation. Record again.");
 }

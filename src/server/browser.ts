@@ -212,22 +212,53 @@ export function browserWindows(source: ChromeProfile) {
 
 export function registerBrowser(
   bb: BbPluginApi,
-  read: (threadId: string) => Scene,
+  read: (boardId: string) => Scene,
+  authorize: (thread: string, board: string) => Promise<unknown>,
+  windows = browserWindows(() => bb.storage.experimental_directory()),
 ) {
-  const windows = browserWindows(() => bb.storage.experimental_directory());
   bb.onDispose(windows.dispose);
   bb.http.experimental_websocket(
     "/browser",
     ({ url, headers }) => {
-      const thread = url.searchParams.get("thread");
+      const thread = url.searchParams.get("thread") ?? "";
+      const board = url.searchParams.get("board") ?? "";
       const id = url.searchParams.get("node");
-      // Only the registered scene supplies the URL. No arbitrary CDP or cookie access.
-      const n = thread && read(thread).nodes.find((item) => item.id === id);
-      if (!headers.get("origin") || !n || n.kind !== "browser")
+      if (!headers.get("origin"))
         return {
           onOpen: (s) => s.close(1008, "Browser window not found on the map"),
         };
-      return windows.connect(n);
+      let connection: ReturnType<typeof windows.connect> | undefined;
+      let failed = false;
+      return {
+        async onOpen(socket) {
+          try {
+            if (
+              !/^[A-Za-z0-9_-]+$/.test(thread) ||
+              !/^[A-Za-z0-9_-]+$/.test(board)
+            )
+              throw Error("Invalid map identity.");
+            await authorize(thread, board);
+            // Only the saved scene of the authorized map supplies the URL.
+            const n = read(board).nodes.find((item) => item.id === id);
+            if (!n || n.kind !== "browser")
+              throw Error("Browser window not found on the map.");
+            connection = windows.connect(n);
+            await connection.onOpen?.(socket);
+          } catch {
+            failed = true;
+            socket.close(1008, "Browser window not found on the map");
+          }
+        },
+        onMessage(socket, data) {
+          if (!failed) connection?.onMessage?.(socket, data);
+        },
+        onClose(socket, event) {
+          if (!failed) connection?.onClose?.(socket, event);
+        },
+        onError(socket, error) {
+          if (!failed) connection?.onError?.(socket, error);
+        },
+      };
     },
     { auth: "local" },
   );

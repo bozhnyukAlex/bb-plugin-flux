@@ -185,23 +185,27 @@ test("trace events from another map never enter A's recording, including rejecte
       expect(w.tasks[0]?.bound).toBe(true);
     });
     const marker = "SECRET_MARKER_ON_B_9281";
-    await h.behavior.callAgentTool(
-      "flux_edit_graph",
-      {
-        run,
-        boardId: B.id,
-        rev: 0,
-        nodes: [
+    const editedB = JSON.parse(
+      String(
+        await h.behavior.callAgentTool(
+          "flux_edit_graph",
           {
-            id: "bnode",
-            template: "service",
-            title: marker,
-            placement: { x: 0, y: 0 },
+            run,
+            boardId: B.id,
+            rev: 0,
+            nodes: [
+              {
+                id: "bnode",
+                template: "service",
+                title: marker,
+                placement: { x: 0, y: 0 },
+              },
+            ],
           },
-        ],
-      },
-      { threadId: "worker", projectId: "p1" },
-    );
+          { threadId: "worker", projectId: "p1" },
+        ),
+      ),
+    ) as { ids: string[] };
     await h.behavior.callAgentTool(
       "flux_publish",
       {
@@ -212,10 +216,38 @@ test("trace events from another map never enter A's recording, including rejecte
           title: marker,
           body: "B material body " + marker,
           source: "synthetic",
-          targets: ["bnode_x"],
+          targets: editedB.ids,
         },
       },
       { threadId: "worker", projectId: "p1" },
+    );
+    // Positive control: a real A edit and a worker list call are recorded.
+    await h.behavior.callAgentTool(
+      "flux_edit_graph",
+      {
+        run,
+        boardId: A.id,
+        rev: 0,
+        nodes: [
+          {
+            id: "anode",
+            template: "service",
+            title: "A_CONTROL_MARKER",
+            placement: { x: 0, y: 0 },
+          },
+        ],
+      },
+      { threadId: "worker", projectId: "p1" },
+    );
+    await h.behavior.callAgentTool(
+      "flux_canvas",
+      { action: "list", run },
+      { threadId: "worker", projectId: "p1" },
+    );
+    await h.behavior.callAgentTool(
+      "flux_canvas",
+      { action: "list", boardId: B.id },
+      { threadId: "t1", projectId: "p1" },
     );
     // A rejected call for B must not appear in A either.
     await expect(
@@ -275,8 +307,9 @@ test("trace events from another map never enter A's recording, including rejecte
     expect(rawA).not.toContain(marker);
     expect(rawA).not.toContain(B.id);
     expect(rawA).not.toContain("bnode");
+    expect(rawA).toContain("A_CONTROL_MARKER");
     const namesA = rowsA.map((r) => r.name);
-    expect(namesA).not.toContain("bb.toolResult");
+    expect(namesA).toContain("bb.toolResult");
     expect(namesA).toEqual(
       expect.arrayContaining(["map.initial", "bb.request"]),
     );
@@ -312,20 +345,28 @@ test("snapshot tickets target one visible panel map and reject stale or foreign 
   try {
     const A = await createMap(h, "t1", "A");
     const B = await createMap(h, "t2", "B");
+    const panelA = crypto.randomUUID();
     const watchA = h.behavior.experimental_watchRpc("captureQueue", {
-      input: { thread: "t1", board: A.id },
+      input: { thread: "t1", board: A.id, panel: panelA, generation: 0 },
     });
     const pending = h.behavior.runCli(["snapshot"], { threadId: "t1" });
-    const ticket = (await rpc("captureQueue", {
-      thread: "t1",
-      board: A.id,
-    })) as string[];
-    expect(ticket).toHaveLength(1);
+    let ticket: string[] = [];
+    await vi.waitFor(async () => {
+      ticket = (await rpc("captureQueue", {
+        thread: "t1",
+        board: A.id,
+        panel: panelA,
+        generation: 0,
+      })) as string[];
+      expect(ticket).toHaveLength(1);
+    });
     // A ticket cannot be answered for another map or by an unbound thread.
     await expect(
       rpc("frame", {
         thread: "t1",
         board: B.id,
+        panel: panelA,
+        generation: 0,
         ticket: ticket[0],
         png,
       }),
@@ -334,6 +375,8 @@ test("snapshot tickets target one visible panel map and reject stale or foreign 
       rpc("frame", {
         thread: "t2",
         board: A.id,
+        panel: panelA,
+        generation: 0,
         ticket: ticket[0],
         png,
       }),
@@ -341,6 +384,8 @@ test("snapshot tickets target one visible panel map and reject stale or foreign 
     await rpc("frame", {
       thread: "t1",
       board: A.id,
+      panel: panelA,
+      generation: 0,
       ticket: ticket[0],
       png,
     });
@@ -356,29 +401,41 @@ test("snapshot tickets target one visible panel map and reject stale or foreign 
       rpc("frame", {
         thread: "t1",
         board: A.id,
+        panel: panelA,
+        generation: 0,
         ticket: ticket[0],
         png,
       }),
     ).rejects.toThrow(/Select this map/);
+    const panelB = crypto.randomUUID();
     h.behavior.experimental_watchRpc("captureQueue", {
-      input: { thread: "t1", board: B.id },
+      input: { thread: "t1", board: B.id, panel: panelB, generation: 1 },
     });
     const pendingB = h.behavior.runCli(["snapshot"], { threadId: "t1" });
-    const ticketsB = (await rpc("captureQueue", {
-      thread: "t1",
-      board: B.id,
-    })) as string[];
-    expect(ticketsB).toHaveLength(1);
+    let ticketsB: string[] = [];
+    await vi.waitFor(async () => {
+      ticketsB = (await rpc("captureQueue", {
+        thread: "t1",
+        board: B.id,
+        panel: panelB,
+        generation: 1,
+      })) as string[];
+      expect(ticketsB).toHaveLength(1);
+    });
     // A late ticket from A cannot answer B's request.
     await rpc("frame", {
       thread: "t1",
       board: B.id,
+      panel: panelA,
+      generation: 0,
       ticket: ticket[0],
       png,
     });
     await rpc("frame", {
       thread: "t1",
       board: B.id,
+      panel: panelB,
+      generation: 1,
       ticket: ticketsB[0],
       png,
     });

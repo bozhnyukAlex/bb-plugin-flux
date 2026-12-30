@@ -24,6 +24,23 @@ test("materials are scoped, pageable, versioned and cleaned with their map", asy
     const thread = "map";
     const { id: board } = await createMap(h, thread);
     const { id: otherBoard } = await createMap(h, "other-thread");
+    await h.behavior.callRpc("patch", {
+      thread,
+      board,
+      edit: {
+        rev: 0,
+        nodes: [
+          {
+            id: "model",
+            kind: "service",
+            title: "Model",
+            color: "ice",
+            x: 0,
+            y: 0,
+          },
+        ],
+      },
+    });
     const body = "я".repeat(17000) + " запрос";
     const result = await h.behavior.runCli(
       ["remember", board, JSON.stringify({ ...entry, body })],
@@ -155,6 +172,13 @@ test("recover a lost spawn acknowledgement once, isolate run publications and re
       {
         get: async ({ threadId }: { threadId: string }) =>
           makeThreadResponse({ id: threadId }),
+        list: async (
+          args: { threadIds?: string[]; parentThreadId?: string } = {},
+        ) => {
+          if (args.threadIds)
+            return args.threadIds.includes(worker.id) ? [worker] : [];
+          return args.parentThreadId === thread ? [worker] : [];
+        },
         spawn: async (args: {
           parentThreadId?: string;
           parentNotifications?: string;
@@ -169,7 +193,6 @@ test("recover a lost spawn acknowledgement once, isolate run publications and re
           throw Error("Connection lost after accept");
         },
         getPluginMetadata: async () => metadata,
-        list: async () => [worker],
         send: async ({ threadId }: { threadId: string }) => {
           expect(threadId).toBe(worker.id);
           sends++;
@@ -186,6 +209,23 @@ test("recover a lost spawn acknowledgement once, isolate run publications and re
   plugin(bb);
   try {
     const { id: board } = await createMap(h, thread);
+    await h.behavior.callRpc("patch", {
+      thread,
+      board,
+      edit: {
+        rev: 0,
+        nodes: [
+          {
+            id: "model",
+            kind: "service",
+            title: "Model",
+            color: "ice",
+            x: 0,
+            y: 0,
+          },
+        ],
+      },
+    });
     const { id: otherBoard } = await createMap(h, "other-thread");
     const ask = async (
       request: string,
@@ -271,6 +311,104 @@ test("recover a lost spawn acknowledgement once, isolate run publications and re
       { outcome: "stopped", run: b.run },
     ]);
     expect((await read()).materials).toHaveLength(1);
+  } finally {
+    await h.lifecycle.dispose();
+  }
+});
+
+test("materials validate targets on the target map while allowing shared IDs and empty targets", async () => {
+  const { bb, harness: h } = createFakePluginHost({
+    pluginId: "flux",
+    sdk: threadSdk(),
+  });
+  plugin(bb);
+  try {
+    const A = await createMap(h, "t1", "A");
+    const B = await createMap(h, "t2", "B");
+    const seed = async (board: string, nodes: string[]) =>
+      h.behavior.callRpc("patch", {
+        thread: "t1",
+        board,
+        edit: {
+          rev: 0,
+          nodes: nodes.map((id) => ({
+            id,
+            kind: "service",
+            title: id,
+            color: "ice",
+            x: 0,
+            y: 0,
+          })),
+        },
+      });
+    await seed(A.id, ["shared", "onlyA"]);
+    await seed(B.id, ["shared", "onlyB"]);
+    const entry = (targets: string[]) => ({
+      title: "Memory " + targets.join(","),
+      body: "Sourced body",
+      source: "synthetic",
+      targets,
+    });
+    const materials = async (board: string, caller: string) =>
+      (await h.behavior.callRpc("memory", {
+        thread: caller,
+        board,
+        command: { action: "search" },
+      })) as { items: unknown[] };
+    // Missing and other-map-only targets fail before any material is stored.
+    const missing = await h.behavior.runCli(
+      ["remember", A.id, JSON.stringify(entry(["missing"]))],
+      { threadId: "t1" },
+    );
+    expect(missing.exitCode).toBe(1);
+    expect(missing.stderr).toMatch(/targets must be existing/);
+    const foreign = await h.behavior.runCli(
+      ["remember", A.id, JSON.stringify(entry(["onlyB"]))],
+      { threadId: "t1" },
+    );
+    expect(foreign.exitCode).toBe(1);
+    expect(foreign.stderr).toMatch(/targets must be existing/);
+    await expect(
+      h.behavior.callRpc("memory", {
+        thread: "t1",
+        board: A.id,
+        command: { action: "remember", entry: entry(["onlyB"]) },
+      }),
+    ).rejects.toThrow(/targets must be existing/);
+    await expect(
+      h.behavior.callRpc("memory", {
+        thread: "t1",
+        board: A.id,
+        command: { action: "remember", entry: entry(["missing"]) },
+      }),
+    ).rejects.toThrow(/targets must be existing/);
+    expect((await materials(A.id, "t1")).items).toEqual([]);
+    // The same object ID is valid on either map, and empty targets are valid.
+    const sharedA = await h.behavior.runCli(
+      ["remember", A.id, JSON.stringify(entry(["shared"]))],
+      { threadId: "t1" },
+    );
+    expect(sharedA.exitCode).toBe(0);
+    for (const board of [A.id, B.id]) {
+      await expect(
+        h.behavior.callRpc("memory", {
+          thread: "t1",
+          board,
+          command: {
+            action: "remember",
+            entry: entry(
+              board === A.id ? ["shared", "onlyA"] : ["shared", "onlyB"],
+            ),
+          },
+        }),
+      ).resolves.toMatchObject({ boardId: board });
+    }
+    const empty = await h.behavior.callRpc("memory", {
+      thread: "t1",
+      board: B.id,
+      command: { action: "remember", entry: entry([]) },
+    });
+    expect(empty).toMatchObject({ boardId: B.id });
   } finally {
     await h.lifecycle.dispose();
   }

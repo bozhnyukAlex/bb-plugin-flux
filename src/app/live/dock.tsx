@@ -1,7 +1,7 @@
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 
-import { allowsImages, type Choice } from "../../shared/conversation";
+import { allowsImages } from "../../shared/conversation";
 import { voiceChoice } from "../../shared/voice-settings";
 import { Icon } from "../components/ui/icon";
 import { Signal } from "./signal";
@@ -48,7 +48,7 @@ export function ConversationDock({
 }) {
   const navigate = useBbNavigate();
   const { settings, error, refresh } = useVoiceSettings(visible);
-  const [choice, choose] = useState<Choice>();
+  const choice = call.choice;
   const trigger = useRef<HTMLButtonElement>(null);
   const end = useRef<HTMLButtonElement>(null);
   const { stop, active } = call;
@@ -136,7 +136,6 @@ export function ConversationDock({
         onClick={() => {
           if (error) return void refresh();
           if (!next) return openSettings();
-          choose(next);
           onStart();
           void call.start(next);
         }}

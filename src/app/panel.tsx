@@ -1,5 +1,5 @@
 import { experimental_useTabVisible, useRpc } from "@get-bb/plugin-sdk/app";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { rpcContract } from "../server";
 import type { HistoryStep } from "../server/history";
@@ -18,8 +18,8 @@ import { Tool } from "./components/tool";
 import { Button } from "./components/ui/button";
 import { Icon } from "./components/ui/icon";
 import { NodeGallery } from "./gallery";
-import { switchPanelBoard } from "./live/board-switch";
 import { ConversationDock } from "./live/dock";
+import { usePanelBoards } from "./live/use-board-selection";
 import { useConversation } from "./live/use-conversation";
 import { Sessions } from "./trace/sessions";
 import { useTrace } from "./trace/use-trace";
@@ -32,6 +32,8 @@ import { useWork } from "./work";
 type BoardProps = {
   threadId: string;
   board: string;
+  panel: string;
+  generation: number;
   maps: BoardInfo[];
   trace: ReturnType<typeof useTrace>;
   call: ReturnType<typeof useConversation>;
@@ -44,6 +46,8 @@ type BoardProps = {
 function Board({
   threadId,
   board,
+  panel,
+  generation,
   maps,
   trace,
   call,
@@ -70,10 +74,19 @@ function Board({
   );
   const currentMap = maps.find((m) => m.id === board);
   const speech = useSpeech(report, trace.emit);
-  const voice = useVoice(threadId, board, visible, report, trace.emit);
+  const voice = useVoice(
+    threadId,
+    board,
+    generation,
+    visible,
+    report,
+    trace.emit,
+  );
   const { scene, connected, send } = useScene({
     threadId,
     board,
+    panel,
+    generation,
     visible,
     svg,
     emit: trace.emit,
@@ -84,6 +97,21 @@ function Board({
     report,
   });
   const widgets = useWidgets(scene?.nodes ?? [], trace.emit);
+  useLayoutEffect(() => {
+    const channel = call.canvas;
+    if (!channel || scene) return;
+    channel.bind({
+      key: board + ":unavailable",
+      context: { available: false, boardId: board },
+      details: () => ({}),
+      cancelCamera: () => {},
+      pause: () => {},
+      progress: () => {},
+      run: () => {
+        throw Error("Map unavailable.");
+      },
+    });
+  }, [call.canvas, board, scene]);
 
   const rpc = useRpc<typeof rpcContract>();
   const base = scene ?? empty;
@@ -536,58 +564,17 @@ export default function Panel({ threadId }: { threadId: string }) {
 function Source({ threadId }: { threadId: string }) {
   const rpc = useRpc<typeof rpcContract>();
   const visible = experimental_useTabVisible();
-  const [board, setBoard] = useState<string | null>();
-  const [maps, setMaps] = useState<BoardInfo[]>([]);
+  const stopOwnRef = useRef<() => Promise<void>>(async () => {});
   const [error, fail] = useState("");
   const report = useCallback(
     (e: unknown) => fail(e instanceof Error ? e.message : String(e)),
     [],
   );
+  const { panel, generation, board, maps, switchBoard, newBoard, renameBoard } =
+    usePanelBoards(threadId, rpc, report, stopOwnRef);
   const trace = useTrace(threadId, board ?? "", report);
+  stopOwnRef.current = trace.stopOwn;
   const call = useConversation(visible, threadId, board ?? "", trace);
-  const refreshMaps = useCallback(async () => {
-    const list = await rpc.call("boards", threadId);
-    setMaps(list);
-    return list;
-  }, [rpc, threadId]);
-  useEffect(() => {
-    let current = true;
-    Promise.all([rpc.call("boardFor", threadId), refreshMaps()]).then(
-      ([selected]) => {
-        if (current) setBoard(selected);
-      },
-      (e) => {
-        if (current) report(e);
-      },
-    );
-    return () => {
-      current = false;
-    };
-  }, [rpc, threadId, refreshMaps, report]);
-  async function switchBoard(next: string) {
-    if (next === board) return;
-    fail("");
-    await switchPanelBoard({
-      stopOwn: trace.stopOwn,
-      open: () => rpc.call("openBoard", { thread: threadId, board: next }),
-      apply: () => setBoard(next),
-    });
-    await refreshMaps();
-  }
-  async function newBoard() {
-    fail("");
-    await switchPanelBoard({
-      stopOwn: trace.stopOwn,
-      open: () => rpc.call("createBoard", { thread: threadId }),
-      apply: (created) => setBoard(created.id),
-    });
-    await refreshMaps();
-  }
-  async function renameBoard(name: string) {
-    if (!board) return;
-    await rpc.call("renameBoard", { thread: threadId, board, name });
-    await refreshMaps();
-  }
   if (board === undefined) return null;
   if (board === null)
     return (
@@ -598,6 +585,8 @@ function Source({ threadId }: { threadId: string }) {
       key={board}
       threadId={threadId}
       board={board}
+      panel={panel}
+      generation={generation}
       maps={maps}
       trace={trace}
       call={call}

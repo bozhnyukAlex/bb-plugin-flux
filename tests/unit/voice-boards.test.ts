@@ -184,6 +184,21 @@ async function setup() {
   };
 }
 
+function panelNodes(nodes: object[] = []) {
+  return nodes.map((value) => {
+    const { placement, ...node } = value as {
+      placement?: { x?: number; y?: number };
+      [key: string]: unknown;
+    };
+    return {
+      ...node,
+      ...(placement && typeof placement.x === "number"
+        ? { x: placement.x, y: placement.y }
+        : {}),
+    };
+  });
+}
+
 function emitTool(
   api: Provider,
   live: boolean,
@@ -295,6 +310,10 @@ test.each([
         if (!tool) continue;
         expect(tool.parameters.properties).toHaveProperty("boardId");
         expect(tool.parameters.required).toContain("boardId");
+        if (!["memory", "tasks"].includes(name)) {
+          expect(tool.parameters.properties).toHaveProperty("rev");
+          expect(tool.parameters.required).toContain("rev");
+        }
       }
       await client.receive(
         JSON.stringify({
@@ -401,6 +420,7 @@ test.each([
             callId: "editA",
             args: {
               boardId: A.id,
+              rev: 1,
               nodes: [
                 {
                   id: "same",
@@ -416,6 +436,7 @@ test.each([
             callId: "editB",
             args: {
               boardId: B.id,
+              rev: 1,
               nodes: [
                 {
                   id: "same",
@@ -431,29 +452,42 @@ test.each([
       );
       await vi.waitFor(() => expect(commands()).toHaveLength(1));
       const command = commands()[0];
-      // The fake panel applies A's command locally before acknowledging.
+      // The fake panel applies the received command content before acknowledging.
+      const appliedA = board.parse(
+        await rpc("read", { thread: "t1", board: A.id }),
+      );
+      const graphA = command.command as {
+        action: string;
+        edit: {
+          nodes?: object[];
+          links?: object[];
+          drop?: string[];
+          move?: object[];
+        };
+      };
+      expect(graphA.action).toBe("graph");
       await rpc("patch", {
         thread: "t1",
         board: A.id,
         edit: {
-          rev: 1,
-          nodes: [
-            {
-              id: "same",
-              kind: "service",
-              title: "A same",
-              color: "ice",
-              x: 40,
-              y: 40,
-            },
-          ],
+          rev: appliedA.rev,
+          ...(graphA.edit.nodes?.length
+            ? { nodes: panelNodes(graphA.edit.nodes) }
+            : {}),
+          ...(graphA.edit.links?.length ? { links: graphA.edit.links } : {}),
+          ...(graphA.edit.drop?.length ? { drop: graphA.edit.drop } : {}),
+          ...(graphA.edit.move?.length ? { move: graphA.edit.move } : {}),
         },
       });
       await client.receive(
         JSON.stringify({
           type: "result",
           id: command.id,
-          text: JSON.stringify({ ok: true, boardId: A.id, rev: 2 }),
+          text: JSON.stringify({
+            ok: true,
+            boardId: A.id,
+            rev: appliedA.rev + 1,
+          }),
         }),
       );
       out = await outputsAfter(api, seen, 2);
@@ -490,6 +524,7 @@ test.each([
             callId: "editA2",
             args: {
               boardId: A.id,
+              rev: 2,
               nodes: [
                 {
                   id: "second",
@@ -505,6 +540,7 @@ test.each([
             callId: "badB",
             args: {
               boardId: B.id,
+              rev: 2,
               objects: [{ id: "missing", title: "bad" }],
             },
           },
@@ -513,28 +549,33 @@ test.each([
       );
       await vi.waitFor(() => expect(commands()).toHaveLength(2));
       const secondCommand = commands()[1];
+      const appliedA2 = board.parse(
+        await rpc("read", { thread: "t1", board: A.id }),
+      );
+      const graphA2 = secondCommand.command as {
+        action: string;
+        edit: { nodes?: object[] };
+      };
+      expect(graphA2.action).toBe("graph");
       await rpc("patch", {
         thread: "t1",
         board: A.id,
         edit: {
-          rev: 2,
-          nodes: [
-            {
-              id: "second",
-              kind: "service",
-              title: "A second",
-              color: "ice",
-              x: 200,
-              y: 40,
-            },
-          ],
+          rev: appliedA2.rev,
+          ...(graphA2.edit.nodes?.length
+            ? { nodes: panelNodes(graphA2.edit.nodes) }
+            : {}),
         },
       });
       await client.receive(
         JSON.stringify({
           type: "result",
           id: secondCommand.id,
-          text: JSON.stringify({ ok: true, boardId: A.id, rev: 3 }),
+          text: JSON.stringify({
+            ok: true,
+            boardId: A.id,
+            rev: appliedA2.rev + 1,
+          }),
         }),
       );
       out = await outputsAfter(api, seen, 2);
@@ -552,31 +593,251 @@ test.each([
   },
 );
 
-test("voice B requests do not leak into A's recording and thread identity is required even without recording", async () => {
+test.each(["gpt-realtime-2.1", "gpt-live-1.2"] as const)(
+  "voice %s B requests do not leak into A's recording and thread identity is required even without recording",
+  async (model) => {
+    const live = model === "gpt-live-1.2";
+    const { h, rpc, A, B, choose, open } = await setup();
+    try {
+      await choose(model, "canvas");
+      // Missing thread identity closes before reaching the provider.
+      const missing = await h.behavior.experimental_openWebSocket(
+        "/conversation?" +
+          new URLSearchParams(
+            voiceChoice({
+              ...defaultPreferences,
+              model,
+              mode: "canvas",
+              snapshots: true,
+            }),
+          ),
+      );
+      await missing.receive(offer);
+      await setImmediate();
+      expect(missing.closeCalls).toHaveLength(1);
+      expect(sockets).toHaveLength(0);
+
+      const panel = crypto.randomUUID();
+      const trace = recording.parse(
+        await rpc("startTrace", { thread: "t1", board: A.id, panel }),
+      );
+      const client = await open("t1", trace);
+      const api = sockets[0];
+      const commands = () =>
+        client.sent
+          .map((s) => JSON.parse(String(s)))
+          .filter((m) => m.type === "command");
+      await client.receive(
+        JSON.stringify({
+          type: "view",
+          version: 1,
+          text: JSON.stringify({ boardId: A.id, sceneRevision: 1 }),
+        }),
+      );
+      emitTool(
+        api,
+        live,
+        [
+          {
+            name: "canvas",
+            callId: "b-inspect",
+            args: {
+              action: "inspect",
+              boardId: B.id,
+              targets: [],
+              option: "",
+            },
+          },
+          {
+            name: "edit_graph",
+            callId: "b-edit",
+            args: {
+              boardId: B.id,
+              rev: 1,
+              nodes: [
+                {
+                  id: "hidden",
+                  template: "service",
+                  title: "SECRET_B_PAYLOAD_4411",
+                  placement: { x: 0, y: 0 },
+                },
+              ],
+            },
+          },
+          {
+            name: "canvas",
+            callId: "a-list",
+            args: { action: "list", boardId: A.id, targets: [], option: "" },
+          },
+          {
+            name: "edit_graph",
+            callId: "a-edit",
+            args: {
+              boardId: A.id,
+              rev: 1,
+              nodes: [
+                {
+                  id: "visible",
+                  template: "service",
+                  title: "A_CONTROL_MARKER_5512",
+                  placement: { x: 0, y: 0 },
+                },
+              ],
+            },
+          },
+        ],
+        1,
+      );
+      await vi.waitFor(() => expect(commands()).toHaveLength(1));
+      const visibleCommand = commands()[0];
+      const appliedVisible = board.parse(
+        await rpc("read", { thread: "t1", board: A.id }),
+      );
+      const visibleGraph = visibleCommand.command as {
+        action: string;
+        edit: { nodes?: object[] };
+      };
+      await rpc("patch", {
+        thread: "t1",
+        board: A.id,
+        edit: {
+          rev: appliedVisible.rev,
+          ...(visibleGraph.edit.nodes?.length
+            ? { nodes: panelNodes(visibleGraph.edit.nodes) }
+            : {}),
+        },
+      });
+      await client.receive(
+        JSON.stringify({
+          type: "result",
+          id: visibleCommand.id,
+          text: JSON.stringify({
+            ok: true,
+            boardId: A.id,
+            rev: appliedVisible.rev + 1,
+          }),
+        }),
+      );
+      const out = await outputsAfter(api, 0, 4);
+      const byCall = new Map(out.map((o) => [o.callId, o.output]));
+      expect(JSON.parse(byCall.get("b-inspect")!)).toMatchObject({
+        ok: true,
+        boardId: B.id,
+      });
+      expect(JSON.parse(byCall.get("b-edit")!)).toMatchObject({
+        ok: true,
+        boardId: B.id,
+      });
+      expect(JSON.parse(byCall.get("a-list")!)).toMatchObject({ ok: true });
+      expect(JSON.parse(byCall.get("a-edit")!)).toMatchObject({
+        ok: true,
+        boardId: A.id,
+      });
+      // A context from another map never enters A's active recording.
+      await client.receive(
+        JSON.stringify({
+          type: "view",
+          version: 2,
+          text: JSON.stringify({
+            boardId: B.id,
+            sceneRevision: 2,
+            marker: "SECRET_VIEW_B_MARKER_8821",
+          }),
+        }),
+      );
+      await client.close();
+      await rpc("stopTrace", {
+        thread: "t1",
+        board: A.id,
+        session: trace.session,
+      });
+      const rows = traceRow.array().parse(
+        await rpc("trace", {
+          thread: "t1",
+          board: A.id,
+          session: trace.session,
+        }),
+      );
+      const detail = await Promise.all(
+        rows.map((r) =>
+          rpc("traceEvent", {
+            thread: "t1",
+            board: A.id,
+            session: trace.session,
+            seq: r.seq,
+          }),
+        ),
+      );
+      const raw = JSON.stringify(detail);
+      expect(raw).toContain("A_CONTROL_MARKER_5512");
+      expect(raw).not.toContain("SECRET_VIEW_B_MARKER_8821");
+      expect(raw).not.toContain("SECRET_B");
+      expect(raw).not.toContain("SECRET_B_PAYLOAD_4411");
+      expect(raw).not.toContain(B.id);
+      expect(raw).not.toContain("b-inspect");
+      expect(raw).not.toContain("b-edit");
+      // A foreign-project thread identity cannot reach B either.
+      const foreign = await h.behavior.experimental_openWebSocket(
+        "/conversation?" +
+          new URLSearchParams(
+            voiceChoice({
+              ...defaultPreferences,
+              model,
+              mode: "canvas",
+              snapshots: true,
+            }),
+          ).toString() +
+          "&thread=foreign",
+      );
+      await foreign.receive(offer);
+      await setImmediate();
+      expect(foreign.closeCalls).toHaveLength(0);
+      expect(JSON.parse(String(foreign.sent[0]))).toMatchObject({
+        type: "answer",
+      });
+      await foreign.receive(connected);
+      const foreignApi = sockets.at(-1)!;
+      foreignApi.onopen!();
+      await foreign.receive(
+        JSON.stringify({
+          type: "view",
+          version: 1,
+          text: JSON.stringify({ boardId: A.id, sceneRevision: 1 }),
+        }),
+      );
+      emitTool(
+        foreignApi,
+        live,
+        [
+          {
+            name: "canvas",
+            callId: "foreignB",
+            args: {
+              action: "inspect",
+              boardId: B.id,
+              targets: [],
+              option: "",
+            },
+          },
+        ],
+        2,
+      );
+      const foreignOut = await outputsAfter(foreignApi, 0, 1);
+      expect(JSON.parse(foreignOut[0].output)).toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/unavailable/),
+      });
+    } finally {
+      await h.lifecycle.dispose();
+    }
+  },
+);
+
+test("combined voice edits on a hidden map keep all marks, graph changes and revision conflicts", async () => {
   const { h, rpc, A, B, choose, open } = await setup();
   try {
     await choose("gpt-realtime-2.1", "canvas");
-    // Missing thread identity closes before reaching the provider.
-    const missing = await h.behavior.experimental_openWebSocket(
-      "/conversation?" +
-        new URLSearchParams(
-          voiceChoice({
-            ...defaultPreferences,
-            mode: "canvas",
-            snapshots: true,
-          }),
-        ),
-    );
-    await missing.receive(offer);
-    await setImmediate();
-    expect(missing.closeCalls).toHaveLength(1);
-    expect(sockets).toHaveLength(0);
-
-    const panel = crypto.randomUUID();
-    const trace = recording.parse(
-      await rpc("startTrace", { thread: "t1", board: A.id, panel }),
-    );
-    const client = await open("t1", trace);
+    const client = await open("t1");
     const api = sockets[0];
     await client.receive(
       JSON.stringify({
@@ -585,126 +846,225 @@ test("voice B requests do not leak into A's recording and thread identity is req
         text: JSON.stringify({ boardId: A.id, sceneRevision: 1 }),
       }),
     );
-    emitTool(
-      api,
-      false,
+    const ring = (target: string) => ({
+      kind: "ring",
+      target,
+      color: "#FF0000",
+      shape: "hand",
+      style: { width: 5 },
+    });
+    const sceneB = async () =>
+      board.parse(await rpc("read", { thread: "t1", board: B.id }));
+    let seq = 0;
+    let seen = 0;
+    const runCalls = async (
+      calls: { name: string; callId: string; args: object }[],
+      count: number,
+    ) => {
+      emitTool(api, false, calls, ++seq);
+      const outputs = await outputsAfter(api, seen, count);
+      seen += count;
+      return new Map(
+        outputs.map((output) => [
+          output.callId,
+          JSON.parse(output.output) as {
+            ok: boolean;
+            error?: string;
+            rev?: number;
+          },
+        ]),
+      );
+    };
+
+    // Two annotations on the same map/base are merged and both saved.
+    const marks = await runCalls(
       [
         {
-          name: "canvas",
-          callId: "b-inspect",
+          name: "annotate",
+          callId: "m1",
           args: {
-            action: "inspect",
+            action: "put",
+            groups: ["g1"],
+            parts: [ring("seed")],
             boardId: B.id,
-            targets: [],
-            option: "",
+            rev: 1,
           },
         },
         {
-          name: "edit_graph",
-          callId: "b-edit",
+          name: "annotate",
+          callId: "m2",
           args: {
+            action: "put",
+            groups: ["g2"],
+            parts: [ring("seed")],
             boardId: B.id,
-            nodes: [
-              {
-                id: "hidden",
-                template: "service",
-                title: "SECRET_B_PAYLOAD_4411",
-                placement: { x: 0, y: 0 },
-              },
-            ],
-          },
-        },
-      ],
-      1,
-    );
-    const out = await outputsAfter(api, 0, 2);
-    expect(JSON.parse(out[0].output)).toMatchObject({
-      ok: true,
-      boardId: B.id,
-    });
-    expect(JSON.parse(out[1].output)).toMatchObject({
-      ok: true,
-      boardId: B.id,
-    });
-    await client.close();
-    await rpc("stopTrace", {
-      thread: "t1",
-      board: A.id,
-      session: trace.session,
-    });
-    const rows = traceRow.array().parse(
-      await rpc("trace", {
-        thread: "t1",
-        board: A.id,
-        session: trace.session,
-      }),
-    );
-    const detail = await Promise.all(
-      rows.map((r) =>
-        rpc("traceEvent", {
-          thread: "t1",
-          board: A.id,
-          session: trace.session,
-          seq: r.seq,
-        }),
-      ),
-    );
-    const raw = JSON.stringify(detail);
-    expect(raw).not.toContain("SECRET_B");
-    expect(raw).not.toContain("SECRET_B_PAYLOAD_4411");
-    expect(raw).not.toContain(B.id);
-    expect(raw).not.toContain("b-inspect");
-    expect(raw).not.toContain("b-edit");
-    // A foreign-project thread identity cannot reach B either.
-    const foreign = await h.behavior.experimental_openWebSocket(
-      "/conversation?" +
-        new URLSearchParams(
-          voiceChoice({
-            ...defaultPreferences,
-            mode: "canvas",
-            snapshots: true,
-          }),
-        ).toString() +
-        "&thread=foreign",
-    );
-    await foreign.receive(offer);
-    await setImmediate();
-    expect(foreign.closeCalls).toHaveLength(0);
-    expect(JSON.parse(String(foreign.sent[0]))).toMatchObject({
-      type: "answer",
-    });
-    await foreign.receive(connected);
-    const foreignApi = sockets.at(-1)!;
-    foreignApi.onopen!();
-    await foreign.receive(
-      JSON.stringify({
-        type: "view",
-        version: 1,
-        text: JSON.stringify({ boardId: A.id, sceneRevision: 1 }),
-      }),
-    );
-    emitTool(
-      foreignApi,
-      false,
-      [
-        {
-          name: "canvas",
-          callId: "foreignB",
-          args: {
-            action: "inspect",
-            boardId: B.id,
-            targets: [],
-            option: "",
+            rev: 1,
           },
         },
       ],
       2,
     );
-    const foreignOut = await outputsAfter(foreignApi, 0, 1);
-    expect(JSON.parse(foreignOut[0].output)).toMatchObject({
-      ok: false,
-      error: expect.stringMatching(/unavailable/),
+    expect(marks.get("m1")).toMatchObject({ ok: true, rev: 2 });
+    expect(marks.get("m2")).toMatchObject({ ok: true, rev: 2 });
+    let current = await sceneB();
+    expect(current.rev).toBe(2);
+    expect(current.annotations?.map((a) => a.id).sort()).toEqual(["g1", "g2"]);
+
+    // A graph edit and an annotation in the same response are planned together.
+    const combined = await runCalls(
+      [
+        {
+          name: "edit_graph",
+          callId: "g1",
+          args: {
+            boardId: B.id,
+            rev: 2,
+            nodes: [
+              {
+                id: "extra",
+                template: "service",
+                title: "Extra",
+                placement: { x: 80, y: 80 },
+              },
+            ],
+          },
+        },
+        {
+          name: "annotate",
+          callId: "g2",
+          args: {
+            action: "put",
+            groups: ["g3"],
+            parts: [ring("seed")],
+            boardId: B.id,
+            rev: 2,
+          },
+        },
+      ],
+      2,
+    );
+    expect(combined.get("g1")).toMatchObject({ ok: true, rev: 3 });
+    expect(combined.get("g2")).toMatchObject({ ok: true, rev: 3 });
+    current = await sceneB();
+    expect(current.rev).toBe(3);
+    const extra = current.nodes.find((node) => node.title === "Extra")!;
+    expect(extra).toBeTruthy();
+    expect(current.annotations?.map((a) => a.id).sort()).toEqual([
+      "g1",
+      "g2",
+      "g3",
+    ]);
+
+    // A failure in one merged operation writes nothing at all.
+    const refused = await runCalls(
+      [
+        {
+          name: "annotate",
+          callId: "bad1",
+          args: {
+            action: "put",
+            groups: ["g4"],
+            parts: [ring("seed")],
+            boardId: B.id,
+            rev: 3,
+          },
+        },
+        {
+          name: "annotate",
+          callId: "bad2",
+          args: {
+            action: "put",
+            groups: ["g5"],
+            parts: [ring("missing")],
+            boardId: B.id,
+            rev: 3,
+          },
+        },
+      ],
+      2,
+    );
+    expect(refused.get("bad1")?.ok).toBe(false);
+    expect(refused.get("bad2")?.ok).toBe(false);
+    expect(refused.get("bad2")?.error).toBeTruthy();
+    current = await sceneB();
+    expect(current.rev).toBe(3);
+    expect(current.annotations?.map((a) => a.id).sort()).toEqual([
+      "g1",
+      "g2",
+      "g3",
+    ]);
+
+    // A concurrent change to another field is merged on the observed base.
+    const changesBefore = (await rpc("changes", {
+      thread: "t1",
+      board: B.id,
+    })) as { rev: number }[];
+    await rpc("patch", {
+      thread: "t1",
+      board: B.id,
+      edit: { rev: 3, move: [{ id: extra.id, x: 100, y: 100 }] },
     });
+    const merged = await runCalls(
+      [
+        {
+          name: "update_objects",
+          callId: "merge",
+          args: {
+            boardId: B.id,
+            rev: 3,
+            objects: [{ id: extra.id, title: "Voice renamed" }],
+          },
+        },
+      ],
+      1,
+    );
+    expect(merged.get("merge")).toMatchObject({ ok: true, rev: 5 });
+    current = await sceneB();
+    const renamed = current.nodes.find((node) => node.id === extra.id)!;
+    expect(renamed).toMatchObject({
+      title: "Voice renamed",
+      x: 100,
+      y: 100,
+    });
+    expect(
+      (await rpc("changes", { thread: "t1", board: B.id })) as unknown[],
+    ).toHaveLength(changesBefore.length + 2);
+
+    // A conflicting field change is rejected without overwriting the winner.
+    await rpc("patch", {
+      thread: "t1",
+      board: B.id,
+      edit: { rev: 5, nodes: [{ ...renamed, title: "Concurrent title" }] },
+    });
+    const beforeConflict = (await rpc("changes", {
+      thread: "t1",
+      board: B.id,
+    })) as unknown[];
+    const conflict = await runCalls(
+      [
+        {
+          name: "update_objects",
+          callId: "conflict",
+          args: {
+            boardId: B.id,
+            rev: 5,
+            objects: [{ id: extra.id, title: "Voice conflict" }],
+          },
+        },
+      ],
+      1,
+    );
+    expect(conflict.get("conflict")?.ok).toBe(false);
+    expect(conflict.get("conflict")?.error).toMatch(/changed|Conflict/);
+    current = await sceneB();
+    expect(current.rev).toBe(6);
+    expect(current.nodes.find((node) => node.id === extra.id)?.title).toBe(
+      "Concurrent title",
+    );
+    expect(
+      (await rpc("changes", { thread: "t1", board: B.id })) as unknown[],
+    ).toHaveLength(beforeConflict.length);
+    await client.close();
   } finally {
     await h.lifecycle.dispose();
   }

@@ -36,6 +36,7 @@ async function setup() {
         },
         stop: async () => ({ ok: true }),
         list: async () => children,
+        getPluginMetadata: async () => ({}),
       },
     },
   });

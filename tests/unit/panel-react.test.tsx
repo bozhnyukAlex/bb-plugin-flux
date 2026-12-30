@@ -1,0 +1,553 @@
+import { act, createElement, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, expect, test, vi } from "vitest";
+
+import { installDom } from "../dom";
+
+const hoisted = vi.hoisted(() => ({
+  rpc: { call: vi.fn() },
+  connection: "connected",
+  pluginId: "flux",
+  sdk: { system: { transcribeVoice: vi.fn() }, threads: { send: vi.fn() } },
+  preferences: undefined as unknown,
+  audio: {
+    offers: 0,
+    mutes: [] as boolean[],
+    peer: undefined as unknown,
+  },
+  recordResolve: undefined as (() => void) | undefined,
+  transcribe: undefined as
+    | { resolve: (value: { text: string }) => void; reject: (e: Error) => void }
+    | undefined,
+}));
+
+vi.mock("@get-bb/plugin-sdk/app", () => ({
+  useRpc: () => hoisted.rpc,
+  experimental_usePluginId: () => hoisted.pluginId,
+  useRealtimeConnectionState: () => hoisted.connection,
+  useRealtime: () => {},
+  useBbNavigate: () => ({ experimental_toSettings: vi.fn() }),
+  useSdk: () => hoisted.sdk,
+  experimental_useTabVisible: () => true,
+  experimental_useRpcQuery: () => ({ data: undefined }),
+}));
+
+vi.mock("../../src/app/live/audio", () => ({
+  openAudio: async () => {
+    const peer = {
+      connectionState: "connected",
+      onconnectionstatechange: null as null | (() => void),
+      setRemoteDescription: vi.fn(async () => {}),
+    };
+    const events = { onopen: null as null | (() => void) };
+    hoisted.audio.peer = peer;
+    return {
+      peer,
+      events,
+      offer: async () => {
+        hoisted.audio.offers++;
+        return "test-offer";
+      },
+      mute: (value: boolean) => hoisted.audio.mutes.push(value),
+      monitor: () => {},
+    };
+  },
+}));
+
+vi.mock("../../src/app/live/use-voice-settings", () => ({
+  useVoiceSettings: () => ({
+    settings: hoisted.preferences
+      ? { configured: true, preferences: hoisted.preferences }
+      : undefined,
+    error: "",
+    refresh: vi.fn(),
+  }),
+  modelNames: {
+    "gpt-realtime-2.1": "Realtime",
+    "gpt-live-1.2": "Live",
+  },
+  modeNames: { audio: "Audio", canvas: "Canvas", agents: "Canvas + BB" },
+  voiceName: (voice: string) => voice,
+}));
+
+vi.mock("../../src/app/voice/record", () => ({
+  record: async (signal: AbortSignal) => {
+    await new Promise<void>((resolve, reject) => {
+      signal.addEventListener("abort", () => reject(Error("aborted")), {
+        once: true,
+      });
+      hoisted.recordResolve = resolve;
+    });
+    return "voice-file";
+  },
+}));
+
+const dom = installDom();
+
+const { ConversationDock } = await import("../../src/app/live/dock");
+const { useConversation } = await import("../../src/app/live/use-conversation");
+const { useTrace } = await import("../../src/app/trace/use-trace");
+const { usePanelBoards } =
+  await import("../../src/app/live/use-board-selection");
+const { useVoice } = await import("../../src/app/voice/voice");
+const { defaultPreferences } = await import("../../src/shared/voice-settings");
+const { useScene } = await import("../../src/app/use-scene");
+const { apply, empty } = await import("../../src/shared/scene");
+
+class FakeSocket {
+  static OPEN = 1;
+  static instances: FakeSocket[] = [];
+  readyState = 1;
+  sent: string[] = [];
+  onopen?: () => void;
+  onmessage?: (event: { data: string }) => void;
+  onclose?: () => void;
+  onerror?: () => void;
+  constructor(readonly url: string) {
+    FakeSocket.instances.push(this);
+  }
+  send(text: string) {
+    this.sent.push(text);
+  }
+  close() {
+    this.readyState = 3;
+  }
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+  FakeSocket.instances = [];
+  hoisted.audio.offers = 0;
+  hoisted.audio.mutes = [];
+  hoisted.connection = "connected";
+  hoisted.preferences = undefined;
+  hoisted.recordResolve = undefined;
+  hoisted.transcribe = undefined;
+  dom.document.body.childNodes = [];
+});
+
+async function mount(element: ReturnType<typeof createElement>) {
+  const container = dom.document.createElement("div");
+  dom.document.body.appendChild(container);
+  const root = createRoot(container as unknown as Element);
+  await act(async () => {
+    root.render(element);
+  });
+  return {
+    container: container as unknown as import("../dom").DomElement,
+    async rerender(next: ReturnType<typeof createElement>) {
+      await act(async () => {
+        root.render(next);
+      });
+    },
+    async cleanup() {
+      await act(async () => {
+        root.unmount();
+      });
+    },
+  };
+}
+
+test.each(["gpt-realtime-2.1", "gpt-live-1.2"] as const)(
+  "one call and Dock controls survive A-B-A after switching (%s)",
+  async (model) => {
+    vi.stubGlobal("WebSocket", FakeSocket);
+    hoisted.preferences = { ...defaultPreferences, model, mode: "audio" };
+    const captured: {
+      call?: ReturnType<typeof useConversation>;
+    } = {};
+    function App() {
+      const [board, setBoard] = useState("A");
+      const trace = { emit: undefined, recording: undefined };
+      const call = useConversation(
+        true,
+        "thread",
+        board,
+        trace as unknown as import("../../src/app/trace/use-trace").Trace,
+      );
+      captured.call = call;
+      return createElement(
+        "div",
+        null,
+        createElement(
+          "button",
+          {
+            id: "switch",
+            onClick: () =>
+              setBoard((previous) => (previous === "A" ? "B" : "A")),
+          },
+          "switch",
+        ),
+        createElement(
+          "div",
+          { key: board },
+          createElement(ConversationDock, {
+            call,
+            visible: true,
+            onStart: () => {},
+          }),
+        ),
+      );
+    }
+    const view = await mount(createElement(App));
+    const trigger = view.container.querySelector(".flux-call-trigger");
+    expect(trigger).toBeTruthy();
+    await act(async () => {
+      trigger!.dispatchEvent(new dom.Event("click"));
+    });
+    await vi.waitFor(() => expect(FakeSocket.instances).toHaveLength(1));
+    const socket = FakeSocket.instances[0];
+    await act(async () => {
+      socket.onopen?.();
+    });
+    await vi.waitFor(() =>
+      expect(socket.sent.some((text) => text.includes("offer"))).toBe(true),
+    );
+    await act(async () => {
+      socket.onmessage?.({
+        data: JSON.stringify({ type: "ready" }),
+      });
+    });
+    const running = () => view.container.querySelector(".flux-call-running");
+    expect(running()).toBeTruthy();
+    expect(running()!.textContent).toContain("Listening");
+    const switchButton = view.container.querySelector("#switch");
+    await act(async () => {
+      switchButton!.dispatchEvent(new dom.Event("click"));
+    });
+    expect(running()).toBeTruthy();
+    await act(async () => {
+      switchButton!.dispatchEvent(new dom.Event("click"));
+    });
+    expect(running()).toBeTruthy();
+    expect(running()!.textContent).toContain("Listening");
+    expect(hoisted.audio.offers).toBe(1);
+    expect(FakeSocket.instances).toHaveLength(1);
+    expect(captured.call?.choice?.model).toBe(model);
+    const mute = view.container.querySelector('[aria-label="Mute microphone"]');
+    expect(mute).toBeTruthy();
+    await act(async () => {
+      mute!.dispatchEvent(new dom.Event("click"));
+    });
+    expect(hoisted.audio.mutes).toContain(true);
+    expect(
+      view.container.querySelector('[aria-label="Unmute microphone"]'),
+    ).toBeTruthy();
+    const hangup = view.container.querySelector(
+      '[aria-label="End conversation"]',
+    );
+    expect(hangup).toBeTruthy();
+    await act(async () => {
+      hangup!.dispatchEvent(new dom.Event("click"));
+    });
+    expect(running()).toBeNull();
+    expect(view.container.querySelector(".flux-call-trigger")).toBeTruthy();
+    await view.cleanup();
+  },
+);
+
+test("useTrace keeps the recording owner across reconnect and confirms stops", async () => {
+  hoisted.connection = "reconnecting";
+  const session = "22222222-2222-4222-8222-222222222222";
+  const panel = "33333333-3333-4333-8333-333333333333";
+  let sessions = [{ id: session, started: 1, ended: null as number | null }];
+  let stopError: Error | null = null;
+  hoisted.rpc.call = vi.fn(async (method: string) => {
+    if (method === "startTrace") return { board: "A", panel, session };
+    if (method === "sessions") return sessions;
+    if (method === "stopTrace") {
+      if (stopError) throw stopError;
+      sessions = [{ id: session, started: 1, ended: 2 }];
+      return null;
+    }
+    if (method === "record") return null;
+    throw Error("unexpected " + method);
+  });
+  let trace: ReturnType<typeof useTrace> | undefined;
+  const report = () => {};
+  function App() {
+    trace = useTrace("t1", "A", report);
+    return null;
+  }
+  const view = await mount(createElement(App));
+  await act(async () => {
+    await trace!.control("start");
+  });
+  expect(trace!.recording?.session).toBe(session);
+  hoisted.connection = "connected";
+  await view.rerender(createElement(App));
+  await vi.waitFor(() =>
+    expect(
+      hoisted.rpc.call.mock.calls.some(([name]) => name === "sessions"),
+    ).toBe(true),
+  );
+  expect(trace!.recording?.session).toBe(session);
+  stopError = Error("Network reply lost");
+  await expect(trace!.stopOwn()).rejects.toThrow(/Network reply lost/);
+  expect(trace!.recording?.session).toBe(session);
+  sessions = [{ id: session, started: 1, ended: 5 }];
+  await act(async () => {
+    await trace!.stopOwn();
+  });
+  expect(trace!.recording).toBeUndefined();
+  await view.cleanup();
+});
+
+test("manual switches keep generation order and reconcile a lost reply", async () => {
+  const pending = new Map<
+    string,
+    { resolve: (value: object) => void; reject: (e: Error) => void }
+  >();
+  let current = "A";
+  let lastGeneration = 0;
+  const stopped = vi.fn(async () => {});
+  hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
+    if (method === "boardFor") return current;
+    if (method === "boards") return [];
+    if (method === "openBoard") {
+      const { board, generation } = input as {
+        board: string;
+        generation: number;
+      };
+      return new Promise((resolve, reject) => {
+        pending.set(board, {
+          resolve: (value) => {
+            if (generation >= lastGeneration) {
+              lastGeneration = generation;
+              current = (value as { id: string }).id;
+            }
+            resolve(value);
+          },
+          reject,
+        });
+      });
+    }
+    throw Error("unexpected " + method);
+  });
+  let state: ReturnType<typeof usePanelBoards> | undefined;
+  const stopRef = { current: stopped };
+  const report = () => {};
+  function App() {
+    state = usePanelBoards(
+      "t1",
+      hoisted.rpc as unknown as Parameters<typeof usePanelBoards>[1],
+      report,
+      stopRef,
+    );
+    return createElement("div", null, state.board ?? "");
+  }
+  const view = await mount(createElement(App));
+  await vi.waitFor(() => expect(state?.board).toBe("A"));
+  let first!: Promise<void>;
+  let second!: Promise<void>;
+  await act(async () => {
+    first = state!.switchBoard("B");
+    second = state!.switchBoard("C");
+  });
+  await act(async () => {
+    pending.get("C")!.resolve({ id: "C", name: "C" });
+    await second;
+  });
+  expect(state?.board).toBe("C");
+  await act(async () => {
+    pending.get("B")!.resolve({ id: "B", name: "B" });
+    await first;
+  });
+  expect(state?.board).toBe("C");
+  expect(current).toBe("C");
+  let lost!: Promise<void>;
+  await act(async () => {
+    lost = state!.switchBoard("D");
+  });
+  current = "D";
+  await act(async () => {
+    pending.get("D")!.reject(Error("reply lost"));
+    await lost;
+  });
+  expect(state?.board).toBe("D");
+  expect(stopped).toHaveBeenCalledTimes(3);
+  await view.cleanup();
+});
+
+test("a stale unsent dictation is invalidated when the view generation changes", async () => {
+  hoisted.sdk.threads.send = vi.fn(async () => ({
+    delivery: "sent" as const,
+    messageSequence: 1,
+  }));
+  hoisted.sdk.system.transcribeVoice = vi.fn(
+    ({ signal }: { signal: AbortSignal }) =>
+      new Promise<{ text: string }>((resolve, reject) => {
+        hoisted.transcribe = { resolve, reject };
+        signal.addEventListener("abort", () => reject(Error("aborted")), {
+          once: true,
+        });
+      }),
+  );
+  const errors: string[] = [];
+  const report = (error: unknown) => errors.push(String(error));
+  let voice: ReturnType<typeof useVoice> | undefined;
+  function App({ generation }: { generation: number }) {
+    voice = useVoice("t1", "A", generation, true, report, undefined);
+    return null;
+  }
+  const view = await mount(createElement(App, { generation: 0 }));
+  await act(async () => {
+    void voice!.start("Title", "Context");
+    await Promise.resolve();
+  });
+  await act(async () => {
+    hoisted.recordResolve?.();
+    await Promise.resolve();
+  });
+  await vi.waitFor(() => expect(hoisted.transcribe).toBeDefined());
+  await view.rerender(createElement(App, { generation: 1 }));
+  await vi.waitFor(() => expect(voice!.take).toBeNull());
+  expect(hoisted.sdk.threads.send).not.toHaveBeenCalled();
+  await view.cleanup();
+});
+
+test("useScene verifies a lost patch reply without replaying the edit", async () => {
+  const edit = {
+    rev: 0,
+    nodes: [
+      {
+        id: "node",
+        kind: "service" as const,
+        title: "Node",
+        color: "ice" as const,
+        x: 0,
+        y: 0,
+      },
+    ],
+  };
+  const base = { ...empty, boardId: "A", canUndo: false, canRedo: false };
+  const applied = {
+    ...apply(empty, edit),
+    boardId: "A",
+    canUndo: true,
+    canRedo: false,
+  };
+  let reads = 0;
+  let patches = 0;
+  let appliedOnServer = true;
+  hoisted.rpc.call = vi.fn(async (method: string) => {
+    if (method === "read") {
+      reads++;
+      if (reads === 1) return base;
+      return appliedOnServer ? applied : base;
+    }
+    if (method === "patch") {
+      patches++;
+      throw Error("Network reply lost");
+    }
+    throw Error("unexpected " + method);
+  });
+  const errors: unknown[] = [];
+  const report = (error: unknown) => errors.push(error);
+  const emit = vi.fn();
+  let hook: ReturnType<typeof useScene> | undefined;
+  function App() {
+    const svg = useRef<null>(null);
+    hook = useScene({
+      threadId: "t1",
+      board: "A",
+      panel: "88888888-8888-4888-8888-888888888888",
+      generation: 0,
+      visible: true,
+      svg: svg as never,
+      emit,
+      report,
+      onSay: () => {},
+    });
+    return null;
+  }
+  const view = await mount(createElement(App));
+  await vi.waitFor(() => expect(hook?.scene?.rev).toBe(0));
+  let recovered: unknown;
+  await act(async () => {
+    recovered = await hook!.send(edit);
+  });
+  expect(patches).toBe(1);
+  expect(reads).toBe(2);
+  expect(recovered).toMatchObject({ boardId: "A", rev: 1 });
+  expect(
+    emit.mock.calls.some(
+      ([name, data]) => name === "verified" && data?.rev === 1,
+    ),
+  ).toBe(true);
+  expect(emit.mock.calls.some(([name]) => name === "acknowledged")).toBe(false);
+  expect(errors.filter(Boolean)).toEqual([]);
+  // Without the change on the server the client reports the failure and never
+  // repeats the same edit automatically.
+  appliedOnServer = false;
+  const second = {
+    ...edit,
+    rev: 1,
+    nodes: [
+      {
+        id: "second",
+        kind: "service" as const,
+        title: "Second",
+        color: "ice" as const,
+        x: 10,
+        y: 10,
+      },
+    ],
+  };
+  let failed: unknown;
+  await act(async () => {
+    failed = await hook!.send(second);
+  });
+  expect(failed).toBeUndefined();
+  expect(patches).toBe(2);
+  expect(errors.length).toBeGreaterThan(0);
+  expect(emit.mock.calls.filter(([name]) => name === "verified")).toHaveLength(
+    1,
+  );
+  await view.cleanup();
+});
+
+test("useTrace stops a late startTrace reply after the panel moved to another map", async () => {
+  let resolveStart!: (value: object) => void;
+  const stopped: object[] = [];
+  hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
+    if (method === "startTrace")
+      return new Promise((resolve) => {
+        resolveStart = resolve;
+      });
+    if (method === "stopTrace") {
+      stopped.push(input as object);
+      return null;
+    }
+    if (method === "sessions") return [];
+    throw Error("unexpected " + method);
+  });
+  let trace: ReturnType<typeof useTrace> | undefined;
+  const report = () => {};
+  function App({ board }: { board: string }) {
+    trace = useTrace("t1", board, report);
+    return null;
+  }
+  const view = await mount(createElement(App, { board: "A" }));
+  let pending!: Promise<void>;
+  await act(async () => {
+    pending = trace!.control("start");
+  });
+  await view.rerender(createElement(App, { board: "B" }));
+  await act(async () => {
+    resolveStart({
+      board: "A",
+      panel: "99999999-9999-4999-8999-999999999999",
+      session: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    });
+    await pending;
+  });
+  expect(trace!.recording).toBeUndefined();
+  expect(stopped).toContainEqual({
+    thread: "t1",
+    board: "A",
+    session: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  });
+  await view.cleanup();
+});

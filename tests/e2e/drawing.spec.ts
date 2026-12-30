@@ -159,18 +159,19 @@ async function openPair(
     id: "worker",
     title: "Recovery · Price",
   });
+  const workerRecord = { ...worker, hasPendingInteraction: true };
+  const records = () => [workerRecord, ...children];
   const { bb, harness } = createFakePluginHost({
     pluginId: "flux",
     settings: { openaiApiKey: "test-only" },
     sdk: threadSdk({
       get: async ({ threadId }: { threadId: string }) =>
         threadId === worker.id ? worker : makeThreadResponse({ id: threadId }),
-      list: async (args: { threadIds?: string[] } = {}) =>
-        args.threadIds
-          ? args.threadIds.map((id) =>
-              id === worker.id ? worker : makeThreadResponse({ id }),
-            )
-          : [{ ...worker, hasPendingInteraction: true }, ...children],
+      list: async (args: { threadIds?: string[] } = {}) => {
+        if (!args.threadIds) return records();
+        const wanted = new Set(args.threadIds);
+        return records().filter((record) => wanted.has(record.id));
+      },
       getPluginMetadata: async () => ({}),
       spawn: async ({ title }: { title?: string }) => {
         const child = makeThreadResponse({

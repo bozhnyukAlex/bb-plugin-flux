@@ -8,6 +8,7 @@ import { Icon, type IconName } from "../components/ui/icon";
 type Props = {
   node: BrowserNode;
   threadId: string;
+  boardId: string;
   active: boolean;
   resize: boolean;
   focus: () => void;
@@ -53,6 +54,7 @@ function browserKey(e: KeyboardEvent): PageInput | undefined {
 export function BrowserWindow({
   node,
   threadId,
+  boardId,
   active,
   resize,
   focus,
@@ -75,6 +77,7 @@ export function BrowserWindow({
     );
     endpoint.protocol = location.protocol === "https:" ? "wss:" : "ws:";
     endpoint.searchParams.set("thread", threadId);
+    endpoint.searchParams.set("board", boardId);
     endpoint.searchParams.set("node", id);
     const ws = new WebSocket(endpoint);
     socket.current = ws;
@@ -121,7 +124,7 @@ export function BrowserWindow({
       ws.close();
       el.removeEventListener("wheel", wheel);
     };
-  }, [threadId, id, attempt]);
+  }, [threadId, boardId, id, attempt]);
 
   useEffect(() => {
     if (ready && !resize)

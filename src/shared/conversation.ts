@@ -103,6 +103,7 @@ export type CanvasRequest = {
   id: string;
   version: number;
   boardId?: string;
+  rev?: number;
   command:
     | Command
     | { action: "tasks"; edit: TaskCommand; request: string }

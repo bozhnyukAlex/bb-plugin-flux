@@ -42,10 +42,16 @@ export function useTrace(
   }, [board, thread, rpc]);
   useEffect(() => {
     setSessions([]);
-    setOwner(undefined);
     id.current++;
     if (board) void refresh().catch(report);
-  }, [refresh, report, connection, board]);
+  }, [refresh, report, board]);
+  useEffect(() => {
+    // A reconnect keeps the recording owner; only the data is refreshed.
+    if (board) void refresh().catch(report);
+  }, [connection, refresh, report, board]);
+  useEffect(() => {
+    if (owner && owner.board !== board) setOwner(undefined);
+  }, [board, owner]);
   useRealtime("sessions:" + board, () => {
     if (board) void refresh().catch(report);
   });
@@ -99,14 +105,34 @@ export function useTrace(
   }, [owner, rpc, report, thread]);
   const stopOwn = useCallback(async () => {
     if (!owner) return;
-    await rpc
-      .call("stopTrace", {
+    const owned = owner;
+    try {
+      await rpc.call("stopTrace", {
         thread,
-        board: owner.board,
-        session: owner.session,
-      })
-      .catch(report);
-    setOwner(undefined);
+        board: owned.board,
+        session: owned.session,
+      });
+      setOwner(undefined);
+    } catch (error) {
+      // A lost reply is reconciled against the actual server state before the
+      // panel is allowed to switch away from this map.
+      let sessionsOfBoard: TraceSession[];
+      try {
+        sessionsOfBoard = await rpc.call("sessions", {
+          thread,
+          board: owned.board,
+        });
+      } catch {
+        report(error);
+        throw error;
+      }
+      const current = sessionsOfBoard.find((s) => s.id === owned.session);
+      if (current && current.ended === null) {
+        report(error);
+        throw error;
+      }
+      setOwner(undefined);
+    }
   }, [owner, rpc, report, thread]);
   async function control(
     action: "start" | "stop" | "delete",
@@ -116,9 +142,26 @@ export function useTrace(
     setBusy(true);
     setError("");
     try {
-      if (action === "start")
-        setOwner(await rpc.call("startTrace", { thread, board, panel }));
-      else if (session)
+      if (action === "start") {
+        const requested = board;
+        const started = await rpc.call("startTrace", {
+          thread,
+          board: requested,
+          panel,
+        });
+        if (boardRef.current !== requested) {
+          // The panel moved to another map while the request was in flight.
+          await rpc
+            .call("stopTrace", {
+              thread,
+              board: requested,
+              session: started.session,
+            })
+            .catch(() => {});
+          return;
+        }
+        setOwner(started);
+      } else if (session)
         await rpc.call(action === "stop" ? "stopTrace" : "deleteTrace", {
           thread,
           board,

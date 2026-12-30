@@ -92,6 +92,7 @@ test("late replies, snapshots and commands from a switched panel map are rejecte
     type: "command",
     id: "edit-A",
     version: 1,
+    boardId: "A",
     command: {
       action: "graph",
       edit: { action: "update", nodes: [], links: [], groups: [] },
@@ -120,6 +121,7 @@ test("late replies, snapshots and commands from a switched panel map are rejecte
     type: "command",
     id: "old-B",
     version: 1,
+    boardId: "B",
     command: { action: "fit", targets: [], option: "" },
   });
   expect(JSON.parse((sent.at(-1) as { text: string }).text)).toMatchObject({
@@ -145,6 +147,7 @@ test("late replies, snapshots and commands from a switched panel map are rejecte
     type: "command",
     id: "snap-A",
     version: 3,
+    boardId: "A",
     command: { action: "snapshot", targets: [], option: "" },
   });
   await vi.waitFor(() => expect(resolveImage).toBeDefined());
@@ -165,5 +168,63 @@ test("late replies, snapshots and commands from a switched panel map are rejecte
     ok: false,
     error: expect.stringMatching(/View changed during snapshot/),
   });
+  channel.close();
+});
+
+test("content commands execute on the fixed command board, not a later panel board", async () => {
+  const sent: FromCanvas[] = [];
+  const execute = vi.fn(async () => ({ boardId: "A", tasks: [] }));
+  const channel = new CanvasChannel((m) => sent.push(m), "map", vi.fn(), {
+    rights: "memory",
+    execute,
+  });
+  channel.bind({
+    key: "A:root",
+    context: { boardId: "A", sceneRevision: 1 },
+    details: () => ({}),
+    run: () => ({}),
+    cancelCamera: vi.fn(),
+    pause: vi.fn(),
+    progress: vi.fn(),
+  });
+  await channel.dispatch({
+    type: "command",
+    id: "tasks-A",
+    version: 1,
+    boardId: "A",
+    command: {
+      action: "tasks",
+      request: "req",
+      edit: { action: "list" },
+    },
+  });
+  expect(execute).toHaveBeenCalledWith(
+    {
+      action: "tasks",
+      request: "req",
+      edit: { action: "list" },
+    },
+    "A",
+  );
+  expect(JSON.parse((sent.at(-1) as { text: string }).text)).toMatchObject({
+    ok: true,
+    boardId: "A",
+  });
+  await channel.dispatch({
+    type: "command",
+    id: "tasks-bad",
+    version: 1,
+    boardId: "B",
+    command: {
+      action: "tasks",
+      request: "req2",
+      edit: { action: "list" },
+    },
+  });
+  expect(JSON.parse((sent.at(-1) as { text: string }).text)).toMatchObject({
+    ok: false,
+    error: expect.stringMatching(/Stale action/),
+  });
+  expect(execute).toHaveBeenCalledTimes(1);
   channel.close();
 });

@@ -465,6 +465,7 @@ export function MapView({
                       key={n.url}
                       node={n}
                       threadId={threadId}
+                      boardId={boardId}
                       active={selected === n.id}
                       resize={preview?.id === n.id && "width" in preview}
                       focus={() => camera.focus(n)}
