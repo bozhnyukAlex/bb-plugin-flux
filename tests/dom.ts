@@ -344,10 +344,33 @@ export class DomDocument extends DomNode {
   }
 }
 
+class MemoryStorage {
+  private data = new Map<string, string>();
+  get length() {
+    return this.data.size;
+  }
+  key(index: number) {
+    return Array.from(this.data.keys())[index] ?? null;
+  }
+  getItem(key: string) {
+    return this.data.has(key) ? this.data.get(key)! : null;
+  }
+  setItem(key: string, value: string) {
+    this.data.set(String(key), String(value));
+  }
+  removeItem(key: string) {
+    this.data.delete(key);
+  }
+  clear() {
+    this.data.clear();
+  }
+}
+
 export function installDom() {
   const document = new DomDocument();
   const window = {
     document,
+    localStorage: new MemoryStorage(),
     navigator: { userAgent: "node", platform: "Linux" },
     location: { href: "http://localhost/" },
     addEventListener(

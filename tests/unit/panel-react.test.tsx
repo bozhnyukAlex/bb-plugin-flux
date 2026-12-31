@@ -1449,6 +1449,7 @@ test("a late closed-panel registration cannot remove the new panel's right to sw
     const listed = (await rpc("boardState", {
       thread: "t1",
       panel: "11111111-1111-4111-8111-111111111111",
+      creation: 9001,
     })) as { board: string | null; boards: { selected: boolean }[] };
     expect(listed.board).toBe(created);
     expect(listed.boards.find((item) => item.selected)?.selected).toBe(true);
@@ -1536,6 +1537,7 @@ test("a delayed old Open cannot race the remounted panel's ordered snapshot", as
     const listed = (await rpc("boardState", {
       thread: "t1",
       panel: "22222222-2222-4222-8222-222222222222",
+      creation: 9002,
     })) as {
       board: string | null;
       boards: { id: string; selected: boolean }[];
@@ -1641,6 +1643,7 @@ test("a failed newer Open does not let an older delayed Open apply later", async
     const listed = (await rpc("boardState", {
       thread: "t1",
       panel: "33333333-3333-4333-8333-333333333333",
+      creation: 9003,
     })) as {
       board: string | null;
       boards: { id: string; selected: boolean }[];
@@ -1946,6 +1949,7 @@ test("a delayed initial registration keeps the older creation order", async () =
     const listed = (await rpc("boardState", {
       thread: "t1",
       panel: "44444444-4444-4444-8444-444444444444",
+      creation: 9004,
     })) as {
       board: string | null;
       boards: { id: string; selected: boolean }[];
@@ -2046,6 +2050,238 @@ test("a next Open rejected before the server still cancels an earlier delayed Op
         panel: crypto.randomUUID(),
       }),
     ).rejects.toThrow(/Select this map/);
+    await view.cleanup();
+  } finally {
+    await host.harness.lifecycle.dispose();
+  }
+});
+
+test("panel order storage failure is visible and a later panel registers normally", async () => {
+  const host = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk(),
+  });
+  plugin(host.bb);
+  const rpc = host.harness.behavior.callRpc;
+  try {
+    const A = await createMap(host.harness, "t1", "A");
+    const B = await createMap(host.harness, "t3", "B");
+    hoisted.rpc.call = vi.fn((method: string, input: unknown) =>
+      rpc(method, input),
+    );
+    const report = () => {};
+    const stopRef = { current: async () => {} };
+    let first: ReturnType<typeof usePanelBoards> | undefined;
+    function FirstPanel() {
+      first = usePanelBoards(
+        "t1",
+        hoisted.rpc as unknown as Parameters<typeof usePanelBoards>[1],
+        report,
+        stopRef,
+      );
+      return null;
+    }
+    const firstView = await mount(createElement(FirstPanel));
+    await vi.waitFor(() => expect(first?.board).toBe(A.id));
+    const stored = Number(dom.window.localStorage.getItem("flux.panelOrder"));
+    expect(stored).toBeGreaterThan(0);
+    const boardStates = () =>
+      hoisted.rpc.call.mock.calls.filter(([method]) => method === "boardState")
+        .length;
+    const callsBeforeFailure = boardStates();
+    const storage = vi
+      .spyOn(dom.window.localStorage, "getItem")
+      .mockImplementation(() => {
+        throw Error("Storage blocked");
+      });
+    const errors: unknown[] = [];
+    let failed: ReturnType<typeof usePanelBoards> | undefined;
+    function FailedPanel() {
+      failed = usePanelBoards(
+        "t1",
+        hoisted.rpc as unknown as Parameters<typeof usePanelBoards>[1],
+        (error) => errors.push(error),
+        stopRef,
+      );
+      return null;
+    }
+    const failedView = await mount(createElement(FailedPanel));
+    await vi.waitFor(() => expect(failed?.board).toBeNull());
+    expect(errors.some((error) => /Storage blocked/.test(String(error)))).toBe(
+      true,
+    );
+    expect(boardStates()).toBe(callsBeforeFailure);
+    await act(async () => {
+      await failed!.switchBoard(B.id);
+    });
+    expect(errors.length).toBeGreaterThan(1);
+    // The working panel keeps its right to Open and New while storage fails.
+    await act(async () => {
+      await first!.switchBoard(B.id);
+    });
+    expect(first?.board).toBe(B.id);
+    await act(async () => {
+      await first!.newBoard();
+    });
+    expect(await rpc("boardFor", "t1")).toBe(first!.board);
+    storage.mockRestore();
+    let later: ReturnType<typeof usePanelBoards> | undefined;
+    function LaterPanel() {
+      later = usePanelBoards(
+        "t1",
+        hoisted.rpc as unknown as Parameters<typeof usePanelBoards>[1],
+        report,
+        stopRef,
+      );
+      return null;
+    }
+    const laterView = await mount(createElement(LaterPanel));
+    await vi.waitFor(() => expect(later?.board).toBe(first?.board));
+    await act(async () => {
+      await later!.switchBoard(A.id);
+    });
+    expect(later?.board).toBe(A.id);
+    expect(await rpc("boardFor", "t1")).toBe(A.id);
+    await act(async () => {
+      await later!.newBoard();
+    });
+    expect(await rpc("boardFor", "t1")).toBe(later!.board);
+    await expect(
+      rpc("boardState", {
+        thread: "t1",
+        panel: crypto.randomUUID(),
+      }),
+    ).rejects.toThrow(/creation order/);
+    await firstView.cleanup();
+    await failedView.cleanup();
+    await laterView.cleanup();
+  } finally {
+    await host.harness.lifecycle.dispose();
+  }
+});
+
+test("a delayed Rename does not cancel the pending Open or New", async () => {
+  const host = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk(),
+  });
+  plugin(host.bb);
+  const rpc = host.harness.behavior.callRpc;
+  try {
+    const A = await createMap(host.harness, "t1", "A");
+    const B = await createMap(host.harness, "t2", "B");
+    await rpc("openBoard", { thread: "t1", board: A.id, generation: 3 });
+    let holdRename = true;
+    let renameArrived!: () => void;
+    const renameHeld = new Promise<void>((resolve) => {
+      renameArrived = resolve;
+    });
+    let releaseRename!: () => void;
+    const renameGate = new Promise<void>((resolve) => {
+      releaseRename = resolve;
+    });
+    let holdStop = true;
+    let stopArrived!: () => void;
+    const stopHeld = new Promise<void>((resolve) => {
+      stopArrived = resolve;
+    });
+    let releaseStop!: () => void;
+    const stopGate = new Promise<void>((resolve) => {
+      releaseStop = resolve;
+    });
+    hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
+      if (method === "renameBoard" && holdRename) {
+        holdRename = false;
+        const result = await rpc(method, input);
+        renameArrived();
+        await renameGate;
+        return result;
+      }
+      if (method === "stopTrace" && holdStop) {
+        holdStop = false;
+        const result = await rpc(method, input);
+        stopArrived();
+        await stopGate;
+        return result;
+      }
+      return rpc(method, input);
+    });
+    const report = () => {};
+    let state: ReturnType<typeof usePanelBoards> | undefined;
+    let trace: ReturnType<typeof useTrace> | undefined;
+    function App() {
+      const stopRef = useRef<() => Promise<void>>(async () => {});
+      state = usePanelBoards(
+        "t1",
+        hoisted.rpc as unknown as Parameters<typeof usePanelBoards>[1],
+        report,
+        stopRef,
+      );
+      trace = useTrace("t1", state.board ?? "", report, state.switchingRef);
+      stopRef.current = trace.stopOwn;
+      return null;
+    }
+    const view = await mount(createElement(App));
+    await vi.waitFor(() => expect(state?.board).toBe(A.id));
+    expect(state?.generation).toBe(3);
+    await act(async () => {
+      await trace!.control("start");
+    });
+    await vi.waitFor(() => expect(trace?.recording).toBeDefined());
+    const recording = trace!.recording!;
+    let renaming!: Promise<void>;
+    await act(async () => {
+      renaming = state!.renameBoard("Renamed map");
+    });
+    await renameHeld;
+    let switching!: Promise<void>;
+    await act(async () => {
+      switching = state!.switchBoard(B.id);
+    });
+    await stopHeld;
+    await act(async () => {
+      releaseRename();
+      await renaming;
+    });
+    expect(state?.board).toBe(A.id);
+    expect(state?.maps.find((item) => item.id === A.id)?.name).toBe(
+      "Renamed map",
+    );
+    await act(async () => {
+      releaseStop();
+      await switching;
+    });
+    expect(state?.board).toBe(B.id);
+    expect(state?.generation).toBe(4);
+    expect(await rpc("boardFor", "t1")).toBe(B.id);
+    expect(state?.maps.find((item) => item.selected)?.id).toBe(B.id);
+    expect(trace?.recording).toBeUndefined();
+    expect(
+      host.bb.storage
+        .database()
+        .prepare("SELECT id,ended FROM recordings WHERE board=?")
+        .all(A.id),
+    ).toEqual([{ id: recording.session, ended: expect.any(Number) }]);
+    const traceB = (await rpc("startTrace", {
+      thread: "t1",
+      board: B.id,
+      panel: crypto.randomUUID(),
+    })) as { board: string; session: string };
+    expect(traceB.board).toBe(B.id);
+    await rpc("stopTrace", {
+      thread: "t1",
+      board: B.id,
+      session: traceB.session,
+    });
+    await act(async () => {
+      await state!.newBoard();
+    });
+    const created = state!.board!;
+    expect(created).not.toBe(B.id);
+    expect(await rpc("boardFor", "t1")).toBe(created);
+    expect(state?.maps.find((item) => item.selected)?.id).toBe(created);
     await view.cleanup();
   } finally {
     await host.harness.lifecycle.dispose();

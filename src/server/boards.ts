@@ -182,8 +182,13 @@ export function createBoards(
   const latest = new Map<string, number>();
   const generations = new Map<string, Map<string, number>>();
   let order = 0;
-  let fallbackCreation = 0;
   function registerPanel(thread: string, panel: string, creation?: number) {
+    if (
+      creation === undefined ||
+      !Number.isSafeInteger(creation) ||
+      creation < 1
+    )
+      throw Error("Panel creation order is required.");
     let byThread = panels.get(thread);
     if (!byThread) {
       byThread = new Map();
@@ -193,8 +198,7 @@ export function createBoards(
     if (existing) return existing.lease;
     const currentPanel = activePanel.get(thread);
     const current = currentPanel ? byThread.get(currentPanel) : undefined;
-    const value =
-      creation ?? (current ? current.creation + 1 : ++fallbackCreation);
+    const value = creation;
     const record = { lease: value, creation: value };
     byThread.set(panel, record);
     if (!current || value > current.creation) {
