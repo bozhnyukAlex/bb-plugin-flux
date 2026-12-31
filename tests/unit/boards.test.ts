@@ -476,3 +476,409 @@ test("manual board selection keeps the latest generation when replies arrive out
     await h.lifecycle.dispose();
   }
 });
+
+function gatedSetup(
+  projects: Record<string, string> = { t1: "p1", t2: "p1", t3: "p1" },
+) {
+  const pending: {
+    mark: () => void;
+    released: Promise<void>;
+  }[] = [];
+  const host = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk({
+      get: async ({ threadId }: { threadId: string }) => {
+        const gate = pending.shift();
+        if (gate) {
+          gate.mark();
+          await gate.released;
+        }
+        return makeThreadResponse({
+          id: threadId,
+          projectId: projects[threadId] ?? "p1",
+        });
+      },
+      list: async (args: { threadIds?: string[] } = {}) =>
+        (args.threadIds ?? []).map((id) =>
+          makeThreadResponse({ id, projectId: projects[id] ?? "p1" }),
+        ),
+      getPluginMetadata: async () => ({}),
+    }),
+  });
+  plugin(host.bb);
+  function arm() {
+    let enteredResolve!: () => void;
+    let releaseResolve!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      enteredResolve = resolve;
+    });
+    const released = new Promise<void>((resolve) => {
+      releaseResolve = resolve;
+    });
+    pending.push({
+      mark: () => enteredResolve(),
+      released,
+    });
+    return { entered, release: () => releaseResolve() };
+  }
+  async function panelFor(thread: string) {
+    const id = crypto.randomUUID();
+    const state = (await host.harness.behavior.callRpc("boardState", {
+      thread,
+      panel: id,
+    })) as { lease: number };
+    await host.harness.behavior.callRpc("confirmPanel", {
+      thread,
+      panel: id,
+      lease: state.lease,
+    });
+    return id;
+  }
+  return { ...host, arm, panelFor };
+}
+
+test.each(["open", "new"] as const)(
+  "a duplicate %s RPC with a consumed ticket never cancels the owner's attempt",
+  async (action) => {
+    for (const order of ["duplicate-first", "owner-first"] as const) {
+      const ctx = gatedSetup();
+      const h = ctx.harness;
+      const rpc = h.behavior.callRpc;
+      try {
+        const A = (await createMap(h, "t1", "A")) as { id: string };
+        const B = (await createMap(h, "t2", "B")) as { id: string };
+        const panel = await ctx.panelFor("t1");
+        const reservation = (await rpc("reserveBoardSwitch", {
+          thread: "t1",
+          panel,
+          generation: 1,
+        })) as { ticket: number | null };
+        expect(reservation.ticket).not.toBeNull();
+        const input =
+          action === "open"
+            ? {
+                thread: "t1",
+                board: B.id,
+                generation: 1,
+                panel,
+                ticket: reservation.ticket,
+              }
+            : {
+                thread: "t1",
+                name: "Created",
+                generation: 1,
+                panel,
+                ticket: reservation.ticket,
+              };
+        const method = action === "open" ? "openBoard" : "createBoard";
+        const before = ((await rpc("boards", "t1")) as { id: string }[]).length;
+        const firstGate = ctx.arm();
+        const owner = rpc(method, input);
+        await firstGate.entered;
+        const duplicateGate = ctx.arm();
+        const duplicate = rpc(method, input);
+        await duplicateGate.entered;
+        let ownerId = "";
+        const settleDuplicate = async (
+          expectedBoard: string,
+          expectedCount: number,
+        ) => {
+          if (action === "open") {
+            expect(await duplicate).toMatchObject({
+              id: B.id,
+              selected: false,
+            });
+          } else await expect(duplicate).rejects.toThrow(/stale/i);
+          expect(await rpc("boardFor", "t1")).toBe(expectedBoard);
+          expect(((await rpc("boards", "t1")) as { id: string }[]).length).toBe(
+            expectedCount,
+          );
+        };
+        const settleOwner = async () => {
+          const result = (await owner) as {
+            id: string;
+            selected: boolean;
+            name?: string;
+          };
+          ownerId = result.id;
+          expect(result).toMatchObject({
+            id: action === "open" ? B.id : result.id,
+            selected: true,
+          });
+          if (action === "new") expect(result.name).toBe("Created");
+          expect(await rpc("boardFor", "t1")).toBe(result.id);
+          const after = ((await rpc("boards", "t1")) as { id: string }[])
+            .length;
+          expect(after).toBe(action === "new" ? before + 1 : before);
+          expect(
+            await rpc("boardState", { thread: "t1", panel }),
+          ).toMatchObject({ board: result.id, generation: 1 });
+        };
+        if (order === "duplicate-first") {
+          duplicateGate.release();
+          await settleDuplicate(A.id, before);
+          firstGate.release();
+          await settleOwner();
+        } else {
+          firstGate.release();
+          await settleOwner();
+          duplicateGate.release();
+          await settleDuplicate(
+            ownerId,
+            action === "new" ? before + 1 : before,
+          );
+        }
+        expect(await rpc("boardFor", "t1")).toBe(ownerId);
+        expect(((await rpc("boards", "t1")) as { id: string }[]).length).toBe(
+          action === "new" ? before + 1 : before,
+        );
+        // A later redelivery cannot apply or revoke anything again.
+        if (action === "open") {
+          expect(await rpc("openBoard", input)).toMatchObject({
+            id: B.id,
+            selected: false,
+          });
+        } else {
+          await expect(rpc("createBoard", input)).rejects.toThrow(/stale/i);
+        }
+        expect(await rpc("boardFor", "t1")).toBe(ownerId);
+        expect(((await rpc("boards", "t1")) as { id: string }[]).length).toBe(
+          action === "new" ? before + 1 : before,
+        );
+      } finally {
+        await ctx.harness.lifecycle.dispose();
+      }
+    }
+  },
+);
+
+test.each(["before-owner", "during-owner"] as const)(
+  "a foreign panel cannot revoke the owner's ticket (%s)",
+  async (timing) => {
+    const ctx = gatedSetup();
+    const h = ctx.harness;
+    const rpc = h.behavior.callRpc;
+    try {
+      const A = (await createMap(h, "t1", "A")) as { id: string };
+      const B = (await createMap(h, "t2", "B")) as { id: string };
+      const panel = await ctx.panelFor("t1");
+      const foreignPanel = await ctx.panelFor("t1");
+      const reservation = (await rpc("reserveBoardSwitch", {
+        thread: "t1",
+        panel,
+        generation: 1,
+      })) as { ticket: number | null };
+      expect(reservation.ticket).not.toBeNull();
+      const open = {
+        thread: "t1",
+        board: B.id,
+        generation: 1,
+        panel,
+        ticket: reservation.ticket,
+      };
+      const foreign = {
+        ...open,
+        panel: foreignPanel,
+      };
+      if (timing === "before-owner") {
+        expect(await rpc("openBoard", foreign)).toMatchObject({
+          selected: false,
+        });
+        expect(await rpc("boardFor", "t1")).toBe(A.id);
+      }
+      const gate = ctx.arm();
+      const owner = rpc("openBoard", open);
+      await gate.entered;
+      if (timing === "during-owner")
+        expect(await rpc("openBoard", foreign)).toMatchObject({
+          selected: false,
+        });
+      expect(await rpc("boardFor", "t1")).toBe(A.id);
+      gate.release();
+      expect(await owner).toMatchObject({ id: B.id, selected: true });
+      expect(await rpc("boardFor", "t1")).toBe(B.id);
+      expect(await rpc("openBoard", open)).toMatchObject({
+        id: B.id,
+        selected: false,
+      });
+    } finally {
+      await ctx.harness.lifecycle.dispose();
+    }
+  },
+);
+
+test.each(["open", "new"] as const)(
+  "a newer manual %s reservation supersedes the delayed owner exactly once",
+  async (action) => {
+    const ctx = gatedSetup();
+    const h = ctx.harness;
+    const rpc = h.behavior.callRpc;
+    try {
+      const A = (await createMap(h, "t1", "A")) as { id: string };
+      const B = (await createMap(h, "t2", "B")) as { id: string };
+      const C = (await createMap(h, "t3", "C")) as { id: string };
+      const panel = await ctx.panelFor("t1");
+      const first = (await rpc("reserveBoardSwitch", {
+        thread: "t1",
+        panel,
+        generation: 1,
+      })) as { ticket: number | null };
+      expect(first.ticket).not.toBeNull();
+      const before = ((await rpc("boards", "t1")) as { id: string }[]).length;
+      const gate = ctx.arm();
+      const old = rpc(action === "open" ? "openBoard" : "createBoard", {
+        thread: "t1",
+        ...(action === "open" ? { board: B.id } : { name: "Old" }),
+        generation: 1,
+        panel,
+        ticket: first.ticket,
+      });
+      await gate.entered;
+      expect(await rpc("boardFor", "t1")).toBe(A.id);
+      const second = (await rpc("reserveBoardSwitch", {
+        thread: "t1",
+        panel,
+        generation: 2,
+      })) as { ticket: number | null };
+      expect(second.ticket).not.toBeNull();
+      const newer = (await rpc("openBoard", {
+        thread: "t1",
+        board: C.id,
+        generation: 2,
+        panel,
+        ticket: second.ticket,
+      })) as { id: string; selected: boolean };
+      expect(newer).toMatchObject({ id: C.id, selected: true });
+      expect(await rpc("boardFor", "t1")).toBe(C.id);
+      gate.release();
+      if (action === "open")
+        expect(await old).toMatchObject({ id: B.id, selected: false });
+      else await expect(old).rejects.toThrow(/stale/i);
+      expect(await rpc("boardFor", "t1")).toBe(C.id);
+      expect(await rpc("boardState", { thread: "t1", panel })).toMatchObject({
+        board: C.id,
+        generation: 1,
+      });
+      expect(((await rpc("boards", "t1")) as { id: string }[]).length).toBe(
+        action === "new" ? before : before,
+      );
+    } finally {
+      await ctx.harness.lifecycle.dispose();
+    }
+  },
+);
+
+test("explicit owner cancellation revokes its ticket and keeps the next reservation usable", async () => {
+  const ctx = gatedSetup();
+  const h = ctx.harness;
+  const rpc = h.behavior.callRpc;
+  try {
+    const A = (await createMap(h, "t1", "A")) as { id: string };
+    const B = (await createMap(h, "t2", "B")) as { id: string };
+    const C = (await createMap(h, "t3", "C")) as { id: string };
+    const panel = await ctx.panelFor("t1");
+    const reservation = (await rpc("reserveBoardSwitch", {
+      thread: "t1",
+      panel,
+      generation: 1,
+    })) as { ticket: number | null };
+    expect(reservation.ticket).not.toBeNull();
+    const open = {
+      thread: "t1",
+      board: B.id,
+      generation: 1,
+      panel,
+      ticket: reservation.ticket,
+    };
+    const gate = ctx.arm();
+    const owner = rpc("openBoard", open);
+    await gate.entered;
+    await rpc("cancelBoardSwitch", { thread: "t1", panel, generation: 1 });
+    gate.release();
+    expect(await owner).toMatchObject({ id: B.id, selected: false });
+    expect(await rpc("boardFor", "t1")).toBe(A.id);
+    expect(await rpc("openBoard", open)).toMatchObject({
+      id: B.id,
+      selected: false,
+    });
+    expect(await rpc("boardFor", "t1")).toBe(A.id);
+    const next = (await rpc("reserveBoardSwitch", {
+      thread: "t1",
+      panel,
+      generation: 2,
+    })) as { ticket: number | null };
+    expect(next.ticket).not.toBeNull();
+    expect(
+      await rpc("openBoard", {
+        thread: "t1",
+        board: C.id,
+        generation: 2,
+        panel,
+        ticket: next.ticket,
+      }),
+    ).toMatchObject({ id: C.id, selected: true });
+    expect(await rpc("boardFor", "t1")).toBe(C.id);
+  } finally {
+    await ctx.harness.lifecycle.dispose();
+  }
+});
+
+test("a failed owner completion releases its reservation without touching the ticket holder", async () => {
+  const ctx = gatedSetup();
+  const h = ctx.harness;
+  const rpc = h.behavior.callRpc;
+  try {
+    const A = (await createMap(h, "t1", "A")) as { id: string };
+    const B = (await createMap(h, "t2", "B")) as { id: string };
+    const C = (await createMap(h, "t3", "C")) as { id: string };
+    const panel = await ctx.panelFor("t1");
+    const reservation = (await rpc("reserveBoardSwitch", {
+      thread: "t1",
+      panel,
+      generation: 1,
+    })) as { ticket: number | null };
+    expect(reservation.ticket).not.toBeNull();
+    const gate = ctx.arm();
+    const owner = rpc("openBoard", {
+      thread: "t1",
+      board: B.id,
+      generation: 1,
+      panel,
+      ticket: reservation.ticket,
+    });
+    await gate.entered;
+    await rpc("deleteBoard", { thread: "t1", board: B.id });
+    gate.release();
+    await expect(owner).rejects.toThrow(/unavailable/i);
+    expect(await rpc("boardFor", "t1")).toBe(A.id);
+    await expect(
+      rpc("openBoard", {
+        thread: "t1",
+        board: B.id,
+        generation: 1,
+        panel,
+        ticket: reservation.ticket,
+      }),
+    ).rejects.toThrow(/unavailable/i);
+    expect(await rpc("boardFor", "t1")).toBe(A.id);
+    const next = (await rpc("reserveBoardSwitch", {
+      thread: "t1",
+      panel,
+      generation: 2,
+    })) as { ticket: number | null };
+    expect(next.ticket).not.toBeNull();
+    expect(
+      await rpc("openBoard", {
+        thread: "t1",
+        board: C.id,
+        generation: 2,
+        panel,
+        ticket: next.ticket,
+      }),
+    ).toMatchObject({ id: C.id, selected: true });
+    expect(await rpc("boardFor", "t1")).toBe(C.id);
+  } finally {
+    await ctx.harness.lifecycle.dispose();
+  }
+});

@@ -14520,3 +14520,144 @@ test.each([
     }
   },
 );
+
+test.each([
+  ["gpt-realtime-2.1", "canvas", false],
+  ["gpt-realtime-2.1", "agents", true],
+  ["gpt-live-1.2", "canvas", true],
+  ["gpt-live-1.2", "agents", false],
+] as const)(
+  "a cancelled or failed owner release keeps the next voice switch working (%s, %s, record=%s)",
+  async (model, mode, record) => {
+    let holdGet = false;
+    let gateForOpen = false;
+    let onEntered: () => void = () => {};
+    let getGate = Promise.resolve();
+    const sdk = {
+      get: async ({ threadId }: { threadId: string }) => {
+        if (threadId === "t1" && holdGet && gateForOpen) {
+          holdGet = false;
+          gateForOpen = false;
+          onEntered();
+          await getGate;
+        }
+        return makeThreadResponse({ id: threadId, projectId: "p1" });
+      },
+    };
+    function armGet() {
+      let enteredResolve!: () => void;
+      const entered = new Promise<void>((resolve) => {
+        enteredResolve = resolve;
+      });
+      let releaseResolve!: () => void;
+      getGate = new Promise<void>((resolve) => {
+        releaseResolve = resolve;
+      });
+      onEntered = enteredResolve;
+      holdGet = true;
+      return { entered, release: () => releaseResolve() };
+    }
+    const h = await realLiveHarness({ model, mode, record, sdk });
+    const original = hoisted.rpc.call;
+    hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
+      if (method === "openBoard") gateForOpen = true;
+      return original(method, input);
+    });
+    try {
+      await h.relayApp();
+      async function voiceSwitch(target: string, callItem: string) {
+        h.emit("input_audio_buffer.speech_started");
+        h.emitTool(
+          [
+            {
+              name: "canvas",
+              callId: callItem,
+              args: {
+                action: "switch",
+                boardId: target,
+                targets: [],
+                option: "",
+              },
+            },
+          ],
+          model === "gpt-live-1.2",
+        );
+        const command = await h.forwardCommand(
+          (message) => message.command?.action === "switch",
+        );
+        await vi.waitFor(() =>
+          expect(
+            h
+              .appMessages()
+              .some(
+                (message) =>
+                  message.type === "result" &&
+                  message.id === command.id &&
+                  !!message.text?.includes('"ok":true'),
+              ),
+          ).toBe(true),
+        );
+        await h.relayApp();
+        const out = await h.waitOutput(callItem, 0);
+        expect(JSON.parse(out.output ?? "")).toMatchObject({
+          ok: true,
+          boardId: target,
+        });
+        await vi.waitFor(() => expect(h.state().board).toBe(target));
+        expect(await h.rpc("boardFor", "t1")).toBe(target);
+      }
+      // Explicit cancellation by the owner while its Open handler is in flight.
+      const cancelGate = armGet();
+      let manual!: Promise<unknown>;
+      await act(async () => {
+        manual = h.state().switchBoard(h.B.id);
+      });
+      await cancelGate.entered;
+      await act(async () => {
+        await h.rpc("cancelBoardSwitch", {
+          thread: "t1",
+          panel: h.state().panel,
+          generation: 1,
+        });
+      });
+      cancelGate.release();
+      await act(async () => {
+        await manual;
+      });
+      expect(h.state().board).toBe(h.A.id);
+      expect(await h.rpc("boardFor", "t1")).toBe(h.A.id);
+      await voiceSwitch(h.C.id, "afterOwnerCancel");
+      expect(h.state().generation).toBe(1);
+      // A failed owner completion also releases its reservation.
+      const failGate = armGet();
+      await act(async () => {
+        manual = h.state().switchBoard(h.B.id);
+      });
+      await failGate.entered;
+      await act(async () => {
+        await h.rpc("deleteBoard", { thread: "t1", board: h.B.id });
+      });
+      failGate.release();
+      await act(async () => {
+        await manual;
+      });
+      expect(h.state().board).toBe(h.C.id);
+      expect(await h.rpc("boardFor", "t1")).toBe(h.C.id);
+      await voiceSwitch(h.A.id, "afterOwnerFailure");
+      expect(h.state().generation).toBe(2);
+      if (record) {
+        await act(async () => {
+          await h.trace().stopOwn();
+        });
+      }
+      await act(async () => {
+        h.call().stop();
+      });
+      await h.serverClient.close();
+      await h.view.cleanup();
+    } finally {
+      hoisted.rpc.call = original;
+      await h.host.harness.lifecycle.dispose();
+    }
+  },
+);

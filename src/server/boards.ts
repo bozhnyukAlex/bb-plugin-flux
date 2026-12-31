@@ -1233,12 +1233,15 @@ export function createBoards(
       )!;
     } finally {
       endSwitch(thread, request?.panel);
-      if (request?.ticket !== undefined) {
-        if (created) pendingSwitches.delete(request.ticket);
-        else {
-          pendingSwitches.delete(request.ticket);
-          revokeTicket(thread, request.ticket, request.panel);
-        }
+      // Only the handler that actually acquired this reservation may complete
+      // or revoke it; a rejected duplicate or foreign panel leaves it intact.
+      if (
+        request?.ticket !== undefined &&
+        ticket !== undefined &&
+        ticket === request.ticket
+      ) {
+        pendingSwitches.delete(request.ticket);
+        if (!created) revokeTicket(thread, request.ticket, request.panel);
       }
     }
   }
@@ -1314,7 +1317,7 @@ export function createBoards(
             });
         }
       }
-      if (guard && operation && !applied)
+      if (ticket !== undefined && guard && operation && !applied)
         Object.assign(operation, {
           status: "failed",
           error: "The view changed. Switch again from the current map.",
@@ -1326,7 +1329,7 @@ export function createBoards(
         lease ?? activeLease(thread),
       )!;
     } catch (error) {
-      if (guard && operation)
+      if (ticket !== undefined && guard && operation)
         Object.assign(operation, {
           status: "failed",
           error: error instanceof Error ? error.message : "Map unavailable.",
@@ -1334,7 +1337,13 @@ export function createBoards(
       throw error;
     } finally {
       endSwitch(thread, request?.panel);
-      if (request?.ticket !== undefined) {
+      // Only the handler that acquired the reserved ticket may complete or
+      // revoke it; rejected duplicates and foreign panels are read-only.
+      if (
+        request?.ticket !== undefined &&
+        ticket !== undefined &&
+        ticket === request.ticket
+      ) {
         pendingSwitches.delete(request.ticket);
         if (!applied) revokeTicket(thread, request.ticket, request.panel);
       }
