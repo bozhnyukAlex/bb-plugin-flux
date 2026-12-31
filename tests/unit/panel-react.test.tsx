@@ -9774,3 +9774,316 @@ test("visit confirmation waits for delayed ResizeObserver and camera place befor
     await host.harness.lifecycle.dispose();
   }
 });
+
+test("a second panel opening before the first delayed visit response does not repeat its shown revision", async () => {
+  vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
+  const host = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk(),
+  });
+  plugin(host.bb);
+  const rpc = host.harness.behavior.callRpc;
+  const publish = host.bb.realtime.publish.bind(host.bb.realtime);
+  host.bb.realtime.publish = (channel: string, payload: unknown) => {
+    publish(channel, payload);
+    for (const listener of [...(hoisted.realtime.get(channel) ?? [])])
+      listener(payload);
+  };
+  try {
+    const A = await createMap(host.harness, "t1", "Auth");
+    await rpc("openBoard", { thread: "t1", board: A.id });
+    const baseline = boardVisit.parse(
+      await rpc("visitBoard", { thread: "t1", board: A.id }),
+    );
+    await rpc("markBoardSeen", {
+      thread: "t1",
+      board: A.id,
+      rev: baseline.head.rev,
+      event: baseline.head.event,
+    });
+    let release!: () => void;
+    let arrived!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const started = new Promise<void>((resolve) => {
+      arrived = resolve;
+    });
+    const calls: { method: string; thread?: string }[] = [];
+    let holdT1 = true;
+    hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
+      const args = input as { thread?: string };
+      if (method === "visitBoard" || method === "markBoardSeen")
+        calls.push({ method, thread: args.thread });
+      if (method === "visitBoard" && args.thread === "t1" && holdT1) {
+        holdT1 = false;
+        const result = await rpc(method, input);
+        arrived();
+        await gate;
+        return result;
+      }
+      return rpc(method, input);
+    });
+    const { default: Panel } = await import("../../src/app/panel");
+    const first = await mount(createElement(Panel, { threadId: "t1" }));
+    await started;
+    await rpc("patch", {
+      thread: "t1",
+      board: A.id,
+      edit: {
+        rev: 0,
+        nodes: [
+          {
+            id: "early",
+            kind: "service",
+            title: "Early",
+            color: "ice",
+            x: 0,
+            y: 0,
+          },
+        ],
+      },
+    });
+    await vi.waitFor(() =>
+      expect(first.container.querySelector('[data-node="early"]')).toBeTruthy(),
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    // T2 opens the map while T1's already computed response is still pending.
+    await rpc("openBoard", { thread: "t2", board: A.id });
+    const second = await mount(createElement(Panel, { threadId: "t2" }));
+    await vi.waitFor(() =>
+      expect(
+        second.container.querySelector('[data-node="early"]'),
+      ).toBeTruthy(),
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(
+      calls.filter(
+        (call) => call.method === "visitBoard" && call.thread === "t2",
+      ),
+    ).toHaveLength(0);
+    release();
+    await vi.waitFor(() => {
+      const mark = calls.findIndex(
+        (call) => call.method === "markBoardSeen" && call.thread === "t1",
+      );
+      const visit = calls.findIndex(
+        (call) => call.method === "visitBoard" && call.thread === "t2",
+      );
+      expect(mark).toBeGreaterThanOrEqual(0);
+      expect(visit).toBeGreaterThan(mark);
+    });
+    await vi.waitFor(async () => {
+      const after = boardVisit.parse(
+        await rpc("visitBoard", { thread: "t1", board: A.id }),
+      );
+      expect(after.summary).toBeNull();
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(second.container.querySelector(".flux-visit")).toBeNull();
+    expect(first.container.querySelector(".flux-visit")).toBeNull();
+    await second.cleanup();
+    await first.cleanup();
+  } finally {
+    await host.harness.lifecycle.dispose();
+  }
+});
+
+test("unmounting a panel with a pending visit read does not block the next panel", async () => {
+  vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
+  const host = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk(),
+  });
+  plugin(host.bb);
+  const rpc = host.harness.behavior.callRpc;
+  try {
+    const A = await createMap(host.harness, "t1", "Auth");
+    await rpc("openBoard", { thread: "t1", board: A.id });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let t1VisitCalled!: () => void;
+    const t1Started = new Promise<void>((resolve) => {
+      t1VisitCalled = resolve;
+    });
+    let t2Visited = false;
+    hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
+      const args = input as { thread?: string };
+      if (method === "visitBoard" && args.thread === "t1") {
+        t1VisitCalled();
+        await gate;
+        return rpc(method, input);
+      }
+      if (method === "visitBoard" && args.thread === "t2") {
+        const result = await rpc(method, input);
+        t2Visited = true;
+        return result;
+      }
+      return rpc(method, input);
+    });
+    const { default: Panel } = await import("../../src/app/panel");
+    const first = await mount(createElement(Panel, { threadId: "t1" }));
+    await t1Started;
+    await first.cleanup();
+    await rpc("openBoard", { thread: "t2", board: A.id });
+    const second = await mount(createElement(Panel, { threadId: "t2" }));
+    await vi.waitFor(() => expect(t2Visited).toBe(true), { timeout: 1000 });
+    release();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    await second.cleanup();
+  } finally {
+    await host.harness.lifecycle.dispose();
+  }
+});
+
+test("failed visit read and failed confirmation do not hang the next panel on the same map", async () => {
+  vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
+  const host = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk(),
+  });
+  plugin(host.bb);
+  const rpc = host.harness.behavior.callRpc;
+  try {
+    const A = await createMap(host.harness, "t1", "Auth");
+    await rpc("openBoard", { thread: "t1", board: A.id });
+    let t2Visits = 0;
+    let failVisit = true;
+    hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
+      const args = input as { thread?: string };
+      if (method === "visitBoard" && args.thread === "t1" && failVisit) {
+        failVisit = false;
+        throw Error("Visit reply lost");
+      }
+      if (method === "visitBoard" && args.thread === "t2") {
+        const result = await rpc(method, input);
+        t2Visits++;
+        return result;
+      }
+      return rpc(method, input);
+    });
+    const { default: Panel } = await import("../../src/app/panel");
+    const first = await mount(createElement(Panel, { threadId: "t1" }));
+    await vi.waitFor(() =>
+      expect(
+        hoisted.rpc.call.mock.calls.some(
+          ([method, input]) =>
+            method === "visitBoard" &&
+            (input as { thread?: string }).thread === "t1",
+        ),
+      ).toBe(true),
+    );
+    await rpc("openBoard", { thread: "t2", board: A.id });
+    const second = await mount(createElement(Panel, { threadId: "t2" }));
+    await vi.waitFor(() => expect(t2Visits).toBeGreaterThan(0), {
+      timeout: 1000,
+    });
+    await second.cleanup();
+    await first.cleanup();
+
+    const B = await createMap(host.harness, "t1", "B");
+    await rpc("openBoard", { thread: "t1", board: B.id });
+    let failedConfirm = false;
+    let t2VisitB = false;
+    hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
+      const args = input as { thread?: string; board?: string };
+      if (
+        method === "markBoardSeen" &&
+        args.thread === "t1" &&
+        args.board === B.id
+      ) {
+        failedConfirm = true;
+        throw Error("Confirmation reply lost");
+      }
+      if (method === "visitBoard" && args.thread === "t2") {
+        const result = await rpc(method, input);
+        t2VisitB = true;
+        return result;
+      }
+      return rpc(method, input);
+    });
+    const third = await mount(createElement(Panel, { threadId: "t1" }));
+    await vi.waitFor(() => expect(failedConfirm).toBe(true));
+    await rpc("openBoard", { thread: "t2", board: B.id });
+    const fourth = await mount(createElement(Panel, { threadId: "t2" }));
+    await vi.waitFor(() => expect(t2VisitB).toBe(true), { timeout: 1000 });
+    await fourth.cleanup();
+    await third.cleanup();
+  } finally {
+    await host.harness.lifecycle.dispose();
+  }
+});
+
+test("unmounting while confirmation is delayed releases the next panel", async () => {
+  vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
+  const host = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk(),
+  });
+  plugin(host.bb);
+  const rpc = host.harness.behavior.callRpc;
+  try {
+    const A = await createMap(host.harness, "t1", "Auth");
+    await rpc("openBoard", { thread: "t1", board: A.id });
+    const baseline = boardVisit.parse(
+      await rpc("visitBoard", { thread: "t1", board: A.id }),
+    );
+    await rpc("markBoardSeen", {
+      thread: "t1",
+      board: A.id,
+      rev: baseline.head.rev,
+      event: baseline.head.event,
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let markCalled!: () => void;
+    const markStarted = new Promise<void>((resolve) => {
+      markCalled = resolve;
+    });
+    let t2Visited = false;
+    hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
+      const args = input as { thread?: string };
+      if (method === "markBoardSeen" && args.thread === "t1") {
+        markCalled();
+        await gate;
+        return rpc(method, input);
+      }
+      if (method === "visitBoard" && args.thread === "t2") {
+        const result = await rpc(method, input);
+        t2Visited = true;
+        return result;
+      }
+      return rpc(method, input);
+    });
+    const { default: Panel } = await import("../../src/app/panel");
+    const first = await mount(createElement(Panel, { threadId: "t1" }));
+    await markStarted;
+    await first.cleanup();
+    await rpc("openBoard", { thread: "t2", board: A.id });
+    const second = await mount(createElement(Panel, { threadId: "t2" }));
+    await vi.waitFor(() => expect(t2Visited).toBe(true), { timeout: 1000 });
+    release();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    await second.cleanup();
+  } finally {
+    await host.harness.lifecycle.dispose();
+  }
+});

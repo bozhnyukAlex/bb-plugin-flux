@@ -64,6 +64,9 @@ export function useBoardVisit({
   const readyRef = useRef(false);
   const pendingWorkspaceEvent = useRef(0);
   const mounted = useRef(true);
+  const pendingConfirm = useRef<
+    ((boundary: BoardBoundary | null) => void) | null
+  >(null);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   // The server visit marker is shared by the map across threads and panels.
   const key = board;
@@ -87,6 +90,11 @@ export function useBoardVisit({
       ),
     [key, rpc, thread, board],
   );
+  const releaseConfirm = useCallback((boundary: BoardBoundary | null) => {
+    const resolve = pendingConfirm.current;
+    pendingConfirm.current = null;
+    resolve?.(boundary);
+  }, []);
   const collectChangesAfter = useCallback(
     async (fromRev: number, token: number) => {
       try {
@@ -158,45 +166,81 @@ export function useBoardVisit({
   useEffect(() => {
     readyRef.current = false;
     pendingWorkspaceEvent.current = 0;
+    setConfirm(null);
     if (!visible) {
-      setConfirm(null);
+      releaseConfirm(null);
       return;
     }
     let active = true;
+    let cancelVisit: () => void = () => {};
+    const cancelled = new Promise<null>((resolve) => {
+      cancelVisit = () => resolve(null);
+    });
     seenRef.current = { rev: 0, event: 0 };
     lastRevRef.current = revRef.current;
-    queued<BoardVisit>(key, () => rpc.call("visitBoard", { thread, board }))
-      .then((visit) => {
-        if (!active || !visible || !mounted.current) return;
-        const boundaryRev = visit.summary
-          ? visit.head.rev
-          : Math.max(visit.head.rev, shownMax.current);
-        const displayed = pendingWorkspaceEvent.current;
-        pendingWorkspaceEvent.current = 0;
-        const boundary = {
-          rev: boundaryRev,
-          event: Math.max(visit.head.event, displayed),
-        };
-        seenRef.current = { ...boundary };
-        lastRevRef.current = revRef.current;
-        ignoredRevRef.current = visit.summary ? visit.head.rev : boundaryRev;
-        readyRef.current = true;
-        setSummaryState(visit.summary);
-        setConfirm(boundary);
-      })
-      .catch(() => {});
+    // A visit read and the confirmation of what it displayed form one
+    // ordered map operation, so the next panel never reads before it.
+    void queued<void>(key, async () => {
+      if (!active || !visible || !mounted.current) return;
+      let visit: BoardVisit | null;
+      try {
+        visit = await Promise.race([
+          rpc.call("visitBoard", { thread, board }),
+          cancelled,
+        ]);
+      } catch {
+        return;
+      }
+      if (!visit || !active || !visible || !mounted.current) return;
+      const boundaryRev = visit.summary
+        ? visit.head.rev
+        : Math.max(visit.head.rev, shownMax.current);
+      const displayed = pendingWorkspaceEvent.current;
+      pendingWorkspaceEvent.current = 0;
+      const boundary = {
+        rev: boundaryRev,
+        event: Math.max(visit.head.event, displayed),
+      };
+      seenRef.current = { ...boundary };
+      lastRevRef.current = revRef.current;
+      ignoredRevRef.current = visit.summary ? visit.head.rev : boundaryRev;
+      readyRef.current = true;
+      setSummaryState(visit.summary);
+      const confirmation = await new Promise<BoardBoundary | null>(
+        (resolve) => {
+          pendingConfirm.current = resolve;
+          setConfirm(boundary);
+        },
+      );
+      if (!confirmation) return;
+      try {
+        await Promise.race([
+          rpc.call("markBoardSeen", {
+            thread,
+            board,
+            rev: confirmation.rev,
+            event: confirmation.event,
+          }),
+          cancelled,
+        ]);
+      } catch {
+        // A failed or lost confirmation must not block the next panel.
+      }
+    });
     return () => {
       active = false;
       readyRef.current = false;
+      cancelVisit();
+      releaseConfirm(null);
     };
-  }, [visible, board, thread, key, rpc, setSummaryState]);
+  }, [visible, board, thread, key, rpc, setSummaryState, releaseConfirm]);
   // Confirm only after the shown response has rendered.
   useEffect(() => {
     if (!visible || !confirm) return;
     const boundary = confirm;
     setConfirm(null);
-    void markSeen(boundary).catch(() => {});
-  }, [visible, confirm, markSeen]);
+    releaseConfirm(boundary);
+  }, [visible, confirm, releaseConfirm]);
   // A visible panel publishes the scene revision it actually rendered.
   useEffect(() => {
     const previous = lastRevRef.current;
