@@ -336,7 +336,7 @@ export function usePanelBoards(
     pending.current = next;
     let reconciled: Promise<void> | undefined;
     let intent: number | undefined;
-    let opened = false;
+    let consumed = false;
     let outcome: BoardSwitchResult = {
       ok: false,
       error: "Map switch failed.",
@@ -368,15 +368,19 @@ export function usePanelBoards(
         active: () => alive.current && !signal?.aborted,
         open: () => {
           if (signal?.aborted) throw Error("Map switch cancelled.");
-          opened = true;
-          return rpc.call("openBoard", {
-            thread: threadId,
-            board: next,
-            generation: attempt,
-            panel,
-            ticket: reserved,
-            ...(guard ? { guard } : {}),
-          });
+          return rpc
+            .call("openBoard", {
+              thread: threadId,
+              board: next,
+              generation: attempt,
+              panel,
+              ticket: reserved,
+              ...(guard ? { guard } : {}),
+            })
+            .then((selected) => {
+              consumed = true;
+              return selected;
+            });
         },
         apply: (selected) => {
           if (
@@ -422,7 +426,9 @@ export function usePanelBoards(
       return outcome;
     } finally {
       try {
-        if (!opened)
+        // A sent RPC is not a consumed reservation: transport failure or an
+        // unknown outcome must release exactly this attempt.
+        if (!consumed)
           await rpc
             .call("cancelBoardSwitch", {
               thread: threadId,
@@ -459,7 +465,7 @@ export function usePanelBoards(
     currentKind.current = "manual";
     pending.current = "new";
     let intent: number | undefined;
-    let opened = false;
+    let consumed = false;
     beginSwitch();
     try {
       const reservation = await rpc.call("reserveBoardSwitch", {
@@ -477,15 +483,18 @@ export function usePanelBoards(
       await switchPanelBoard({
         stopOwn: () => stopOwnRef.current(),
         active: () => alive.current,
-        open: () => {
-          opened = true;
-          return rpc.call("createBoard", {
-            thread: threadId,
-            generation: attempt,
-            panel,
-            ticket: reserved,
-          });
-        },
+        open: () =>
+          rpc
+            .call("createBoard", {
+              thread: threadId,
+              generation: attempt,
+              panel,
+              ticket: reserved,
+            })
+            .then((created) => {
+              consumed = true;
+              return created;
+            }),
         apply: (created) => {
           if (requestRef.current !== request || !alive.current) return;
           syncGeneration(created.generation);
@@ -506,7 +515,9 @@ export function usePanelBoards(
       return;
     } finally {
       try {
-        if (!opened)
+        // Release a reservation whose Open/Create RPC was not confirmed by
+        // the server, without affecting a newer selection.
+        if (!consumed)
           await rpc
             .call("cancelBoardSwitch", {
               thread: threadId,

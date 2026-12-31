@@ -1,8 +1,15 @@
 import { expect, type Page, type WebSocketRoute } from "@playwright/test";
 
+export { openServerCall, switchCommand } from "./server-call";
+
+type VoicePeerOptions = {
+  /** Server-issued call ID, or a provider that waits for the real server call. */
+  call?: string | (() => Promise<string | undefined> | string | undefined);
+};
+
 // Stand in for OpenAI with a second peer in the browser. The panel still
 // negotiates real ICE, receives an audio track and waits for server readiness.
-export async function voicePeer(page: Page) {
+export async function voicePeer(page: Page, options: VoicePeerOptions = {}) {
   const remote = await page.evaluateHandle(async () => {
     const peer = new RTCPeerConnection({ iceServers: [] });
     const context = new AudioContext();
@@ -28,7 +35,11 @@ export async function voicePeer(page: Page) {
     return { peer, volume, context };
   });
   return {
-    listen(ws: WebSocketRoute, receive?: (message: string | Buffer) => void) {
+    listen(
+      ws: WebSocketRoute,
+      receive?: (message: string | Buffer) => void,
+      call?: () => Promise<string | undefined> | string | undefined,
+    ) {
       ws.onMessage(async (data) => {
         const m = JSON.parse(String(data));
         expect(["audio", "cut"]).not.toContain(m.type);
@@ -45,9 +56,16 @@ export async function voicePeer(page: Page) {
             return peer.localDescription!.sdp;
           }, m.sdp);
           ws.send(JSON.stringify({ type: "answer", sdp }));
-        } else if (m.type === "connected")
-          ws.send(JSON.stringify({ type: "ready" }));
-        else receive?.(data);
+        } else if (m.type === "connected") {
+          const value =
+            typeof call === "function" ? await call() : (call ?? options.call);
+          ws.send(
+            JSON.stringify({
+              type: "ready",
+              ...(typeof value === "string" && value ? { call: value } : {}),
+            }),
+          );
+        } else receive?.(data);
       });
     },
     speak: (seconds: number) =>

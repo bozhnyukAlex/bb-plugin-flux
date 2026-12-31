@@ -607,6 +607,15 @@ export function createBoards(
     operation.status = "failed";
     operation.error = error;
   }
+  function revokeTicket(thread: string, ticket: number, panel?: string) {
+    const owner = latestOwner.get(thread);
+    if (
+      owner?.ticket === ticket &&
+      (panel === undefined || owner.panel === panel)
+    )
+      latestOwner.delete(thread);
+    if (latest.get(thread) === ticket) latest.delete(thread);
+  }
   function cancelBoardSwitch(
     thread: string,
     panel: string,
@@ -617,6 +626,9 @@ export function createBoards(
       if (generation !== undefined && pending.generation !== generation)
         continue;
       pendingSwitches.delete(ticket);
+      // Removing the pending entry alone would leave latestOwner able to
+      // apply the revoked ticket later through beginAttempt.
+      revokeTicket(thread, ticket, panel);
       if (pending.operation) {
         const operation = voiceOperations.get(pending.operation);
         if (operation?.status === "reserved") {
@@ -1182,6 +1194,7 @@ export function createBoards(
       request?.ticket,
     );
     beginSwitch(thread, request?.panel);
+    let created = false;
     try {
       await chain;
       const p = await project(thread);
@@ -1209,6 +1222,7 @@ export function createBoards(
       bind(thread, id, p, generation, !!request?.panel);
       if (request?.panel)
         confirmGeneration(thread, request.panel, bindingGeneration(thread));
+      created = true;
       publish(p);
       publishList();
       return info(
@@ -1219,7 +1233,13 @@ export function createBoards(
       )!;
     } finally {
       endSwitch(thread, request?.panel);
-      if (request?.ticket !== undefined) pendingSwitches.delete(request.ticket);
+      if (request?.ticket !== undefined) {
+        if (created) pendingSwitches.delete(request.ticket);
+        else {
+          pendingSwitches.delete(request.ticket);
+          revokeTicket(thread, request.ticket, request.panel);
+        }
+      }
     }
   }
   async function open(
@@ -1314,7 +1334,10 @@ export function createBoards(
       throw error;
     } finally {
       endSwitch(thread, request?.panel);
-      if (request?.ticket !== undefined) pendingSwitches.delete(request.ticket);
+      if (request?.ticket !== undefined) {
+        pendingSwitches.delete(request.ticket);
+        if (!applied) revokeTicket(thread, request.ticket, request.panel);
+      }
     }
   }
   async function rename(thread: string, board: string, name: string) {

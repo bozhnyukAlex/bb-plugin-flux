@@ -11,7 +11,7 @@ import {
   type VoicePreferences,
 } from "../../src/shared/voice-settings";
 import { createMap, threadSdk } from "../maps";
-import { voicePeer } from "./peer";
+import { openServerCall, switchCommand, voicePeer } from "./peer";
 
 test.use({
   channel: "chrome",
@@ -734,38 +734,54 @@ test("voice switch opens the named map in the same call and ends A's recording",
   let send: (data: object) => void = () => {};
   let version = 0;
   let boardId = "";
+  let callId = "";
+  let serverCall: Awaited<ReturnType<typeof openServerCall>> | undefined;
   const results: Record<string, string>[] = [];
   await page.routeWebSocket(/plugins\/flux\/http\/conversation/, (ws) => {
     connections++;
-    expect(new URL(ws.url()).searchParams.get("panel")).toBeTruthy();
+    const url = new URL(ws.url());
+    expect(url.searchParams.get("panel")).toBeTruthy();
     send = (data) => ws.send(JSON.stringify(data));
-    peer.listen(ws, (data) => {
-      const message = JSON.parse(String(data));
-      if (message.type === "view") {
-        version = message.version;
-        try {
-          const context = JSON.parse(message.text);
-          if (typeof context.boardId === "string") boardId = context.boardId;
-        } catch {
-          // A view context is always JSON produced by the panel.
-        }
-      } else if (message.type === "result") results.push(message);
-    });
+    peer.listen(
+      ws,
+      (data) => {
+        const message = JSON.parse(String(data));
+        if (message.type === "view") {
+          version = message.version;
+          try {
+            const context = JSON.parse(message.text);
+            if (typeof context.boardId === "string") boardId = context.boardId;
+          } catch {
+            // A view context is always JSON produced by the panel.
+          }
+        } else if (message.type === "result") results.push(message);
+      },
+      async () => {
+        serverCall = await openServerCall(
+          harness,
+          "/conversation" + url.search,
+        );
+        callId = serverCall.call;
+        return callId;
+      },
+    );
   });
   await root.getByRole("button", { name: /^Voice mode/ }).click();
   await expect(root.getByText("Listening", { exact: true })).toBeVisible();
+  await expect.poll(() => callId).toBeTruthy();
   await expect.poll(() => boardId).toBe(A);
   await expect.poll(() => version).toBeGreaterThan(0);
   const prior = version;
-  send({
-    type: "command",
-    id: "voice-switch-1",
-    version: prior,
-    boardId: B.id,
-    fromBoard: A,
-    fromGeneration: 0,
-    command: { action: "switch", targets: [], option: "" },
-  });
+  send(
+    switchCommand({
+      id: "voice-switch-1",
+      version: prior,
+      boardId: B.id,
+      fromBoard: A,
+      fromGeneration: 0,
+      callId,
+    }),
+  );
   await expect.poll(() => results.length).toBeGreaterThan(0);
   expect(JSON.parse(results[0].text)).toMatchObject({
     ok: true,
@@ -796,4 +812,5 @@ test("voice switch opens the named map in the same call and ends A's recording",
     JSON.parse(results.find((item) => item.id === fitId)!.text),
   ).toMatchObject({ ok: true, boardId: B.id });
   await root.getByLabel("End conversation").click();
+  await serverCall?.close();
 });
