@@ -209,7 +209,11 @@ export function createBoards(
          deleted=1, at=excluded.at`,
     ).run(thread.id, project ?? prior?.project ?? null, Date.now());
     // Deleting a BB thread removes only its own binding. The map stays.
+    const removedBinding = db
+      .prepare("SELECT 1 FROM board_bindings WHERE thread=?")
+      .get(thread.id);
     db.prepare("DELETE FROM board_bindings WHERE thread=?").run(thread.id);
+    if (removedBinding) bumpEpoch(thread.id);
     notifyThreadOperations(thread.id);
     if (legacy?.state === "pending" && !conflict) schedule(thread.id);
   });
@@ -270,6 +274,7 @@ export function createBoards(
     ticket: number;
     target?: string;
     status: "unknown" | "reserved" | "applied" | "failed";
+    opening?: number;
     appliedGeneration?: number;
     archived?: boolean;
     name?: string;
@@ -277,6 +282,9 @@ export function createBoards(
     released?: boolean;
   };
   const voiceOperations = new Map<string, VoiceOperation>();
+  // Deletion invalidates every earlier opening of the thread even when a new
+  // binding starts again with the same board and numeric generation.
+  const bindingEpochs = new Map<string, number>();
   const operationListeners = new Map<string, Set<() => void>>();
   const completedAttempts = new Map<string, Map<string, number>>();
   const operationKey = (thread: string, id: string) => thread + "\0" + id;
@@ -320,8 +328,8 @@ export function createBoards(
   ) {
     const operation = voiceOperations.get(operationKey(thread, id));
     if (!operation) return;
+    if (operation.status === "failed") return;
     if (onlyReserved && operation.status !== "reserved") return;
-    if (operation.status === "failed" && operation.error === error) return;
     operation.status = "failed";
     operation.error = error;
     notifyOperation(thread, id);
@@ -622,12 +630,14 @@ export function createBoards(
       if (manualPending(thread))
         return stale("The view changed. Switch again from the current map.");
       const existing = voiceOperations.get(operationKey(thread, guard.id));
+      // A terminal failure ends this operation: no later reservation or
+      // duplicate can revive it.
+      if (existing && existing.status !== "reserved") return stale();
       if (
-        existing &&
-        existing.status !== "failed" &&
-        existing.status !== "reserved"
+        existing?.opening !== undefined &&
+        existing.opening !== bindingEpoch(thread)
       )
-        return stale();
+        return stale("The view changed. Switch again from the current map.");
       if (
         existing?.status === "reserved" &&
         (existing.panel !== panel ||
@@ -678,6 +688,7 @@ export function createBoards(
       operation: operationId,
     });
     if (guard && panel) {
+      const existing = voiceOperations.get(operationKey(thread, guard.id));
       voiceOperations.set(operationKey(thread, guard.id), {
         thread,
         panel,
@@ -687,6 +698,9 @@ export function createBoards(
         generation: guard.generation,
         ticket,
         status: "reserved",
+        ...(existing?.opening === undefined
+          ? {}
+          : { opening: existing.opening }),
       });
       notifyOperation(thread, guard.id);
     }
@@ -699,6 +713,7 @@ export function createBoards(
     id: string,
     from: string,
     generation: number,
+    opening?: number,
   ) {
     const key = operationKey(thread, id);
     const existing = voiceOperations.get(key);
@@ -710,6 +725,7 @@ export function createBoards(
       id,
       from,
       generation,
+      ...(opening === undefined ? {} : { opening }),
       ticket: 0,
       status: "reserved",
     });
@@ -925,6 +941,17 @@ export function createBoards(
         )
         .get(thread)?.generation ?? 0
     );
+  }
+  function bindingEpoch(thread: string): number | undefined {
+    const binding = db
+      .prepare<[string], { board: string }>(
+        "SELECT board FROM board_bindings WHERE thread=?",
+      )
+      .get(thread);
+    return binding ? (bindingEpochs.get(thread) ?? 0) : undefined;
+  }
+  function bumpEpoch(thread: string) {
+    bindingEpochs.set(thread, (bindingEpochs.get(thread) ?? 0) + 1);
   }
   function thumbnail(id: string): BoardThumbnail {
     const scene = read(id);
@@ -1144,6 +1171,7 @@ export function createBoards(
     viewBoard?: string,
     viewReady?: boolean,
     call?: string,
+    opening?: number,
   ): Promise<BoardSwitchResult> {
     await chain;
     if (!callActive(thread, panel, call))
@@ -1172,7 +1200,11 @@ export function createBoards(
     if (!r || r.project !== p) return { ok: false, error: "Map unavailable." };
     const current = selected(thread);
     const currentGeneration = bindingGeneration(thread);
-    if (current !== source || currentGeneration !== generation)
+    if (
+      (opening !== undefined && opening !== bindingEpoch(thread)) ||
+      current !== source ||
+      currentGeneration !== generation
+    )
       return {
         ok: false,
         error: "The view changed. Switch again from the current map.",
@@ -1231,6 +1263,9 @@ export function createBoards(
       return { status: "unknown", error: "Unknown switch." };
     const currentBoard = selected(thread);
     const currentGeneration = bindingGeneration(thread);
+    const currentOpening = bindingEpoch(thread);
+    const openingCurrent =
+      operation.opening === undefined || operation.opening === currentOpening;
     const identity = {
       from: operation.from,
       sourceGeneration: operation.generation,
@@ -1241,7 +1276,8 @@ export function createBoards(
         return { status: "unknown" };
       if (
         operation.target !== currentBoard ||
-        operation.appliedGeneration !== currentGeneration
+        operation.appliedGeneration !== currentGeneration ||
+        !openingCurrent
       ) {
         failOperation(
           thread,
@@ -1293,7 +1329,7 @@ export function createBoards(
       return { status: "unknown" };
     if (
       operation.status === "reserved" &&
-      operation.generation !== currentGeneration
+      (operation.generation !== currentGeneration || !openingCurrent)
     ) {
       failOperation(
         thread,
@@ -1452,19 +1488,27 @@ export function createBoards(
       const p = await project(thread);
       const r = row(board);
       if (!r || r.project !== p) throw Error("Map unavailable.");
+      // A terminal failure of this concrete operation forbids applying the
+      // map or changing its status again, even if the ticket is still current.
+      const terminal = operation?.status === "failed";
       if (currentAttempt(thread, ticket) && guard) {
         if (!callActive(thread, request?.panel, guard.call))
           throw Error("The visible Flux panel is unavailable.");
+        if (
+          operation?.opening !== undefined &&
+          operation.opening !== bindingEpoch(thread)
+        )
+          throw Error("The view changed. Switch again from the current map.");
         if (
           selected(thread) !== guard.from ||
           bindingGeneration(thread) !== guard.generation
         )
           throw Error("The view changed. Switch again from the current map.");
       }
-      if (currentAttempt(thread, ticket)) {
+      if (currentAttempt(thread, ticket) && !terminal) {
         assertCanSwitch(thread, board, request?.panel);
       }
-      if (currentAttempt(thread, ticket)) {
+      if (currentAttempt(thread, ticket) && !terminal) {
         applied = bind(thread, board, p, generation, !!request?.panel);
         if (applied) {
           if (request?.panel)
@@ -1482,7 +1526,7 @@ export function createBoards(
           notifyThreadOperations(thread);
         }
       }
-      if (ticket !== undefined && guard && operation && !applied)
+      if (ticket !== undefined && guard && operation && !applied && !terminal)
         failOperation(
           thread,
           operation.id,
@@ -1810,7 +1854,13 @@ export function createBoards(
         db.prepare(
           "INSERT INTO board_tombstones(board,at,cleaned) VALUES(?,?,0)",
         ).run(board, Date.now());
+        const bound = db
+          .prepare<[string], { thread: string }>(
+            "SELECT thread FROM board_bindings WHERE board=?",
+          )
+          .all(board);
         db.prepare("DELETE FROM board_bindings WHERE board=?").run(board);
+        for (const { thread } of bound) bumpEpoch(thread);
         db.prepare(
           "DELETE FROM board_run_access WHERE board=? OR run IN (SELECT id FROM runs WHERE board=?)",
         ).run(board, board);
@@ -1894,6 +1944,9 @@ export function createBoards(
     selected,
     view(thread: string, board: string) {
       return selected(thread) === board ? bindingGeneration(thread) : undefined;
+    },
+    opening(thread: string, board: string) {
+      return selected(thread) === board ? bindingEpoch(thread) : undefined;
     },
     project,
     authorize,

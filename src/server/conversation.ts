@@ -242,6 +242,8 @@ export function registerConversation(
     open: (thread: string, panel: string, tools: boolean) => string;
     close: (thread: string, panel: string, call: string) => void;
   },
+  opening: (thread: string, board: string) => number | undefined = () =>
+    undefined,
 ) {
   const settings = bb.settings.define({
     openaiApiKey: {
@@ -507,6 +509,7 @@ export function registerConversation(
           panelId,
           (board) => view(threadParam!, board),
           voiceCall,
+          (board) => opening(threadParam!, board),
         );
       const endpoint = result.url;
       attach = () => connect(endpoint, authorization);

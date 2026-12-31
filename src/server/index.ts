@@ -167,6 +167,7 @@ export default function plugin(
       boardId: string;
       source: string;
       generation: number;
+      opening?: number;
       panel?: string;
       viewBoard?: string;
       viewReady?: boolean;
@@ -181,6 +182,7 @@ export default function plugin(
         input.viewBoard,
         input.viewReady,
         input.call,
+        input.opening,
       );
     },
     async switchStatus(input: {
@@ -196,6 +198,7 @@ export default function plugin(
       boardId: string;
       source: string;
       generation: number;
+      opening?: number;
       panel?: string;
       call?: string;
     }) {
@@ -207,6 +210,7 @@ export default function plugin(
           input.id,
           input.source,
           input.generation,
+          input.opening,
         );
     },
     switchFail(input: { id: string; error: string }) {
@@ -340,6 +344,7 @@ export default function plugin(
       close: (thread, panel, call) =>
         boards.closeVoiceCall(thread, panel, call),
     },
+    (thread, board) => boards.opening(thread, board),
   );
 
   function write(

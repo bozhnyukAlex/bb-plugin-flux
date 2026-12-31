@@ -178,7 +178,12 @@ type Event = {
   item?: Item;
   event?: Event;
 };
-type Utterance = { board?: string; binding?: number; version: number };
+type Utterance = {
+  board?: string;
+  binding?: number;
+  opening?: number;
+  version: number;
+};
 type Delegation = {
   version: number;
   utterance: Utterance;
@@ -216,6 +221,7 @@ export type SavedTools = {
     boardId: string;
     source: string;
     generation: number;
+    opening?: number;
     panel?: string;
     viewBoard?: string;
     viewReady?: boolean;
@@ -248,6 +254,7 @@ export type SavedTools = {
     boardId: string;
     source: string;
     generation: number;
+    opening?: number;
     panel?: string;
     call?: string;
   }): void;
@@ -282,6 +289,7 @@ export function canvasBridge(
   panel?: string,
   mapGeneration?: (board: string) => number | undefined,
   voiceCall?: string,
+  mapOpening?: (board: string) => number | undefined,
 ) {
   let version = 0;
   let ordinal = 0;
@@ -292,11 +300,17 @@ export function canvasBridge(
   let viewGeneration: number | undefined;
   let viewFailed = false;
   let utterance: Utterance | undefined;
-  const currentUtterance = (): Utterance => ({
-    board: panelBoard,
-    binding: viewGeneration,
-    version,
-  });
+  const currentUtterance = (): Utterance => {
+    const opening =
+      panelBoard && mapOpening ? mapOpening(panelBoard) : undefined;
+    return {
+      board: panelBoard,
+      binding: viewGeneration,
+      ...(opening === undefined ? {} : { opening }),
+      version,
+    };
+  };
+
   const owns = (board?: string) =>
     recordingBoard === undefined || board === recordingBoard;
   const callBoards = new Map<string, string | undefined>();
@@ -707,6 +721,14 @@ export function canvasBridge(
     // of the same map never upgrades an older utterance.
     if (expected !== viewGeneration)
       return "The view changed. Switch again from the current map.";
+    // Deleting a binding invalidates earlier openings even when the new
+    // binding starts again with the same map and generation.
+    const opening = turn.utterance?.opening;
+    if (
+      opening !== undefined &&
+      (!panelBoard || !mapOpening || mapOpening(panelBoard) !== opening)
+    )
+      return "The view changed. Switch again from the current map.";
     return undefined;
   }
   function switchError(error: string): Result {
@@ -717,7 +739,12 @@ export function canvasBridge(
   }
   function acceptSwitch(
     turn: Turn,
-    operation: { target: string; source: string; generation: number },
+    operation: {
+      target: string;
+      source: string;
+      generation: number;
+      opening?: number;
+    },
     appliedGeneration: number | undefined,
   ): string | undefined {
     if (closed || turn.interrupted)
@@ -741,6 +768,14 @@ export function canvasBridge(
       turn.utterance.binding !== operation.generation
     )
       return "The view changed. Switch again from the current map.";
+    if (
+      operation.opening !== undefined &&
+      ((turn.utterance?.opening !== undefined &&
+        turn.utterance.opening !== operation.opening) ||
+        (mapOpening !== undefined &&
+          mapOpening(operation.target) !== operation.opening))
+    )
+      return "The view changed. Switch again from the current map.";
     if (panelBoard !== operation.target || !panelReady)
       return "The view changed. Switch again from the current map.";
     if (viewGeneration === undefined || viewGeneration !== appliedGeneration)
@@ -751,7 +786,12 @@ export function canvasBridge(
   }
   function confirmSwitch(
     turn: Turn,
-    operation: { target: string; source: string; generation: number },
+    operation: {
+      target: string;
+      source: string;
+      generation: number;
+      opening?: number;
+    },
     appliedGeneration: number | undefined,
     text: string,
   ): string | undefined {
@@ -802,10 +842,12 @@ export function canvasBridge(
     const source = turn.utterance!.board!;
     const expected = turn.utterance!.binding;
     const generation = expected ?? 0;
+    const opening = turn.utterance!.opening;
     const switching = {
       target: destination,
       source,
       generation,
+      ...(opening === undefined ? {} : { opening }),
     };
     const started = performance.now();
     return (async () => {
@@ -814,6 +856,7 @@ export function canvasBridge(
           boardId: destination,
           source,
           generation,
+          ...(opening === undefined ? {} : { opening }),
           panel,
           viewBoard: panelBoard,
           viewReady: panelReady,
@@ -847,6 +890,7 @@ export function canvasBridge(
           boardId: destination,
           source,
           generation,
+          ...(opening === undefined ? {} : { opening }),
           panel,
           call: voiceCall,
         });
@@ -1430,12 +1474,15 @@ export function canvasBridge(
       }
       const e = live ? outer.event : outer;
       if (outer.type === "input_audio_buffer.speech_started") {
-        if (panelBoard)
+        if (panelBoard) {
+          const opening = mapOpening ? mapOpening(panelBoard) : undefined;
           utterance = {
             board: panelBoard,
             binding: viewGeneration,
+            ...(opening === undefined ? {} : { opening }),
             version,
           };
+        }
         const ownedPending = [...pending.entries()]
           .filter(([pendingId, entry]) =>
             owns(entry.board ?? commandBoards.get(pendingId) ?? panelBoard),
