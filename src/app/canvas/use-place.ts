@@ -15,12 +15,14 @@ export function useBoardPlace({
   scene,
   rpc,
   report,
+  visit,
 }: {
   thread: string;
   board: string;
   scene?: Scene;
   rpc: Rpc;
   report: (error: unknown) => void;
+  visit?: string;
 }) {
   const [level, setLevelState] = useState<Level>({});
   const levelRef = useRef(level);
@@ -65,7 +67,7 @@ export function useBoardPlace({
     setBlocked(false);
     setSavedPlace(undefined);
     setLevel({});
-    void rpc.call("place", { thread, board }).then(
+    void rpc.call("place", { thread, board, ...(visit ? { visit } : {}) }).then(
       (saved) => {
         if (!active) return;
         if (saved) placeClock.current = Math.max(placeClock.current, saved.at);
@@ -83,7 +85,7 @@ export function useBoardPlace({
     return () => {
       active = false;
     };
-  }, [board, report, rpc, setLevel, thread]);
+  }, [board, report, rpc, setLevel, thread, visit]);
   useEffect(() => {
     if (!scene || !placeReady || restored.current || blockedRef.current) return;
     restored.current = true;

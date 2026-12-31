@@ -105,7 +105,11 @@ export const workContract = {
     output: z.null(),
   },
   visitBoard: {
-    input: z.strictObject({ thread, board: thread }),
+    input: z.strictObject({
+      thread,
+      board: thread,
+      visit: z.string().min(1).optional(),
+    }),
     output: boardVisit,
   },
   markBoardSeen: {
@@ -114,6 +118,7 @@ export const workContract = {
       board: thread,
       rev: z.number().int().nonnegative(),
       event: z.number().int().nonnegative(),
+      visit: z.string().min(1).optional(),
     }),
     output: z.null(),
   },
@@ -140,7 +145,11 @@ export const workContract = {
     output: z.null(),
   },
   place: {
-    input: z.strictObject({ thread, board: thread }),
+    input: z.strictObject({
+      thread,
+      board: thread,
+      visit: z.string().min(1).optional(),
+    }),
     output: placeState.nullable(),
   },
   savePlace: {
@@ -616,15 +625,17 @@ export function createWork(
       visitBoard: ({
         thread,
         board,
+        visit,
       }: z.infer<typeof workContract.visitBoard.input>) =>
-        boards.visit(thread, board),
+        boards.visit(thread, board, visit),
       markBoardSeen: ({
         thread,
         board,
         rev,
         event,
+        visit,
       }: z.infer<typeof workContract.markBoardSeen.input>) =>
-        boards.markSeen(thread, board, rev, event),
+        boards.markSeen(thread, board, rev, event, visit),
       deleteBoard: ({
         thread,
         board,
@@ -755,8 +766,15 @@ export function createWork(
         notify(board);
         return null;
       },
-      place: ({ thread, board }: { thread: string; board: string }) =>
-        boards.place(thread, board),
+      place: ({
+        thread,
+        board,
+        visit,
+      }: {
+        thread: string;
+        board: string;
+        visit?: string;
+      }) => boards.place(thread, board, visit),
       savePlace: ({
         thread,
         board,

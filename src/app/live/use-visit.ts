@@ -35,6 +35,7 @@ export function useBoardVisit({
   rev,
   shown,
   unavailable = false,
+  visit,
 }: {
   thread: string;
   board: string;
@@ -42,6 +43,7 @@ export function useBoardVisit({
   rev: number;
   shown: boolean;
   unavailable?: boolean;
+  visit?: string;
 }) {
   const rpc = useRpc<typeof rpcContract>();
   const connection = useRealtimeConnectionState();
@@ -78,6 +80,7 @@ export function useBoardVisit({
   const pendingConfirm = useRef<
     ((boundary: BoardBoundary | null) => void) | null
   >(null);
+  const deferredConfirm = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   // The server visit marker is shared by the map across threads and panels.
   const key = board;
@@ -97,9 +100,10 @@ export function useBoardVisit({
           board,
           rev: boundary.rev,
           event: boundary.event,
+          ...(visit ? { visit } : {}),
         }),
       ),
-    [key, rpc, thread, board],
+    [key, rpc, thread, board, visit],
   );
   const releaseConfirm = useCallback((boundary: BoardBoundary | null) => {
     const resolve = pendingConfirm.current;
@@ -176,6 +180,7 @@ export function useBoardVisit({
   }, []);
   useEffect(() => {
     readyRef.current = false;
+    deferredConfirm.current = false;
     pendingWorkspaceEvent.current = 0;
     shownMax.current = shownRevRef.current;
     shownEventMax.current = 0;
@@ -201,6 +206,7 @@ export function useBoardVisit({
           board,
           rev: boundary.rev,
           event: boundary.event,
+          ...(visit ? { visit } : {}),
         });
       } catch {
         // A failed or lost flush must not block the next panel.
@@ -215,34 +221,48 @@ export function useBoardVisit({
         await flushDisposed();
         return;
       }
-      let visit: BoardVisit | null;
+      let response: BoardVisit | null;
       try {
-        visit = await Promise.race([
-          rpc.call("visitBoard", { thread, board }),
+        response = await Promise.race([
+          rpc.call("visitBoard", {
+            thread,
+            board,
+            ...(visit ? { visit } : {}),
+          }),
           cancelled,
         ]);
       } catch {
         await flushDisposed();
         return;
       }
-      if (!visit || !active || !visible || !mounted.current) {
+      if (!response || !active || !visible || !mounted.current) {
         await flushDisposed();
         return;
       }
-      const boundaryRev = visit.summary ? visit.head.rev : shownMax.current;
+      const result = response;
+      const boundaryRev = result.summary ? result.head.rev : shownMax.current;
       const displayed = pendingWorkspaceEvent.current;
       pendingWorkspaceEvent.current = 0;
       const boundary = {
         rev: boundaryRev,
-        event: visit.summary
-          ? visit.head.event
-          : Math.max(shownEventMax.current, displayed),
+        event: Math.max(
+          result.summary ? result.head.event : 0,
+          shownEventMax.current,
+          displayed,
+        ),
       };
       seenRef.current = { ...boundary };
       lastRevRef.current = revRef.current;
-      ignoredRevRef.current = visit.summary ? visit.head.rev : boundaryRev;
+      ignoredRevRef.current = result.summary ? result.head.rev : boundaryRev;
       readyRef.current = true;
-      setSummaryState(visit.summary);
+      setSummaryState(result.summary);
+      if (!result.summary && !shownAny.current) {
+        // Do not hold the map queue while this panel may still display
+        // something; the confirmation waits for an actual display instead.
+        deferredConfirm.current = true;
+        setConfirm(boundary);
+        return;
+      }
       const confirmation = await new Promise<BoardBoundary | null>(
         (resolve) => {
           pendingConfirm.current = resolve;
@@ -259,6 +279,7 @@ export function useBoardVisit({
           board,
           rev: confirmation.rev,
           event: confirmation.event,
+          ...(visit ? { visit } : {}),
         });
       } catch {
         // A failed or lost confirmation must not block the next panel.
@@ -274,8 +295,30 @@ export function useBoardVisit({
           rev: shownMax.current,
           event: shownEventMax.current,
         };
+      if (deferredConfirm.current && disposed) {
+        const boundary = disposed;
+        disposed = null;
+        void queued(key, () =>
+          rpc.call("markBoardSeen", {
+            thread,
+            board,
+            rev: boundary.rev,
+            event: boundary.event,
+            ...(visit ? { visit } : {}),
+          }),
+        ).catch(() => {});
+      }
     };
-  }, [visible, board, thread, key, rpc, setSummaryState, releaseConfirm]);
+  }, [
+    visible,
+    board,
+    thread,
+    key,
+    rpc,
+    setSummaryState,
+    releaseConfirm,
+    visit,
+  ]);
   // Confirm only after the shown response has rendered on screen.
   useEffect(() => {
     if (!visible || !confirm) return;
@@ -289,8 +332,17 @@ export function useBoardVisit({
     }
     const boundary = confirm;
     setConfirm(null);
-    releaseConfirm(boundary);
-  }, [visible, confirm, shown, shownMarker, unavailable, releaseConfirm]);
+    if (pendingConfirm.current) releaseConfirm(boundary);
+    else void markSeen(boundary).catch(() => {});
+  }, [
+    visible,
+    confirm,
+    shown,
+    shownMarker,
+    unavailable,
+    releaseConfirm,
+    markSeen,
+  ]);
   // A visible panel publishes the scene revision it actually rendered.
   useEffect(() => {
     const previous = lastRevRef.current;

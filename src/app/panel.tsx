@@ -80,6 +80,7 @@ function Board({
   const [selected, select] = useState<string>();
   const [sample, choose] = useState<Template>();
   const [fitRequest, fitAll] = useState(0);
+  const [visitToken] = useState(() => crypto.randomUUID());
   const [renaming, setRenaming] = useState<string>();
   const [play, setPlay] = useState(
     () => !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
@@ -140,6 +141,7 @@ function Board({
       scene,
       rpc,
       report,
+      visit: visitToken,
     });
   const viewKey = board + ":" + (level.id ?? "");
   const onViewReady = useCallback(
@@ -154,6 +156,7 @@ function Board({
     rev: scene?.rev ?? 0,
     shown: !!scene && ready && !sample && viewReadyKey === viewKey,
     unavailable: blocked || readFailed,
+    visit: visitToken,
   });
   const base = scene ?? empty;
   const highlighted = useMemo(

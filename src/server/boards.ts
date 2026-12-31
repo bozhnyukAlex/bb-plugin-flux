@@ -462,7 +462,7 @@ export function createBoards(
     if (!result.success) throw Error("Saved map place is invalid.");
     return { boardId: board, ...result.data };
   }
-  async function place(thread: string, board: string) {
+  async function place(thread: string, board: string, visit?: string) {
     await authorize(thread, board);
     return db.transaction(() => {
       assertAlive(board);
@@ -471,13 +471,13 @@ export function createBoards(
           "SELECT rev,event FROM board_visits WHERE board=?",
         )
         .get(board);
-      if (!prior) {
-        // Capture the first panel's opening head before later changes; the
-        // first confirmation combines it with what was actually displayed.
+      if (!prior && visit) {
+        // Capture this visit's opening head before later changes; the first
+        // confirmation combines it with what that visit actually displayed.
         db.prepare(
           "INSERT OR REPLACE INTO board_meta(key,value) VALUES(?,?)",
         ).run(
-          "visit_pending:" + board + ":" + thread,
+          "visit_pending:" + board + ":" + visit,
           JSON.stringify(head(board)),
         );
       }
@@ -916,7 +916,11 @@ export function createBoards(
     }
     return rows.sort((a, b) => a.rev - b.rev);
   }
-  async function visit(thread: string, board: string): Promise<BoardVisit> {
+  async function visit(
+    thread: string,
+    board: string,
+    visit?: string,
+  ): Promise<BoardVisit> {
     await authorize(thread, board);
     return db.transaction(() => {
       assertAlive(board);
@@ -931,7 +935,10 @@ export function createBoards(
         // response still establishes the baseline without later changes.
         db.prepare(
           "INSERT OR IGNORE INTO board_meta(key,value) VALUES(?,?)",
-        ).run("visit_pending:" + board + ":" + thread, JSON.stringify(to));
+        ).run(
+          "visit_pending:" + board + ":" + (visit ?? thread),
+          JSON.stringify(to),
+        );
         // The first open reports no history from birth, and nothing advances
         // until the panel confirms that the state was actually shown.
         return { boardId: board, seen: null, head: to, summary: null };
@@ -1001,6 +1008,7 @@ export function createBoards(
     board: string,
     rev: number,
     event: number,
+    visit?: string,
   ) {
     await authorize(thread, board);
     db.transaction(() => {
@@ -1011,7 +1019,7 @@ export function createBoards(
           "SELECT rev,event FROM board_visits WHERE board=?",
         )
         .get(board);
-      const pendingKey = "visit_pending:" + board + ":" + thread;
+      const pendingKey = "visit_pending:" + board + ":" + (visit ?? thread);
       const pendingRow = db
         .prepare<[string], { value: string }>(
           "SELECT value FROM board_meta WHERE key=?",
