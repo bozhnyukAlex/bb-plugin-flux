@@ -414,8 +414,16 @@ export function createTrace(
         session: string;
         panel?: string;
       }) => {
-        await boards.bound(caller, board);
         const current = active.get(board);
+        const owner =
+          !!panel &&
+          !!current &&
+          current.session === session &&
+          current.thread === caller &&
+          current.panel === panel;
+        // The recording's own panel may stop it after the thread moved to
+        // another map, without gaining access to that map's Sessions reads.
+        if (!owner) await boards.bound(caller, board);
         if (panel && current?.session === session && current.panel !== panel)
           throw Error("Recording belongs to another panel.");
         stop({ board, session }, "Stopped");

@@ -237,6 +237,7 @@ export function registerConversation(
   library: () => Promise<import("../shared/library/catalog").Template[]>,
   writer: ReturnType<typeof createTrace>["writer"],
   savedFactory: (thread: string, project: string) => SavedTools,
+  canWrite: (thread: string, board: string) => boolean = () => true,
 ) {
   const settings = bb.settings.define({
     openaiApiKey: {
@@ -513,13 +514,18 @@ export function registerConversation(
               const record = writer(trace.board, trace);
               if (record) {
                 recordingBoard = trace.board;
-                emit = (name, data, level, png) =>
+                const callThread = threadParam!;
+                emit = (name, data, level, png) => {
+                  // A continuing call stops recording into map A as soon as
+                  // its thread moved to another map.
+                  if (!canWrite(callThread, trace.board)) return;
                   record(
                     name,
                     { ...data, call: trace.call, panel: trace.panel },
                     level,
                     png,
                   );
+                };
               }
             }
             emit?.("call.negotiating");

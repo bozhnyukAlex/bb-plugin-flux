@@ -602,7 +602,7 @@ function Source({ threadId }: { threadId: string }) {
     newBoard,
     renameBoard,
   } = usePanelBoards(threadId, rpc, report, stopOwnRef);
-  const trace = useTrace(threadId, board ?? "", report, switchingRef);
+  const trace = useTrace(threadId, board ?? "", report, panel, switchingRef);
   stopOwnRef.current = trace.stopOwn;
   const call = useConversation(visible, threadId, board ?? "", trace);
   if (board === undefined) return null;

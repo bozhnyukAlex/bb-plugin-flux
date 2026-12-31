@@ -28,11 +28,11 @@ export function useTrace(
   thread: string,
   board: string,
   report: (error: unknown) => void,
+  panel: string,
   switching?: { current: boolean },
 ) {
   const rpc = useRpc<typeof rpcContract>();
   const connection = useRealtimeConnectionState();
-  const [panel] = useState(() => crypto.randomUUID());
   const [owner, setOwner] = useState<Recording>();
   const [sessions, setSessions] = useState<TraceSession[]>([]);
   const [error, setError] = useState("");
@@ -45,10 +45,18 @@ export function useTrace(
     if (!board) return;
     const request = ++id.current;
     const requested = board;
-    const list = await rpc.call("sessions", { thread, board: requested });
-    if (id.current === request && boardRef.current === requested) {
-      setSessions(list);
-      setError("");
+    try {
+      const list = await rpc.call("sessions", { thread, board: requested });
+      if (id.current === request && boardRef.current === requested) {
+        setSessions(list);
+        setError("");
+      }
+    } catch (error) {
+      // A read that raced another panel's thread switch is stale, not a UI error.
+      if (id.current !== request || boardRef.current !== requested) return;
+      if (error instanceof Error && /Select this map/.test(error.message))
+        return;
+      throw error;
     }
   }, [board, thread, rpc]);
   useEffect(() => {
@@ -60,14 +68,14 @@ export function useTrace(
     // A reconnect keeps the recording owner; only the data is refreshed.
     if (board) void refresh().catch(report);
   }, [connection, refresh, report, board]);
-  useEffect(() => {
-    if (owner && owner.board !== board) setOwner(undefined);
-  }, [board, owner]);
   useRealtime("sessions:" + board, () => {
     if (board) void refresh().catch(report);
   });
   const active = sessions.find((s) => s.ended === null);
-  const recording = active?.id === owner?.session ? owner : undefined;
+  // Ownership survives a thread-map change; panels only emit on the board
+  // whose view they currently show and recording belongs to.
+  const recording =
+    active?.id === owner?.session && owner?.board === board ? owner : undefined;
   // A call or an asynchronous PNG encoder can outlive the recording.
   const enabled = useRef<Recording | undefined>(undefined);
   useLayoutEffect(() => {
@@ -96,10 +104,12 @@ export function useTrace(
         .catch(report);
     };
   }, [recording, rpc, report, thread]);
+  const ownerRef = useRef<Recording | undefined>(owner);
+  ownerRef.current = owner;
   useEffect(() => {
-    if (!owner) return;
-    const owned = owner;
     const stop = () => {
+      const owned = ownerRef.current;
+      if (!owned) return;
       void rpc
         .call("stopTrace", {
           thread,
@@ -114,7 +124,7 @@ export function useTrace(
       window.removeEventListener("pagehide", stop);
       stop();
     };
-  }, [owner, rpc, report, thread]);
+  }, [rpc, report, thread]);
   const stopSession = useCallback(
     async (owned: Recording) => {
       try {
@@ -125,6 +135,12 @@ export function useTrace(
           panel: owned.panel,
         });
       } catch (error) {
+        // An owner panel that already left the map cannot read its unbound
+        // Sessions; report the lost stop and keep ownership for a retry.
+        if (boardRef.current !== owned.board) {
+          report(error);
+          throw error;
+        }
         // A lost reply is reconciled against the actual server state before the
         // panel is allowed to switch away from this map.
         let sessionsOfBoard: TraceSession[];
@@ -161,14 +177,16 @@ export function useTrace(
           pending.error = undefined;
           return started;
         } catch (error) {
+          pending.request = undefined;
           pending.error = error;
+          // An unbound panel cannot read the old map's Sessions to recover.
+          if (boardRef.current !== pending.board) return undefined;
           // An accepted start may lose its reply; check the board before
           // allowing a switch away from it.
           const list = await rpc.call("sessions", {
             thread,
             board: pending.board,
           });
-          pending.request = undefined;
           const active = list.find(
             (session) => session.ended === null && session.panel === panel,
           );
@@ -187,7 +205,12 @@ export function useTrace(
   );
   const stopOwn = useCallback(async () => {
     const pending = claim.current;
-    if (!pending) return;
+    if (!pending) {
+      if (!owner) return;
+      await stopSession(owner);
+      setOwner(undefined);
+      return;
+    }
     pending.cancelled = true;
     const started = await settle(pending);
     if (!started) {
@@ -207,7 +230,7 @@ export function useTrace(
         ? undefined
         : current,
     );
-  }, [settle, stopSession]);
+  }, [owner, settle, stopSession]);
   async function control(
     action: "start" | "stop" | "delete",
     session?: string,

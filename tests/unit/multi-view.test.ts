@@ -139,7 +139,6 @@ async function openWithPanel(
     board,
     generation,
     panel,
-    startedAt: Date.now(),
   })) as { id: string; selected: boolean; generation: number };
   const confirmed = await activate(rpc, thread, panel);
   return { result, confirmed };
@@ -846,12 +845,15 @@ test("reverse responses, partial outcomes, lost replies and refusals stay separa
     // the real client's own re-read by boardId, without resending the edit.
     let patches = 0;
     hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
-      const value = await rpc(method, input);
       if (method === "patch" && (input as { board?: string }).board === A.id) {
+        // Count every attempt before the server sees it so a replay cannot hide
+        // behind a duplicate-ID conflict response.
         patches++;
-        throw Error("Network reply lost");
+        const value = await rpc(method, input);
+        if (patches === 1) throw Error("Network reply lost");
+        return value;
       }
-      return value;
+      return rpc(method, input);
     });
     let hook: ReturnType<typeof useScene> | undefined;
     const report = () => {};
@@ -893,6 +895,12 @@ test("reverse responses, partial outcomes, lost replies and refusals stay separa
       recovered = await hook!.send(lostPatch);
     });
     expect(patches).toBe(1);
+    expect(
+      hoisted.rpc.call.mock.calls.filter(
+        ([method, input]) =>
+          method === "patch" && (input as { board?: string }).board === A.id,
+      ),
+    ).toHaveLength(1);
     expect(recovered).toMatchObject({ boardId: A.id, rev: 3 });
     const reread = board.parse(
       await rpc("read", { thread: "t1", board: A.id }),

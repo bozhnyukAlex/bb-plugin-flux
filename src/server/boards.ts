@@ -40,7 +40,7 @@ export const boardMigrations = [
 ];
 
 type Db = ReturnType<BbPluginApi["storage"]["database"]>;
-type PanelRequest = { panel?: string; lease?: number; startedAt?: number };
+type PanelRequest = { panel?: string; lease?: number; ticket?: number };
 
 const legacyTables = [
   ["scenes", "thread"],
@@ -185,20 +185,16 @@ export function createBoards(
   type PanelState = {
     lease: number;
     closed: boolean;
-    closedAt?: number;
     confirmed: boolean;
   };
   const panels = new Map<string, Map<string, PanelState>>();
   const activePanel = new Map<string, string>();
   const confirmedLease = new Map<string, number>();
   const latest = new Map<string, number>();
-  // Closing a panel is not a user switch; only started selections order turns.
-  const latestSwitchStarted = new Map<string, number>();
-  const latestSwitchPanel = new Map<string, string>();
+  const latestOwner = new Map<string, { ticket: number; panel?: string }>();
   const generations = new Map<string, Map<string, number>>();
   let order = 0;
   let leaseSeq = 0;
-  const lastStarted = new Map<string, number>();
   function registerPanel(thread: string, panel: string) {
     let byThread = panels.get(thread);
     if (!byThread) {
@@ -244,7 +240,6 @@ export function createBoards(
     if (lease > activeLease(thread)) {
       activePanel.set(thread, panel);
       confirmedLease.set(thread, lease);
-      latest.set(thread, ++order);
     }
     // Return the state read together with confirmation so activation and the
     // snapshot cannot be separated by an older in-flight selection.
@@ -257,8 +252,6 @@ export function createBoards(
   }
   function closePanel(thread: string, panel: string) {
     const entry = registerPanel(thread, panel);
-    if (!entry.closed)
-      entry.closedAt = Math.max(Date.now(), lastStarted.get(thread) ?? 0);
     entry.closed = true;
     if (activePanel.get(thread) !== panel) return null;
     let nextPanel: string | undefined;
@@ -291,33 +284,59 @@ export function createBoards(
     if (previous !== undefined && generation <= previous) return;
     byThread.set(panel, generation);
     latest.set(thread, ++order);
+    latestOwner.delete(thread);
+  }
+  function reserveBoardSwitch(
+    thread: string,
+    panel: string,
+    generation?: number,
+  ) {
+    const entry = registerPanel(thread, panel);
+    const stale = () => ({
+      ticket: null,
+      generation: bindingGeneration(thread),
+    });
+    if (entry.closed || !entry.confirmed) return stale();
+    if (generation !== undefined) {
+      let byThread = generations.get(thread);
+      if (!byThread) {
+        byThread = new Map();
+        generations.set(thread, byThread);
+      }
+      const previous = byThread.get(panel);
+      if (previous !== undefined && generation <= previous) return stale();
+      byThread.set(panel, generation);
+    }
+    const ticket = ++order;
+    latest.set(thread, ticket);
+    latestOwner.set(thread, { ticket, panel });
+    return { ticket, generation: bindingGeneration(thread) };
   }
   function beginAttempt(
     thread: string,
     panel?: string,
     generation?: number,
-    startedAt?: number,
+    reserved?: number,
   ) {
     let lease: number | undefined;
     if (panel) {
       const entry = registerPanel(thread, panel);
       lease = entry.lease;
-      const preClose =
-        startedAt !== undefined &&
-        entry.closedAt !== undefined &&
-        startedAt <= entry.closedAt;
-      if ((entry.closed && !preClose) || !entry.confirmed)
-        return { lease, ticket: undefined };
-      if (entry.closed) {
-        const latestStarted = latestSwitchStarted.get(thread);
+      if (!entry.confirmed) return { lease, ticket: undefined };
+      if (reserved !== undefined) {
+        const owner = latestOwner.get(thread);
         if (
-          latestStarted !== undefined &&
-          (startedAt! < latestStarted ||
-            (startedAt === latestStarted &&
-              latestSwitchPanel.get(thread) !== panel))
+          latest.get(thread) !== reserved ||
+          !owner ||
+          owner.ticket !== reserved ||
+          owner.panel !== panel
         )
           return { lease, ticket: undefined };
+        // The panel may have closed after reserving; the reserved ticket still
+        // belongs to that initiated switch and applies only while it is latest.
+        return { lease, ticket: reserved };
       }
+      if (entry.closed) return { lease, ticket: undefined };
     }
     const key = panel ?? "";
     let byThread = generations.get(thread);
@@ -333,26 +352,10 @@ export function createBoards(
     )
       return { lease, ticket: undefined };
     if (generation !== undefined) byThread.set(key, generation);
-    if (startedAt !== undefined) {
-      lastStarted.set(
-        thread,
-        Math.max(lastStarted.get(thread) ?? 0, startedAt),
-      );
-      if (panel) {
-        const previousStarted = latestSwitchStarted.get(thread);
-        if (
-          previousStarted === undefined ||
-          startedAt > previousStarted ||
-          (startedAt === previousStarted &&
-            latestSwitchPanel.get(thread) === panel)
-        ) {
-          latestSwitchStarted.set(thread, startedAt);
-          latestSwitchPanel.set(thread, panel);
-        }
-      }
-    }
     const ticket = ++order;
     latest.set(thread, ticket);
+    if (panel) latestOwner.set(thread, { ticket, panel });
+    else latestOwner.delete(thread);
     return { lease, ticket };
   }
   function currentAttempt(thread: string, ticket: number | undefined) {
@@ -623,7 +626,7 @@ export function createBoards(
       thread,
       request?.panel,
       generation,
-      request?.startedAt,
+      request?.ticket,
     );
     beginSwitch(thread, request?.panel);
     try {
@@ -672,7 +675,7 @@ export function createBoards(
       thread,
       request?.panel,
       generation,
-      request?.startedAt,
+      request?.ticket,
     );
     beginSwitch(thread, request?.panel);
     try {
@@ -830,6 +833,7 @@ export function createBoards(
     panelState,
     confirmPanel,
     closePanel,
+    reserveBoardSwitch,
     setRecordingPanel(
       fn: (board: string, thread?: string) => string | undefined,
     ) {

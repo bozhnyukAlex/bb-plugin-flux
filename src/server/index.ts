@@ -246,7 +246,13 @@ export default function plugin(
       return work.rpc.tasks({ thread, board: boardId, request, command });
     },
   });
-  const voice = registerConversation(bb, library, trace.writer, savedFactory);
+  const voice = registerConversation(
+    bb,
+    library,
+    trace.writer,
+    savedFactory,
+    (thread, board) => boards.selected(thread) === board,
+  );
 
   function write(
     boardId: string,

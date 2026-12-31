@@ -47,6 +47,17 @@ export const workContract = {
     input: z.strictObject({ thread, panel: z.uuid() }),
     output: z.null(),
   },
+  reserveBoardSwitch: {
+    input: z.strictObject({
+      thread,
+      panel: z.uuid(),
+      generation: z.number().int().nonnegative().optional(),
+    }),
+    output: z.strictObject({
+      ticket: z.number().int().positive().nullable(),
+      generation: z.number().int().nonnegative(),
+    }),
+  },
   boardState: {
     input: z.strictObject({
       thread,
@@ -62,7 +73,7 @@ export const workContract = {
       generation: z.number().int().nonnegative().optional(),
       panel: z.uuid().optional(),
       lease: z.number().int().nonnegative().optional(),
-      startedAt: z.number().int().nonnegative().optional(),
+      ticket: z.number().int().positive().optional(),
     }),
     output: boardInfo,
   },
@@ -73,7 +84,7 @@ export const workContract = {
       generation: z.number().int().nonnegative().optional(),
       panel: z.uuid().optional(),
       lease: z.number().int().nonnegative().optional(),
-      startedAt: z.number().int().nonnegative().optional(),
+      ticket: z.number().int().positive().optional(),
     }),
     output: boardInfo,
   },
@@ -517,6 +528,12 @@ export function createWork(
         panel,
       }: z.infer<typeof workContract.closePanel.input>) =>
         boards.closePanel(thread, panel),
+      reserveBoardSwitch: ({
+        thread,
+        panel,
+        generation,
+      }: z.infer<typeof workContract.reserveBoardSwitch.input>) =>
+        boards.reserveBoardSwitch(thread, panel, generation),
       boardState: ({
         thread,
         panel,
@@ -529,21 +546,21 @@ export function createWork(
         generation,
         panel,
         lease,
-        startedAt,
+        ticket,
       }: z.infer<typeof workContract.openBoard.input>) =>
-        boards.open(thread, board, generation, { panel, lease, startedAt }),
+        boards.open(thread, board, generation, { panel, lease, ticket }),
       createBoard: ({
         thread,
         name,
         generation,
         panel,
         lease,
-        startedAt,
+        ticket,
       }: z.infer<typeof workContract.createBoard.input>) =>
         boards.create(thread, name, generation, {
           panel,
           lease,
-          startedAt,
+          ticket,
         }),
       renameBoard: ({
         thread,

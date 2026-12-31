@@ -163,6 +163,7 @@ async function setup() {
   }
   return {
     h,
+    bb: host.bb,
     rpc,
     A,
     B,
@@ -1581,6 +1582,101 @@ test.each([
       });
       await first.close();
       await second.close();
+    } finally {
+      await h.lifecycle.dispose();
+    }
+  },
+);
+
+test.each(["open", "new"] as const)(
+  "voice %s stops writing A transcripts after the thread leaves and its owner can stop without reading unbound Sessions",
+  async (action) => {
+    const { h, bb, rpc, A, B, open } = await setup();
+    try {
+      const panel = crypto.randomUUID();
+      const trace = recording.parse(
+        await rpc("startTrace", { thread: "t1", board: A.id, panel }),
+      );
+      const client = await open("t1", trace);
+      const api = sockets[0];
+      const beforeMarker = "BEFORE_LEAVE_TRANSCRIPT_" + action + "_61";
+      const afterMarker = "AFTER_LEAVE_TRANSCRIPT_" + action + "_93";
+      api.emit("session.input_transcript.delta", {
+        event_id: "before-" + action,
+        item_id: "i1",
+        response_id: "r1",
+        start_ms: 1,
+        end_ms: 2,
+        delta: beforeMarker,
+      });
+      const bodies = () =>
+        (
+          bb.storage
+            .database()
+            .prepare("SELECT body FROM trace_events WHERE session=?")
+            .all(trace.session) as { body: string }[]
+        )
+          .map((row) => row.body)
+          .join("\n");
+      await vi.waitFor(() => expect(bodies()).toContain(beforeMarker));
+      const panel2 = crypto.randomUUID();
+      const snapshot = (await rpc("boardState", {
+        thread: "t1",
+        panel: panel2,
+      })) as { lease: number };
+      await rpc("confirmPanel", {
+        thread: "t1",
+        panel: panel2,
+        lease: snapshot.lease,
+      });
+      const target =
+        action === "open"
+          ? (
+              (await rpc("openBoard", {
+                thread: "t1",
+                board: B.id,
+                generation: 1,
+                panel: panel2,
+              })) as { id: string }
+            ).id
+          : (
+              (await rpc("createBoard", {
+                thread: "t1",
+                name: "New target",
+                generation: 1,
+                panel: panel2,
+              })) as { id: string }
+            ).id;
+      expect(await rpc("boardFor", "t1")).toBe(target);
+      // The moved thread cannot read the unbound map's Sessions.
+      await expect(
+        rpc("sessions", { thread: "t1", board: A.id }),
+      ).rejects.toThrow(/Select this map/);
+      api.emit("session.input_transcript.delta", {
+        event_id: "after-" + action,
+        item_id: "i2",
+        response_id: "r2",
+        start_ms: 3,
+        end_ms: 4,
+        delta: afterMarker,
+      });
+      await setImmediate();
+      expect(bodies()).toContain(beforeMarker);
+      expect(bodies()).not.toContain(afterMarker);
+      // The owning panel can stop A without reading its unbound Sessions.
+      await rpc("stopTrace", {
+        thread: "t1",
+        board: A.id,
+        session: trace.session,
+        panel,
+      });
+      expect(
+        bb.storage
+          .database()
+          .prepare("SELECT ended FROM recordings WHERE id=?")
+          .get(trace.session),
+      ).toEqual({ ended: expect.any(Number) });
+      await client.close();
     } finally {
       await h.lifecycle.dispose();
     }

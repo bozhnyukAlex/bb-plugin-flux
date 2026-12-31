@@ -7,13 +7,6 @@ import { switchPanelBoard } from "./board-switch";
 
 type Rpc = ReturnType<typeof useRpc<typeof rpcContract>>;
 
-let lastSwitchAt = 0;
-function switchStartedAt() {
-  const now = Date.now();
-  lastSwitchAt = now > lastSwitchAt ? now : lastSwitchAt + 1;
-  return lastSwitchAt;
-}
-
 export function usePanelBoards(
   threadId: string,
   rpc: Rpc,
@@ -126,7 +119,6 @@ export function usePanelBoards(
   async function switchBoard(next: string) {
     if (next === boardRef.current && pending.current === null) return;
     report("");
-    const startedAt = switchStartedAt();
     const request = ++requestRef.current;
     const attempt = nextGeneration();
     pending.current = next;
@@ -134,6 +126,20 @@ export function usePanelBoards(
     let intent: number | undefined;
     beginSwitch();
     try {
+      const reservation = await rpc.call("reserveBoardSwitch", {
+        thread: threadId,
+        panel,
+        generation: attempt,
+      });
+      syncGeneration(reservation.generation);
+      if (reservation.ticket === null) {
+        if (requestRef.current === request) {
+          intent = attempt;
+          await reconcileBoard(request);
+        }
+        return;
+      }
+      const ticket = reservation.ticket;
       await switchPanelBoard({
         stopOwn: () => stopOwnRef.current(),
         open: () =>
@@ -142,7 +148,7 @@ export function usePanelBoards(
             board: next,
             generation: attempt,
             panel,
-            startedAt,
+            ticket,
           }),
         apply: (selected) => {
           if (requestRef.current !== request) return;
@@ -176,13 +182,26 @@ export function usePanelBoards(
   }
   async function newBoard() {
     report("");
-    const startedAt = switchStartedAt();
     const request = ++requestRef.current;
     const attempt = nextGeneration();
     pending.current = "new";
     let intent: number | undefined;
     beginSwitch();
     try {
+      const reservation = await rpc.call("reserveBoardSwitch", {
+        thread: threadId,
+        panel,
+        generation: attempt,
+      });
+      syncGeneration(reservation.generation);
+      if (reservation.ticket === null) {
+        if (requestRef.current === request) {
+          intent = attempt;
+          await reconcileBoard(request);
+        }
+        return;
+      }
+      const ticket = reservation.ticket;
       await switchPanelBoard({
         stopOwn: () => stopOwnRef.current(),
         open: () =>
@@ -190,7 +209,7 @@ export function usePanelBoards(
             thread: threadId,
             generation: attempt,
             panel,
-            startedAt,
+            ticket,
           }),
         apply: (created) => {
           if (requestRef.current !== request) return;
