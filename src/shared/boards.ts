@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import type { Scene } from "./scene";
 import { thread } from "./work";
 
 export const boardName = z.string().trim().min(1).max(200);
@@ -34,9 +35,14 @@ export const boardInfo = z.strictObject({
   lease: z.number().int().nonnegative(),
   createdAt: z.number(),
   lastActivity: z.number(),
-  thumbnail: boardThumbnail,
 });
 export type BoardInfo = z.infer<typeof boardInfo>;
+/** Human panel metadata with a safe saved-schema preview. Never used by agent lists. */
+export const boardCard = z.strictObject({
+  ...boardInfo.shape,
+  thumbnail: boardThumbnail,
+});
+export type BoardCard = z.infer<typeof boardCard>;
 
 export const boardRef = z.strictObject({ thread, board: thread });
 export type BoardRef = z.infer<typeof boardRef>;
@@ -54,11 +60,17 @@ export const boardSummaryChange = z.strictObject({
   ids: z.array(z.string()),
   operation: z.string(),
 });
+export const boardHighlight = z.strictObject({
+  id: z.string(),
+  signature: z.string(),
+});
+export type BoardHighlight = z.infer<typeof boardHighlight>;
 export const boardSummary = z.strictObject({
   from: boardBoundary,
   to: boardBoundary,
   changes: z.array(boardSummaryChange),
   ids: z.array(z.string()),
+  highlight: z.array(boardHighlight),
   nodesAdded: z.number().int().nonnegative(),
   nodesUpdated: z.number().int().nonnegative(),
   linksAdded: z.number().int().nonnegative(),
@@ -69,8 +81,44 @@ export const boardSummary = z.strictObject({
 export type BoardSummary = z.infer<typeof boardSummary>;
 export const boardVisit = z.strictObject({
   boardId: thread,
-  seen: boardBoundary,
+  seen: boardBoundary.nullable(),
   head: boardBoundary,
   summary: boardSummary.nullable(),
 });
 export type BoardVisit = z.infer<typeof boardVisit>;
+
+export function stableBoardValue(value: unknown): string {
+  if (value === null || typeof value !== "object")
+    return JSON.stringify(value) ?? "null";
+  if (Array.isArray(value))
+    return "[" + value.map(stableBoardValue).join(",") + "]";
+  const record = value as Record<string, unknown>;
+  return (
+    "{" +
+    Object.keys(record)
+      .sort()
+      .filter((key) => record[key] !== undefined)
+      .map((key) => JSON.stringify(key) + ":" + stableBoardValue(record[key]))
+      .join(",") +
+    "}"
+  );
+}
+
+/** Match a shown highlight against the current scene, rejecting later replacements. */
+export function boardHighlightIds(
+  scene: Scene,
+  entries: readonly { id: string; signature: string }[],
+): string[] {
+  const objects = new Map<string, unknown>();
+  for (const node of scene.nodes) objects.set(node.id, node);
+  for (const link of scene.links) objects.set(link.id, link);
+  for (const mark of scene.annotations ?? []) objects.set(mark.id, mark);
+  return entries
+    .filter((entry) => {
+      const object = objects.get(entry.id);
+      return (
+        object !== undefined && stableBoardValue(object) === entry.signature
+      );
+    })
+    .map((entry) => entry.id);
+}

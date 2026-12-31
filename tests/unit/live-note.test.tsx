@@ -1,4 +1,4 @@
-import { act, createElement, useRef } from "react";
+import { act, createElement, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, test, vi } from "vitest";
 
@@ -83,21 +83,8 @@ test("Live pointing at a saved note reports drawing ID and part, inspect returns
     "map",
     (id) => channel.confirm(id),
   );
-  const ink = {
-    view: mapView(initial, undefined),
-    visible: initial.annotations ?? [],
-    saved: initial.annotations ?? [],
-    temporary: [],
-    panel: undefined,
-    manual: vi.fn(),
-    move: vi.fn(),
-    commit: vi.fn(),
-    run: vi.fn(),
-    select: vi.fn(),
-    close: vi.fn(),
-    pin: vi.fn(),
-    remove: vi.fn(),
-  };
+  let setMarks:
+    ((next: NonNullable<typeof initial.annotations>) => void) | undefined;
   let guide: ReturnType<typeof useGuide> | undefined;
   const widgets = {
     hidden: new Set<string>(),
@@ -108,6 +95,24 @@ test("Live pointing at a saved note reports drawing ID and part, inspect returns
   };
   function Harness() {
     const ref = useRef<SVGSVGElement | null>(null);
+    const [marks, set] = useState(initial.annotations ?? []);
+    setMarks = set;
+    const saved = initial.annotations ?? [];
+    const ink = {
+      view: mapView(initial, undefined),
+      visible: marks,
+      saved,
+      temporary: marks.filter((mark) => !saved.includes(mark)),
+      panel: undefined,
+      manual: vi.fn(),
+      move: vi.fn(),
+      commit: vi.fn(),
+      run: vi.fn(),
+      select: vi.fn(),
+      close: vi.fn(),
+      pin: vi.fn(),
+      remove: vi.fn(),
+    };
     guide = useGuide({
       ink: ink as never,
       channel,
@@ -216,6 +221,51 @@ test("Live pointing at a saved note reports drawing ID and part, inspect returns
       kind: "note",
       text: "Full saved question text without digits",
     });
+    expect(frame).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+
+    // Pointing at a temporary drawing and clearing it must not break rendering.
+    const temporary = annotation.parse({
+      id: "temp-question",
+      title: "Temporary question",
+      level: "",
+      cases: [],
+      parts: [
+        {
+          kind: "note",
+          target: "api",
+          title: "Temporary question",
+          text: "Temporary question text",
+          source: "",
+          quote: "",
+          side: "auto",
+        },
+      ],
+    });
+    await act(async () => {
+      setMarks!([...(initial.annotations ?? []), temporary]);
+    });
+    const tempVersion = sent
+      .filter(
+        (m): m is Extract<FromCanvas, { type: "view" }> => m.type === "view",
+      )
+      .at(-1)!.version;
+    await act(async () => {
+      await channel.dispatch({
+        type: "command",
+        id: "point-temp",
+        version: tempVersion,
+        boardId: "b1",
+        command: { action: "point", targets: ["temp-question"], option: "" },
+      });
+    });
+    expect(JSON.parse((sent.at(-1) as { text: string }).text)).toMatchObject({
+      ok: true,
+    });
+    await act(async () => {
+      setMarks!(initial.annotations ?? []);
+    });
+    expect(guide?.guide).toBeUndefined();
     expect(frame).not.toHaveBeenCalled();
     expect(navigate).not.toHaveBeenCalled();
   } finally {

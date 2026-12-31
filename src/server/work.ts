@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
-import { boardInfo, boardVisit } from "../shared/boards";
+import { boardCard, boardInfo, boardVisit } from "../shared/boards";
 import { placeInput, placeState } from "../shared/place";
 import {
   type Activity,
@@ -26,7 +26,7 @@ const panelSnapshot = z.strictObject({
   board: thread.nullable(),
   generation: z.number().int().nonnegative(),
   lease: z.number().int().nonnegative(),
-  boards: z.array(boardInfo),
+  boards: z.array(boardCard),
 });
 const boardListInput = z.union([
   thread,
@@ -34,7 +34,7 @@ const boardListInput = z.union([
 ]);
 export const workContract = {
   boardFor: { input: thread, output: thread.nullable() },
-  boards: { input: boardListInput, output: z.array(boardInfo) },
+  boards: { input: boardListInput, output: z.array(boardCard) },
   confirmPanel: {
     input: z.strictObject({
       thread,
@@ -350,6 +350,7 @@ export function createWork(
       ).run(board, id, JSON.stringify(h), body, entry.previous ?? null);
       boards.event(board, "material", id, h.time);
     })();
+    boards.touch(board);
     // The run transition publishes after both the material and status are durable.
     log(board, run ? "bb.published" : "memory.saved", {
       materialId: id,
@@ -359,7 +360,7 @@ export function createWork(
       title: h.title,
       worker: run ? author : undefined,
     });
-    if (!run) notify(board);
+    notify(board);
     return id;
   }
   function memory(board: string, author: string, command: MemoryCommand) {
@@ -600,8 +601,13 @@ export function createWork(
         thread,
         board,
         archived,
-      }: z.infer<typeof workContract.archiveBoard.input>) =>
-        boards.archive(thread, board, archived),
+      }: z.infer<typeof workContract.archiveBoard.input>) => {
+        if (boards.role(thread))
+          throw Error(
+            "Delegated Flux threads use native tools with an active run ID.",
+          );
+        return boards.archive(thread, board, archived);
+      },
       visitBoard: ({
         thread,
         board,
@@ -617,8 +623,13 @@ export function createWork(
       deleteBoard: ({
         thread,
         board,
-      }: z.infer<typeof workContract.deleteBoard.input>) =>
-        boards.remove(thread, board),
+      }: z.infer<typeof workContract.deleteBoard.input>) => {
+        if (boards.role(thread))
+          throw Error(
+            "Delegated Flux threads use native tools with an active run ID.",
+          );
+        return boards.remove(thread, board);
+      },
       tasks: async (req: z.infer<typeof taskRequest>) => {
         if (req.command.action === "list") {
           await boards.authorize(req.thread, req.board);
@@ -627,6 +638,10 @@ export function createWork(
             tasks: (await activity(req.board)).tasks,
           };
         }
+        if (boards.role(req.thread))
+          throw Error(
+            "Delegated Flux threads use native tools with an active run ID.",
+          );
         return { boardId: req.board, ...(await jobs.command(req)) };
       },
       workspace: async ({
@@ -669,11 +684,14 @@ export function createWork(
             t.archivedAt
           )
             throw Error("Select an open thread in this project.");
-          db.prepare("INSERT OR REPLACE INTO watching VALUES (?,?,?)").run(
-            board,
-            worker,
-            JSON.stringify(targets),
-          );
+          db.transaction(() => {
+            boards.assertAlive(board);
+            db.prepare("INSERT OR REPLACE INTO watching VALUES (?,?,?)").run(
+              board,
+              worker,
+              JSON.stringify(targets),
+            );
+          })();
         } else {
           jobs.dismiss(board, worker);
           db.prepare("DELETE FROM watching WHERE board=? AND worker=?").run(
@@ -703,7 +721,7 @@ export function createWork(
             throw Error(
               "Delegated Flux threads use native tools with an active run ID.",
             );
-          await boards.authorize(thread, board);
+          await boards.authorizeLocked(thread, board);
           const id = publish(board, thread, "user", entry);
           return { boardId: board, id };
         }),

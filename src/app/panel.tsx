@@ -1,9 +1,16 @@
 import { experimental_useTabVisible, useRpc } from "@get-bb/plugin-sdk/app";
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import type { rpcContract } from "../server";
 import type { HistoryStep } from "../server/history";
-import type { BoardInfo } from "../shared/boards";
+import { type BoardCard, boardHighlightIds } from "../shared/boards";
 import { planEdit } from "../shared/edit";
 import { demo } from "../shared/examples/demo";
 import { layoutPlan } from "../shared/layout/plan";
@@ -37,7 +44,7 @@ type BoardProps = {
   board: string;
   panel: string;
   generation: number;
-  maps: BoardInfo[];
+  maps: BoardCard[];
   trace: ReturnType<typeof useTrace>;
   call: ReturnType<typeof useConversation>;
   visible: boolean;
@@ -146,6 +153,10 @@ function Board({
   );
   captureGate.current = ready && viewReadyKey === viewKey;
   const base = scene ?? empty;
+  const highlighted = useMemo(
+    () => (visit.highlight ? boardHighlightIds(base, visit.highlight) : null),
+    [base, visit.highlight],
+  );
   const view = useMemo(
     () => mapView(base, level.id, widgets),
     [base, level.id, widgets],
@@ -482,7 +493,7 @@ function Board({
             threadId={threadId}
             boardId={board}
             visibleTab={visible}
-            highlight={visit.highlight}
+            highlight={highlighted}
             key={level.id ?? ""}
             level={level}
             navigate={navigate}
@@ -621,7 +632,7 @@ function Chooser({
   remove,
   create,
 }: {
-  maps: BoardInfo[];
+  maps: BoardCard[];
   error: string;
   open: (board: string) => Promise<void>;
   archive: (board: string, archived: boolean) => Promise<void>;
@@ -677,6 +688,10 @@ function Source({ threadId }: { threadId: string }) {
   const trace = useTrace(threadId, board ?? "", report, panel, switchingRef);
   stopOwnRef.current = trace.stopOwn;
   const call = useConversation(visible, threadId, board ?? "", trace);
+  const stopCall = call.stop;
+  useEffect(() => {
+    if (board === null) stopCall();
+  }, [board, stopCall]);
   if (board === undefined) return null;
   if (board === null)
     return (

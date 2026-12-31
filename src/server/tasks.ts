@@ -119,6 +119,7 @@ export function createTasks(
     );
     if (state === "complete" && prior !== "complete")
       boards.event(run.board, "task", run.id);
+    if (prior !== state) boards.touch(run.board);
     log(
       run.board,
       "bb.status",
@@ -236,7 +237,7 @@ export function createTasks(
     command: c,
   }: z.infer<typeof taskRequest>) {
     return boards.exclusive(board, async () => {
-      await boards.authorize(caller, board);
+      await boards.authorizeLocked(caller, board);
       const owner = await api.get({ threadId: caller });
       if ((await boards.row(board))?.project !== owner.projectId)
         throw Error("Map unavailable.");
@@ -363,7 +364,7 @@ export function createTasks(
       if (!boardId)
         throw Error("Specify the target map ID for this Flux call.");
       return boards.exclusive(boardId, async () => {
-        await boards.authorize(worker, boardId, project);
+        await boards.authorizeLocked(worker, boardId, project);
         // Waiting for a Delete can overlap a follow-up or completion.
         const current = id ? get.get(id) : bound.get(worker);
         if (!activeRun(current, worker, project, id))
@@ -448,7 +449,7 @@ export function createTasks(
         );
       return boards.exclusive(boardId, async () => {
         // Share Delete serialization and recheck the run after waiting.
-        await boards.authorize(ctx.threadId, boardId, run!.project);
+        await boards.authorizeLocked(ctx.threadId, boardId, run!.project);
         ctx.signal.throwIfAborted();
         run = get.get(id);
         if (!isOpen(run))

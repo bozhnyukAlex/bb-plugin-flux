@@ -1,9 +1,9 @@
 import { useState } from "react";
 
-import type { BoardInfo } from "../shared/boards";
+import type { BoardCard } from "../shared/boards";
 import { colors } from "./canvas/palette";
 
-export function MapThumb({ board }: { board: BoardInfo }) {
+export function MapThumb({ board }: { board: BoardCard }) {
   const nodes = board.thumbnail?.nodes ?? [];
   const links = board.thumbnail?.links ?? [];
   if (!nodes.length)
@@ -82,7 +82,7 @@ export function MapList({
   showNew,
   create,
 }: {
-  maps: BoardInfo[];
+  maps: BoardCard[];
   current?: string;
   now?: number;
   actions: Actions;
@@ -107,7 +107,7 @@ export function MapList({
       fail(e instanceof Error ? e.message : String(e));
     }
   }
-  const row = (m: BoardInfo) => (
+  const row = (m: BoardCard) => (
     <div
       key={m.id}
       className="flux-map-row"
@@ -208,7 +208,7 @@ export function MapPicker({
   actions,
   create,
 }: {
-  maps: BoardInfo[];
+  maps: BoardCard[];
   board: string;
   current?: string;
   actions: Actions;

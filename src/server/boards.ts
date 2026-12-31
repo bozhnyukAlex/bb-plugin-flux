@@ -3,10 +3,12 @@ import { randomUUID } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
 import {
+  type BoardCard,
   type BoardInfo,
   boardName,
   type BoardThumbnail,
   type BoardVisit,
+  stableBoardValue,
 } from "../shared/boards";
 import { halfHeight, halfWidth } from "../shared/layout/geometry";
 import { type PlaceInput, placeInput, type PlaceState } from "../shared/place";
@@ -297,7 +299,7 @@ export function createBoards(
       board: selected(thread),
       generation: bindingGeneration(thread),
       lease,
-      boards: projectRows(p, thread, lease),
+      boards: projectCards(p, thread, lease),
     };
   }
   function closePanel(thread: string, panel: string) {
@@ -548,8 +550,16 @@ export function createBoards(
       lease,
       createdAt: r.created,
       lastActivity: r.last_activity,
-      thumbnail: thumbnail(r.id),
     };
+  }
+  function card(
+    id: string,
+    selected: string | null,
+    generation: number,
+    lease: number,
+  ): BoardCard | undefined {
+    const item = info(id, selected, generation, lease);
+    return item ? { ...item, thumbnail: thumbnail(id) } : undefined;
   }
   function selected(thread: string): string | null {
     const binding = db
@@ -579,6 +589,21 @@ export function createBoards(
     const pending = deletions.get(board);
     if (pending) await pending;
   }
+  // Callers that already hold the board's exclusive lock must not wait for a
+  // Delete queued behind that same lock.
+  async function authorizeLocked(
+    thread: string,
+    board: string,
+    knownProject?: string,
+  ) {
+    await chain;
+    if (deleted(board)) throw Error("Map unavailable.");
+    const p = knownProject ?? (await project(thread));
+    if (deleted(board)) throw Error("Map unavailable.");
+    const r = row(board);
+    if (!r || r.project !== p) throw Error("Map unavailable.");
+    return r.project;
+  }
   async function authorize(
     thread: string,
     board: string,
@@ -586,10 +611,11 @@ export function createBoards(
     ownDeletion = false,
   ) {
     await chain;
-    if (!ownDeletion) await settleDeletion(board);
+    if (ownDeletion) return authorizeLocked(thread, board, knownProject);
+    await settleDeletion(board);
     if (deleted(board)) throw Error("Map unavailable.");
     const p = knownProject ?? (await project(thread));
-    if (!ownDeletion) await settleDeletion(board);
+    await settleDeletion(board);
     // Recheck after async lookups so a concurrent Delete wins.
     if (deleted(board)) throw Error("Map unavailable.");
     const r = row(board);
@@ -651,17 +677,34 @@ export function createBoards(
     bb.realtime.publish("board:" + thread, null);
     return true;
   }
-  function projectRows(p: string, selectedThread: string, lease = 0) {
-    const current = selected(selectedThread);
-    const rows = db
+  function boardIds(p: string) {
+    return db
       .prepare<[string], { id: string }>(
         "SELECT id FROM boards WHERE project=? ORDER BY created, rowid",
       )
       .all(p);
+  }
+  function projectRows(
+    p: string,
+    selectedThread: string,
+    lease = 0,
+  ): BoardInfo[] {
+    const current = selected(selectedThread);
     const generation = bindingGeneration(selectedThread);
-    return rows
-      .map((r) => info(r.id, current, generation, lease)!)
-      .filter(Boolean);
+    return boardIds(p)
+      .map((r) => info(r.id, current, generation, lease))
+      .filter((item): item is BoardInfo => !!item);
+  }
+  function projectCards(
+    p: string,
+    selectedThread: string,
+    lease = 0,
+  ): BoardCard[] {
+    const current = selected(selectedThread);
+    const generation = bindingGeneration(selectedThread);
+    return boardIds(p)
+      .map((r) => card(r.id, current, generation, lease))
+      .filter((item): item is BoardCard => !!item);
   }
   async function listProject(p: string, selectedThread: string, lease = 0) {
     await chain;
@@ -671,7 +714,7 @@ export function createBoards(
     const lease = panel ? registerPanel(thread, panel).lease : undefined;
     await chain;
     const p = await project(thread);
-    return projectRows(p, thread, lease ?? activeLease(thread));
+    return projectCards(p, thread, lease ?? activeLease(thread));
   }
   async function panelState(
     thread: string,
@@ -687,7 +730,7 @@ export function createBoards(
       board: selected(thread),
       generation: bindingGeneration(thread),
       lease,
-      boards: projectRows(p, thread, lease),
+      boards: projectCards(p, thread, lease),
     };
   }
   async function create(
@@ -865,13 +908,10 @@ export function createBoards(
           "SELECT rev,event FROM board_visits WHERE board=?",
         )
         .get(board);
-      if (!prior) {
-        // The first open establishes a baseline, never the history from birth.
-        db.prepare(
-          "INSERT INTO board_visits(board,rev,event,at) VALUES(?,?,?,?)",
-        ).run(board, to.rev, to.event, Date.now());
-        return { boardId: board, seen: to, head: to, summary: null };
-      }
+      if (!prior)
+        // The first open reports no history from birth, and nothing advances
+        // until the panel confirms that the state was actually shown.
+        return { boardId: board, seen: null, head: to, summary: null };
       const from = { rev: prior.rev, event: prior.event };
       const fromRev = Math.min(prior.rev, to.rev);
       const rows = fromRev < to.rev ? changesSince(board, fromRev, to.rev) : [];
@@ -889,6 +929,7 @@ export function createBoards(
         linksUpdated = 0;
       const changed = new Set<string>();
       for (const row of rows) for (const id of row.ids) changed.add(id);
+      const highlight: { id: string; signature: string }[] = [];
       if (rows.length) {
         const current = at(board, to.rev, read(board));
         const previous = at(board, fromRev, read(board));
@@ -902,6 +943,15 @@ export function createBoards(
           if (!oldLinks.has(l.id)) linksAdded++;
           else if (changed.has(l.id)) linksUpdated++;
         }
+        const objects = new Map<string, unknown>();
+        for (const n of current.nodes) objects.set(n.id, n);
+        for (const l of current.links) objects.set(l.id, l);
+        for (const a of current.annotations ?? []) objects.set(a.id, a);
+        for (const id of changed) {
+          const object = objects.get(id);
+          if (object !== undefined)
+            highlight.push({ id, signature: stableBoardValue(object) });
+        }
       }
       const summary =
         rows.length || tasksCompleted || materialsAdded
@@ -910,6 +960,7 @@ export function createBoards(
               to,
               changes: rows,
               ids: [...changed],
+              highlight,
               nodesAdded,
               nodesUpdated,
               linksAdded,
@@ -918,10 +969,7 @@ export function createBoards(
               materialsAdded,
             }
           : null;
-      db.prepare(
-        "UPDATE board_visits SET rev=?,event=?,at=? WHERE board=?",
-      ).run(to.rev, to.event, Date.now(), board);
-      return { boardId: board, seen: to, head: to, summary };
+      return { boardId: board, seen: from, head: to, summary };
     })();
   }
   async function markSeen(
@@ -991,7 +1039,7 @@ export function createBoards(
   }
   async function remove(thread: string, board: string) {
     const task = exclusive(board, async () => {
-      await authorize(thread, board, undefined, true);
+      await authorizeLocked(thread, board);
       const p = row(board)!.project;
       db.transaction(() => {
         if (
@@ -1106,6 +1154,7 @@ export function createBoards(
     },
     project,
     authorize,
+    authorizeLocked,
     assertAlive,
     bound,
     list,

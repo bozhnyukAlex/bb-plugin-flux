@@ -353,6 +353,11 @@ test.each([
           expect.objectContaining({ id: B.id, selected: false }),
         ]),
       );
+      expect(out[0].output).not.toContain("thumbnail");
+      expect(out[0].output).not.toContain("SECRET_B_9281");
+      expect(out[0].output).not.toContain('"seed"');
+      for (const entry of parsed.boards as Record<string, unknown>[])
+        expect(entry).not.toHaveProperty("thumbnail");
       expect(commands()).toHaveLength(0);
 
       // Inspect B through saved data: marker comes from the saved scene.
@@ -1812,3 +1817,47 @@ test("voice call keeps late B transcripts out of A after returning to A and the 
     await h.lifecycle.dispose();
   }
 });
+
+test.each(["gpt-realtime-2.1", "gpt-live-1.2"] as const)(
+  "voice %s list returns only map metadata and does not block Delete",
+  async (model) => {
+    const { h, rpc, A, B, choose, open } = await setup();
+    try {
+      await choose(model, "canvas");
+      const client = await open("t1");
+      const api = sockets[0];
+      await client.receive(
+        JSON.stringify({
+          type: "view",
+          version: 1,
+          text: JSON.stringify({ boardId: A.id, sceneRevision: 1 }),
+        }),
+      );
+      emitTool(
+        api,
+        model === "gpt-live-1.2",
+        [
+          {
+            name: "canvas",
+            callId: "list",
+            args: { action: "list", boardId: A.id, targets: [], option: "" },
+          },
+        ],
+        1,
+      );
+      const [out] = await outputsAfter(api, 0, 1);
+      expect(out.output).toContain(B.id);
+      expect(out.output).not.toContain("SECRET_B_9281");
+      expect(out.output).not.toContain('"seed"');
+      expect(out.output).not.toContain("thumbnail");
+      await expect(
+        rpc("deleteBoard", { thread: "t1", board: B.id }),
+      ).resolves.toBeNull();
+      expect((await rpc("boards", "t1")) as { id: string }[]).toEqual([
+        expect.objectContaining({ id: A.id }),
+      ]);
+    } finally {
+      await h.lifecycle.dispose();
+    }
+  },
+);

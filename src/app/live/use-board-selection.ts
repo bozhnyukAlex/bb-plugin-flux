@@ -2,7 +2,7 @@ import { useRealtime, type useRpc } from "@get-bb/plugin-sdk/app";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { rpcContract } from "../../server";
-import type { BoardInfo } from "../../shared/boards";
+import type { BoardCard } from "../../shared/boards";
 import { switchPanelBoard } from "./board-switch";
 
 type Rpc = ReturnType<typeof useRpc<typeof rpcContract>>;
@@ -23,7 +23,7 @@ export function usePanelBoards(
   const boardRef = useRef<string | null | undefined>(board);
   boardRef.current = board;
   const pending = useRef<string | null>(null);
-  const [maps, setMaps] = useState<BoardInfo[]>([]);
+  const [maps, setMaps] = useState<BoardCard[]>([]);
   const [switching, setSwitching] = useState(false);
   const switchingRef = useRef(false);
   const switches = useRef(0);

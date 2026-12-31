@@ -8,7 +8,12 @@ import {
 import { expect, test, vi } from "vitest";
 
 import plugin from "../../src/server";
-import { boardInfo, boardVisit } from "../../src/shared/boards";
+import { board as sceneState } from "../../src/server/history";
+import {
+  boardCard,
+  boardHighlightIds,
+  boardVisit,
+} from "../../src/shared/boards";
 import { workspace } from "../../src/shared/work";
 import { createMap, threadSdk } from "../maps";
 
@@ -75,14 +80,29 @@ const node = (id: string, x = 0, y = 0) => ({
   y,
 });
 
+async function visit(
+  rpc: (method: string, input: unknown) => Promise<unknown>,
+  thread: string,
+  board: string,
+  confirm = true,
+) {
+  const parsed = boardVisit.parse(await rpc("visitBoard", { thread, board }));
+  if (confirm)
+    await rpc("markBoardSeen", {
+      thread,
+      board,
+      rev: parsed.head.rev,
+      event: parsed.head.event,
+    });
+  return parsed;
+}
+
 test("last-visit summary counts scene changes, tasks and materials separately with paginated changes and no lost tail", async () => {
   const { h, rpc } = setup();
   try {
     const A = await createMap(h, "owner", "A");
     // First open establishes a baseline and never reports history from birth.
-    const first = boardVisit.parse(
-      await rpc("visitBoard", { thread: "owner", board: A.id }),
-    );
+    const first = await visit(rpc, "owner", A.id);
     expect(first.summary).toBeNull();
     // One agent read after a change does not advance the marker: the next
     // human return still reports that change.
@@ -93,9 +113,7 @@ test("last-visit summary counts scene changes, tasks and materials separately wi
     });
     await rpc("read", { thread: "other", board: A.id });
     await rpc("changes", { thread: "other", board: A.id });
-    const afterRead = boardVisit.parse(
-      await rpc("visitBoard", { thread: "owner", board: A.id }),
-    );
+    const afterRead = await visit(rpc, "owner", A.id);
     expect(afterRead.summary).toMatchObject({ nodesAdded: 1 });
     expect(afterRead.summary!.ids).toEqual(["before-read"]);
 
@@ -111,9 +129,7 @@ test("last-visit summary counts scene changes, tasks and materials separately wi
       board: A.id,
     })) as unknown[];
     expect(changes).toHaveLength(50);
-    const summary = boardVisit.parse(
-      await rpc("visitBoard", { thread: "owner", board: A.id }),
-    );
+    const summary = await visit(rpc, "owner", A.id);
     expect(summary.summary).toMatchObject({
       nodesAdded: 55,
       linksAdded: 0,
@@ -123,11 +139,7 @@ test("last-visit summary counts scene changes, tasks and materials separately wi
     expect(summary.summary!.changes).toHaveLength(55);
     expect(summary.summary!.ids).toHaveLength(55);
     // Re-entering without changes does not repeat the summary.
-    expect(
-      boardVisit.parse(
-        await rpc("visitBoard", { thread: "owner", board: A.id }),
-      ).summary,
-    ).toBeNull();
+    expect((await visit(rpc, "owner", A.id)).summary).toBeNull();
 
     // Materials and completed tasks are tracked outside scene revisions.
     const now = Date.now();
@@ -170,9 +182,7 @@ test("last-visit summary counts scene changes, tasks and materials separately wi
         },
         { threadId: "worker0", projectId: "p1" },
       );
-      const separate = boardVisit.parse(
-        await rpc("visitBoard", { thread: "owner", board: A.id }),
-      );
+      const separate = await visit(rpc, "owner", A.id);
       expect(separate.summary).toMatchObject({
         tasksCompleted: 1,
         materialsAdded: 2,
@@ -191,9 +201,7 @@ test("last-visit summary counts scene changes, tasks and materials separately wi
           targets: [],
         },
       });
-      const sameTime = boardVisit.parse(
-        await rpc("visitBoard", { thread: "owner", board: A.id }),
-      );
+      const sameTime = await visit(rpc, "owner", A.id);
       expect(sameTime.summary).toMatchObject({ materialsAdded: 1 });
       expect(sameTime.summary!.from.event).toBeLessThan(
         sameTime.summary!.to.event,
@@ -204,29 +212,27 @@ test("last-visit summary counts scene changes, tasks and materials separately wi
 
     // A concurrent scene change after a returned boundary stays in the tail
     // when Dismiss/Show changes acknowledge only the shown boundary.
-    const shown = boardVisit.parse(
-      await rpc("visitBoard", { thread: "owner", board: A.id }),
-    );
+    const shown = await visit(rpc, "owner", A.id);
     expect(shown.summary).toBeNull();
     await rpc("patch", {
       thread: "owner",
       board: A.id,
       edit: { rev: 56, nodes: [node("tail", 0, 90)] },
     });
-    const entered = boardVisit.parse(
-      await rpc("visitBoard", { thread: "owner", board: A.id }),
-    );
+    const entered = await visit(rpc, "owner", A.id, false);
     expect(entered.summary).toMatchObject({ nodesAdded: 1 });
-    await rpc("patch", {
-      thread: "owner",
-      board: A.id,
-      edit: { rev: 57, nodes: [node("concurrent", 90, 90)] },
-    });
+    expect(entered.summary!.ids).toContain("tail");
+    // The panel confirmed the shown boundary; a later change stays in tail.
     await rpc("markBoardSeen", {
       thread: "owner",
       board: A.id,
       rev: entered.summary!.to.rev,
       event: entered.summary!.to.event,
+    });
+    await rpc("patch", {
+      thread: "owner",
+      board: A.id,
+      edit: { rev: 57, nodes: [node("concurrent", 90, 90)] },
     });
     // A concurrent material at the same boundary is also preserved by cursors.
     await rpc("remember", {
@@ -245,10 +251,8 @@ test("last-visit summary counts scene changes, tasks and materials separately wi
       rev: entered.summary!.to.rev,
       event: entered.summary!.to.event,
     });
-    const tail = boardVisit.parse(
-      await rpc("visitBoard", { thread: "owner", board: A.id }),
-    );
-    expect(tail.summary).toMatchObject({ nodesAdded: 1 });
+    const tail = await visit(rpc, "owner", A.id);
+    expect(tail.summary).toMatchObject({ nodesAdded: 1, materialsAdded: 1 });
     expect(tail.summary!.ids).toContain("concurrent");
     // A hidden panel never calls visit or markBoardSeen, so its changes remain.
     await rpc("patch", {
@@ -256,9 +260,7 @@ test("last-visit summary counts scene changes, tasks and materials separately wi
       board: A.id,
       edit: { rev: 58, nodes: [node("hidden", 180, 90)] },
     });
-    const afterHidden = boardVisit.parse(
-      await rpc("visitBoard", { thread: "owner", board: A.id }),
-    );
+    const afterHidden = await visit(rpc, "owner", A.id);
     expect(afterHidden.summary!.ids).toContain("hidden");
   } finally {
     await h.lifecycle.dispose();
@@ -291,11 +293,9 @@ test("map thumbnails stay safe and refresh in the list without creating a visit"
         links: [{ id: "req", from: "api", to: "page", label: "SECRET_LABEL" }],
       },
     });
-    const visit = boardVisit.parse(
-      await rpc("visitBoard", { thread: "owner", board: A.id }),
-    );
-    expect(visit.summary).toBeNull();
-    const listed = boardInfo.array().parse(await rpc("boards", "owner"));
+    const thumbVisit = await visit(rpc, "owner", A.id);
+    expect(thumbVisit.summary).toBeNull();
+    const listed = boardCard.array().parse(await rpc("boards", "owner"));
     const entry = listed.find((b) => b.id === A.id)!;
     expect(entry.thumbnail.nodes).toHaveLength(2);
     expect(entry.thumbnail.links).toEqual([
@@ -314,7 +314,7 @@ test("map thumbnails stay safe and refresh in the list without creating a visit"
       board: A.id,
       edit: { rev: 1, nodes: [node("cache", 0, 220)] },
     });
-    const updated = boardInfo
+    const updated = boardCard
       .array()
       .parse(await rpc("boards", "owner"))
       .find((b) => b.id === A.id)!;
@@ -323,11 +323,7 @@ test("map thumbnails stay safe and refresh in the list without creating a visit"
     );
     expect(updated.lastActivity).toBeGreaterThanOrEqual(entry.lastActivity);
     // Reading the list/thumbnail did not create a visit or summary.
-    expect(
-      boardVisit.parse(
-        await rpc("visitBoard", { thread: "owner", board: A.id }),
-      ).summary!.ids,
-    ).toContain("cache");
+    expect((await visit(rpc, "owner", A.id)).summary!.ids).toContain("cache");
   } finally {
     await h.lifecycle.dispose();
   }
@@ -398,7 +394,7 @@ test("archive hides without read-only or stopping tasks, restore returns, and De
       board: A.id,
       entry: { title: "T", body: "B", source: "synthetic", targets: [] },
     });
-    await rpc("visitBoard", { thread: "owner", board: A.id });
+    await visit(rpc, "owner", A.id);
     await host.bb.storage.kv.set("template:keep", { keep: true });
     await rpc("openBoard", { thread: "owner", board: A.id });
     const panel = crypto.randomUUID();
@@ -666,6 +662,36 @@ test("Delete first rejects a racing task start while a start first blocks Delete
         },
       }),
     ).rejects.toThrow(/Delegated Flux threads/);
+    for (const [method, input] of [
+      ["archiveBoard", { thread: "worker0", board: Cid, archived: true }],
+      ["deleteBoard", { thread: "worker0", board: Cid }],
+      [
+        "tasks",
+        {
+          thread: "worker0",
+          board: Cid,
+          request: crypto.randomUUID(),
+          command: { action: "start", prompt: "Worker task" },
+        },
+      ],
+    ] as const)
+      await expect(
+        current.harness.behavior.callRpc(method, input),
+      ).rejects.toThrow(/Delegated Flux threads/);
+    // The map is unchanged and still available to an ordinary thread.
+    expect(
+      (await current.harness.behavior.callRpc("boards", "worker0")) as {
+        id: string;
+      }[],
+    ).toEqual([expect.objectContaining({ id: Cid })]);
+    expect(
+      sceneState.parse(
+        await current.harness.behavior.callRpc("read", {
+          thread: "owner",
+          board: Cid,
+        }),
+      ).boardId,
+    ).toBe(Cid);
     const cli = await current.harness.behavior.runCli(
       ["patch", Cid, '{"rev":0,"title":"As ordinary"}'],
       { threadId: "worker0" },
@@ -677,6 +703,402 @@ test("Delete first rejects a racing task start while a start first blocks Delete
         .prepare("SELECT count(*) AS n FROM worker_roles WHERE thread=?")
         .get("worker0"),
     ).toEqual({ n: 1 });
+  } finally {
+    await current.harness.lifecycle.dispose();
+  }
+});
+
+test("unconfirmed visits do not advance and the same range is returned until displayed", async () => {
+  const { h, rpc } = setup();
+  try {
+    const A = await createMap(h, "owner", "A");
+    await rpc("patch", {
+      thread: "owner",
+      board: A.id,
+      edit: { rev: 0, nodes: [node("first")] },
+    });
+    const initial = await visit(rpc, "owner", A.id);
+    expect(initial.summary).toBeNull();
+    await rpc("patch", {
+      thread: "owner",
+      board: A.id,
+      edit: { rev: 1, nodes: [node("second", 200, 0)] },
+    });
+    // A lost response or a hidden panel never confirms the peek.
+    const peek = await visit(rpc, "owner", A.id, false);
+    expect(peek.summary).toMatchObject({ nodesAdded: 1 });
+    expect(peek.summary!.ids).toEqual(["second"]);
+    const repeated = await visit(rpc, "owner", A.id, false);
+    expect(repeated.summary!.ids).toEqual(["second"]);
+    await rpc("markBoardSeen", {
+      thread: "owner",
+      board: A.id,
+      rev: peek.head.rev,
+      event: peek.head.event,
+    });
+    expect((await visit(rpc, "owner", A.id, false)).summary).toBeNull();
+  } finally {
+    await h.lifecycle.dispose();
+  }
+});
+
+test("agent list exposes only metadata and never reserves or reveals map content", async () => {
+  const { h, rpc } = setup();
+  try {
+    const A = await createMap(h, "owner", "A");
+    const B = await createMap(h, "other", "B");
+    await rpc("patch", {
+      thread: "other",
+      board: B.id,
+      edit: {
+        rev: 0,
+        nodes: [node("SECRET_B_NODE_ID_5512", 10, 10)],
+      },
+    });
+    const run = (await rpc("tasks", {
+      thread: "owner",
+      board: A.id,
+      request: crypto.randomUUID(),
+      command: { action: "start", prompt: "List maps" },
+    })) as { run: string };
+    await vi.waitFor(async () => {
+      expect(
+        workspace.parse(
+          await rpc("workspace", { thread: "owner", board: A.id }),
+        ).tasks[0]?.bound,
+      ).toBe(true);
+    });
+    for (const [threadId, args] of [
+      ["worker0", { run: run.run, action: "list" }],
+      ["other", { action: "list" }],
+    ] as const) {
+      const output = String(
+        await h.behavior.callAgentTool("flux_canvas", args, {
+          threadId,
+          projectId: "p1",
+        }),
+      );
+      expect(output).not.toContain("SECRET_B_NODE_ID_5512");
+      expect(output).not.toContain("thumbnail");
+      expect(output).not.toContain('"nodes"');
+      expect(output).not.toContain('"links"');
+      const parsed = JSON.parse(output) as {
+        boards: Record<string, unknown>[];
+      };
+      expect(parsed.boards).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: A.id, name: "A" }),
+          expect.objectContaining({ id: B.id, name: "B" }),
+        ]),
+      );
+      for (const entry of parsed.boards)
+        expect(entry).not.toHaveProperty("thumbnail");
+    }
+    // The worker listing did not create a (run, B) pair or block Delete.
+    await expect(
+      rpc("deleteBoard", { thread: "owner", board: B.id }),
+    ).resolves.toBeNull();
+    await expect(rpc("read", { thread: "owner", board: B.id })).rejects.toThrow(
+      /unavailable/,
+    );
+  } finally {
+    await h.lifecycle.dispose();
+  }
+});
+
+test("publishing to another map updates activity, its workspace, notify signal and return summary", async () => {
+  const { host, h, rpc } = setup();
+  try {
+    const A = await createMap(h, "owner", "A");
+    const B = await createMap(h, "owner", "B");
+    await visit(rpc, "owner", B.id);
+    const db = host.bb.storage.database();
+    db.prepare("UPDATE boards SET last_activity=1 WHERE id=?").run(B.id);
+    db.prepare("UPDATE boards SET last_activity=2 WHERE id=?").run(A.id);
+    const run = (await rpc("tasks", {
+      thread: "owner",
+      board: A.id,
+      request: crypto.randomUUID(),
+      command: { action: "start", prompt: "Publish B" },
+    })) as { run: string };
+    await vi.waitFor(async () => {
+      expect(
+        workspace.parse(
+          await rpc("workspace", { thread: "owner", board: A.id }),
+        ).tasks[0]?.bound,
+      ).toBe(true);
+    });
+    const signalsBefore = h.inspection.realtimeSignals.length;
+    const entry = {
+      title: "Interim B finding",
+      body: "Synthetic B result",
+      source: "synthetic",
+      targets: [],
+    };
+    await h.behavior.callAgentTool(
+      "flux_publish",
+      { run: run.run, boardId: B.id, entry, final: false },
+      { threadId: "worker0", projectId: "p1" },
+    );
+    expect(
+      ((await rpc("read", { thread: "owner", board: B.id })) as { rev: number })
+        .rev,
+    ).toBe(0);
+    expect(
+      workspace.parse(await rpc("workspace", { thread: "owner", board: B.id }))
+        .materials,
+    ).toEqual([expect.objectContaining({ title: entry.title })]);
+    expect(
+      h.inspection.realtimeSignals
+        .slice(signalsBefore)
+        .some((s) => s.channel === "work:" + B.id),
+    ).toBe(true);
+    const cards = boardCard.array().parse(await rpc("boards", "owner"));
+    const cardB = cards.find((c) => c.id === B.id)!;
+    const cardA = cards.find((c) => c.id === A.id)!;
+    expect(cardB.lastActivity).toBeGreaterThan(cardA.lastActivity);
+    const returned = await visit(rpc, "owner", B.id);
+    expect(returned.summary).toMatchObject({
+      materialsAdded: 1,
+      tasksCompleted: 0,
+    });
+    expect(returned.summary!.to.rev).toBe(returned.summary!.from.rev);
+
+    // Completing a task also updates the originating map's activity.
+    await visit(rpc, "owner", A.id);
+    db.prepare("UPDATE boards SET last_activity=3 WHERE id=?").run(A.id);
+    await h.behavior.callAgentTool(
+      "flux_publish",
+      {
+        run: run.run,
+        boardId: A.id,
+        entry: { ...entry, title: "Final A" },
+        final: true,
+      },
+      { threadId: "worker0", projectId: "p1" },
+    );
+    const cardAfter = boardCard
+      .array()
+      .parse(await rpc("boards", "owner"))
+      .find((c) => c.id === A.id)!;
+    expect(cardAfter.lastActivity).toBeGreaterThan(3);
+    expect((await visit(rpc, "owner", A.id)).summary).toMatchObject({
+      tasksCompleted: 1,
+      materialsAdded: 1,
+    });
+  } finally {
+    await h.lifecycle.dispose();
+  }
+});
+
+test("thumbnail highlight keeps boundary objects and excludes deleted or later replaced IDs", async () => {
+  const { h, rpc } = setup();
+  try {
+    const A = await createMap(h, "owner", "A");
+    await visit(rpc, "owner", A.id);
+    await rpc("patch", {
+      thread: "owner",
+      board: A.id,
+      edit: { rev: 0, nodes: [node("api", 0, 0)] },
+    });
+    await rpc("patch", {
+      thread: "owner",
+      board: A.id,
+      edit: { rev: 1, drop: ["api"] },
+    });
+    const deleted = await visit(rpc, "owner", A.id, false);
+    expect(deleted.summary!.ids).toContain("api");
+    expect(deleted.summary!.highlight).toEqual([]);
+    await rpc("markBoardSeen", {
+      thread: "owner",
+      board: A.id,
+      rev: deleted.head.rev,
+      event: deleted.head.event,
+    });
+    // Reusing the deleted ID after the summary boundary must not highlight it.
+    await rpc("patch", {
+      thread: "owner",
+      board: A.id,
+      edit: { rev: 2, nodes: [node("api", 40, 40)] },
+    });
+    const replacement = sceneState.parse(
+      await rpc("read", { thread: "owner", board: A.id }),
+    );
+    expect(boardHighlightIds(replacement, deleted.summary!.highlight)).toEqual(
+      [],
+    );
+
+    // An object present at the shown boundary is highlighted until replaced.
+    const shown = await visit(rpc, "owner", A.id);
+    expect(shown.summary!.highlight.map((entry) => entry.id)).toEqual(["api"]);
+    const boundaryScene = sceneState.parse(
+      await rpc("read", { thread: "owner", board: A.id }),
+    );
+    expect(boardHighlightIds(boundaryScene, shown.summary!.highlight)).toEqual([
+      "api",
+    ]);
+    await rpc("patch", {
+      thread: "owner",
+      board: A.id,
+      edit: { rev: 3, nodes: [node("api", 300, 300)] },
+    });
+    const replaced = sceneState.parse(
+      await rpc("read", { thread: "owner", board: A.id }),
+    );
+    expect(boardHighlightIds(replaced, shown.summary!.highlight)).toEqual([]);
+  } finally {
+    await h.lifecycle.dispose();
+  }
+});
+
+test("a start holding the board lock before Delete completes without deadlock", async () => {
+  let arrived!: () => void;
+  const held = new Promise<void>((resolve) => {
+    arrived = resolve;
+  });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let holdOwner = false;
+  const children: ReturnType<typeof makeThreadResponse>[] = [];
+  const host = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk({
+      get: async ({ threadId }: { threadId: string }) => {
+        if (threadId === "owner" && holdOwner) {
+          holdOwner = false;
+          arrived();
+          await gate;
+        }
+        return makeThreadResponse({ id: threadId, projectId: "p1" });
+      },
+      list: async (
+        args: { threadIds?: string[]; parentThreadId?: string } = {},
+      ) => {
+        if (args.threadIds)
+          return children.filter((c) => args.threadIds!.includes(c.id));
+        if (args.parentThreadId)
+          return children.filter(
+            (c) => c.parentThreadId === args.parentThreadId,
+          );
+        return children;
+      },
+      spawn: async (args: { parentThreadId?: string }) => {
+        const child = makeThreadResponse({
+          id: "worker0",
+          projectId: "p1",
+          parentThreadId: args.parentThreadId,
+          originPluginId: "flux",
+        });
+        children.push(child);
+        return child;
+      },
+      getPluginMetadata: async () => ({}),
+      send: async () => ({
+        ok: true,
+        delivery: "sent" as const,
+        messageSequence: 1,
+      }),
+      stop: async () => ({ ok: true }),
+    }),
+  });
+  plugin(host.bb);
+  const h = host.harness;
+  const rpc = h.behavior.callRpc;
+  try {
+    const A = await createMap(h, "owner", "A");
+    holdOwner = true;
+    const start = rpc("tasks", {
+      thread: "owner",
+      board: A.id,
+      request: crypto.randomUUID(),
+      command: { action: "start", prompt: "Start before delete" },
+    }) as Promise<{ run: string; state: string }>;
+    await held;
+    let deleteSettled = false;
+    const deletion = rpc("deleteBoard", {
+      thread: "owner",
+      board: A.id,
+    }).finally(() => {
+      deleteSettled = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(deleteSettled).toBe(false);
+    release();
+    const started = await start;
+    expect(started.state).toBe("starting");
+    await expect(deletion).rejects.toThrow(/Stop active tasks/);
+    expect(
+      sceneState.parse(await rpc("read", { thread: "owner", board: A.id }))
+        .boardId,
+    ).toBe(A.id);
+    await rpc("tasks", {
+      thread: "owner",
+      board: A.id,
+      request: crypto.randomUUID(),
+      command: { action: "stop", run: started.run },
+    });
+    await rpc("deleteBoard", { thread: "owner", board: A.id });
+  } finally {
+    await h.lifecycle.dispose();
+  }
+});
+
+test("a late Watch on a deleted map is rejected and leaves no watching rows after restart", async () => {
+  let arrived!: () => void;
+  const held = new Promise<void>((resolve) => {
+    arrived = resolve;
+  });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let holdWatcher = true;
+  const host = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk({
+      get: async ({ threadId }: { threadId: string }) => {
+        if (threadId === "watcher" && holdWatcher) {
+          holdWatcher = false;
+          arrived();
+          await gate;
+        }
+        return makeThreadResponse({ id: threadId, projectId: "p1" });
+      },
+    }),
+  });
+  plugin(host.bb);
+  let current = host;
+  const rpc = current.harness.behavior.callRpc;
+  try {
+    const A = await createMap(current.harness, "owner", "A");
+    const watching = rpc("watch", {
+      thread: "owner",
+      board: A.id,
+      worker: "watcher",
+      targets: [],
+      watch: true,
+    });
+    await held;
+    await rpc("deleteBoard", { thread: "owner", board: A.id });
+    release();
+    await expect(watching).rejects.toThrow(/unavailable/);
+    const count = () =>
+      current.bb.storage
+        .database()
+        .prepare("SELECT count(*) AS n FROM watching WHERE board=?")
+        .get(A.id);
+    expect(count()).toEqual({ n: 0 });
+    current = await current.harness.lifecycle.reload(plugin);
+    expect(
+      current.bb.storage
+        .database()
+        .prepare("SELECT count(*) AS n FROM watching WHERE board=?")
+        .get(A.id),
+    ).toEqual({ n: 0 });
   } finally {
     await current.harness.lifecycle.dispose();
   }

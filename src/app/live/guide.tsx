@@ -112,11 +112,21 @@ export function useGuide({
     latest.current = ink.view;
   }, [ink.view]);
   const data = channel && !covered && camera.ready ? ink.view : undefined;
-  const guide =
+  const stored =
     last && last.owner === channel && last.key === data?.key ? last : undefined;
-  if (last && !guide) show(undefined);
   const drawings = new Set(ink.visible.map((a) => a.id));
-  const active = guide && data ? validate(data, guide, drawings) : undefined;
+  let active: Set<string> | undefined;
+  let invalid = false;
+  if (stored && data) {
+    try {
+      active = validate(data, stored, drawings);
+    } catch {
+      // A removed temporary drawing or changed level must not break rendering.
+      invalid = true;
+    }
+  }
+  const guide = invalid ? undefined : stored;
+  if (last && !guide) show(undefined);
   const trace = guide?.action === "trace";
   const dim =
     trace || guide?.action === "spotlight" || guide?.action === "compare";

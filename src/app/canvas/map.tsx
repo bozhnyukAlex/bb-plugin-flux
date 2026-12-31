@@ -504,6 +504,11 @@ export function MapView({
           routes={network.routes}
           nodes={byId}
           highlight={changed}
+          point={
+            guide.guide?.action === "point" && guide.active
+              ? guide.guide.targets[0]
+              : undefined
+          }
         />
       </svg>
       <AnnotationControls ink={ink} />

@@ -168,6 +168,7 @@ type LayerProps = {
   cam: Camera;
   size: Size;
   highlight?: Set<string>;
+  point?: string;
 };
 type Drag = { part: Part; start: Point; delta: Point; resize: boolean };
 export function AnnotationLayer({
@@ -178,6 +179,7 @@ export function AnnotationLayer({
   play,
   routes,
   highlight,
+  point,
 }: LayerProps) {
   const key = useId();
   const [drag, setDrag] = useState<Drag>();
@@ -194,6 +196,46 @@ export function AnnotationLayer({
         for (const e of p.paths) if (e.color) colors.add(e.color);
     }
   const screen = (p: Point) => ({ x: cam.x + p.x * k, y: cam.y + p.y * k });
+  const pointer = (id: string, x: number, y: number) => (
+    <g
+      className="flux-guide-overlay"
+      data-action="point"
+      data-point={id}
+      transform={"translate(" + x + " " + y + ")"}
+      pointerEvents="none"
+    >
+      <circle r="15" fill="#75ffdc" opacity=".17" />
+      <path
+        d="M-5 5 L2 -15 5 -5 15 -2 Z"
+        stroke="#092433"
+        strokeLinejoin="round"
+        strokeWidth="2"
+        fill="#75ffdc"
+      />
+    </g>
+  );
+  const anchor = (a: Annotation) => {
+    for (const p of a.parts) {
+      if (p.kind === "proposal") {
+        const n = nodes.get(p.from);
+        if (n) return screen(n);
+      } else if (p.kind === "arrow" || p.kind === "ring" || p.kind === "note") {
+        const n = nodes.get(p.target);
+        if (n) return screen(n);
+        const r = routes.get(p.target);
+        if (r) return screen(r);
+      } else if (p.kind === "diagram" || p.kind === "vector") {
+        if (p.target) {
+          const n = nodes.get(p.target);
+          if (n) return screen(n);
+          const r = routes.get(p.target);
+          if (r) return screen(r);
+        }
+        return screen({ x: p.x ?? 0, y: p.y ?? 0 });
+      }
+    }
+    return screen(a.parts.length ? { x: 0, y: 0 } : { x: 0, y: 0 });
+  };
   function bounds(n: Item) {
     const at = screen(n),
       w = halfWidth(n) * k,
@@ -456,6 +498,15 @@ export function AnnotationLayer({
             )}
           </g>
         )}
+        {point === a.id &&
+          index ===
+            a.parts.findIndex(
+              (part) =>
+                part.kind === "note" ||
+                part.kind === "diagram" ||
+                part.kind === "vector",
+            ) &&
+          pointer(a.id, width - 4, -4)}
       </g>
     );
   }
@@ -541,6 +592,17 @@ export function AnnotationLayer({
           {render(a, p)}
         </g>
       ))}
+      {point === a.id &&
+        !a.parts.some(
+          (part) =>
+            part.kind === "note" ||
+            part.kind === "diagram" ||
+            part.kind === "vector",
+        ) &&
+        (() => {
+          const at = anchor(a);
+          return pointer(a.id, at.x, at.y);
+        })()}
     </g>
   ));
   return (
