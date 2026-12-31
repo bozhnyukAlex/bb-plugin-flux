@@ -2,7 +2,7 @@ import {
   createFakePluginHost,
   makeThreadResponse,
 } from "@get-bb/plugin-sdk/testing";
-import { act, createElement, useRef, useState } from "react";
+import { act, createElement, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, test, vi } from "vitest";
 
@@ -2631,6 +2631,413 @@ test("panel confirmation returns the state read after an older Open completes", 
       session: trace.session,
     });
     await newView.cleanup();
+  } finally {
+    await host.harness.lifecycle.dispose();
+  }
+});
+
+test("two live panels of one thread keep control after confirmation and after closing the newer panel", async () => {
+  const host = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk(),
+  });
+  plugin(host.bb);
+  const rpc = host.harness.behavior.callRpc;
+  try {
+    const A = await createMap(host.harness, "t1", "A");
+    const B = await createMap(host.harness, "t1", "B");
+    const C = await createMap(host.harness, "t1", "C");
+    await rpc("openBoard", { thread: "t1", board: A.id });
+    const closing: Promise<unknown>[] = [];
+    hoisted.rpc.call = vi.fn((method: string, input: unknown) => {
+      const result = rpc(method, input);
+      if (method === "closePanel") closing.push(result);
+      return result;
+    });
+    const report = () => {};
+    const stopRef = { current: async () => {} };
+    let first: ReturnType<typeof usePanelBoards> | undefined;
+    let second: ReturnType<typeof usePanelBoards> | undefined;
+    let third: ReturnType<typeof usePanelBoards> | undefined;
+    function First() {
+      first = usePanelBoards(
+        "t1",
+        hoisted.rpc as unknown as Parameters<typeof usePanelBoards>[1],
+        report,
+        stopRef,
+      );
+      return null;
+    }
+    function Second() {
+      second = usePanelBoards(
+        "t1",
+        hoisted.rpc as unknown as Parameters<typeof usePanelBoards>[1],
+        report,
+        stopRef,
+      );
+      return null;
+    }
+    function Third() {
+      third = usePanelBoards(
+        "t1",
+        hoisted.rpc as unknown as Parameters<typeof usePanelBoards>[1],
+        report,
+        stopRef,
+      );
+      return null;
+    }
+    const firstView = await mount(createElement(First));
+    await vi.waitFor(() => expect(first?.board).toBe(A.id));
+    const secondView = await mount(createElement(Second));
+    await vi.waitFor(() => expect(second?.board).toBe(A.id));
+    expect(first?.panel).not.toBe(second?.panel);
+    // P2 confirmation does not deprive live P1 of Open/New controls.
+    await act(async () => {
+      await first!.switchBoard(B.id);
+    });
+    expect(first?.board).toBe(B.id);
+    expect(await rpc("boardFor", "t1")).toBe(B.id);
+    // P1 switching does not deprive live P2 either.
+    await act(async () => {
+      await second!.switchBoard(C.id);
+    });
+    expect(second?.board).toBe(C.id);
+    expect(await rpc("boardFor", "t1")).toBe(C.id);
+    await act(async () => {
+      await first!.switchBoard(A.id);
+    });
+    expect(first?.board).toBe(A.id);
+    expect(await rpc("boardFor", "t1")).toBe(A.id);
+    // Closing the newer panel returns control to the surviving live panel.
+    await secondView.cleanup();
+    await act(async () => {
+      await Promise.all(closing);
+    });
+    await act(async () => {
+      await first!.switchBoard(B.id);
+    });
+    expect(first?.board).toBe(B.id);
+    expect(await rpc("boardFor", "t1")).toBe(B.id);
+    // Reverse close order: closing the older panel leaves the newer one in control.
+    const thirdView = await mount(createElement(Third));
+    await vi.waitFor(() => expect(third?.board).toBe(B.id));
+    await firstView.cleanup();
+    await act(async () => {
+      await Promise.all(closing);
+    });
+    await act(async () => {
+      await third!.switchBoard(C.id);
+    });
+    expect(third?.board).toBe(C.id);
+    expect(await rpc("boardFor", "t1")).toBe(C.id);
+    await thirdView.cleanup();
+    await act(async () => {
+      await Promise.all(closing);
+    });
+  } finally {
+    await host.harness.lifecycle.dispose();
+  }
+});
+
+test("another panel cannot switch a thread while its neighbour recording is active", async () => {
+  const host = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk(),
+  });
+  plugin(host.bb);
+  const rpc = host.harness.behavior.callRpc;
+  try {
+    const A = await createMap(host.harness, "t1", "A");
+    const B = await createMap(host.harness, "t1", "B");
+    await rpc("openBoard", { thread: "t1", board: A.id });
+    const closing: Promise<unknown>[] = [];
+    hoisted.rpc.call = vi.fn((method: string, input: unknown) => {
+      const result = rpc(method, input);
+      if (method === "closePanel") closing.push(result);
+      return result;
+    });
+    const errors: string[] = [];
+    const report = (error: unknown) => errors.push(String(error));
+    const stopRef = { current: async () => {} };
+    let first: ReturnType<typeof usePanelBoards> | undefined;
+    let second: ReturnType<typeof usePanelBoards> | undefined;
+    function First() {
+      first = usePanelBoards(
+        "t1",
+        hoisted.rpc as unknown as Parameters<typeof usePanelBoards>[1],
+        report,
+        stopRef,
+      );
+      return null;
+    }
+    function Second() {
+      second = usePanelBoards(
+        "t1",
+        hoisted.rpc as unknown as Parameters<typeof usePanelBoards>[1],
+        report,
+        stopRef,
+      );
+      return null;
+    }
+    const firstView = await mount(createElement(First));
+    await vi.waitFor(() => expect(first?.board).toBe(A.id));
+    const secondView = await mount(createElement(Second));
+    await vi.waitFor(() => expect(second?.board).toBe(A.id));
+    const recording = (await rpc("startTrace", {
+      thread: "t1",
+      board: A.id,
+      panel: first!.panel,
+    })) as { board: string; panel: string; session: string };
+    // The neighbouring panel cannot switch the shared thread map mid-recording.
+    await act(async () => {
+      await second!.switchBoard(B.id);
+    });
+    expect(second?.board).toBe(A.id);
+    expect(await rpc("boardFor", "t1")).toBe(A.id);
+    expect(errors.some((e) => /Stop the recording/.test(e))).toBe(true);
+    expect(await rpc("sessions", { thread: "t1", board: A.id })).toMatchObject([
+      { id: recording.session, ended: null },
+    ]);
+    // The recording owner can still stop its recording on its bound map.
+    await rpc("stopTrace", {
+      thread: "t1",
+      board: A.id,
+      session: recording.session,
+      panel: recording.panel,
+    });
+    await act(async () => {
+      await second!.switchBoard(B.id);
+    });
+    expect(second?.board).toBe(B.id);
+    expect(await rpc("boardFor", "t1")).toBe(B.id);
+    // Closing the older recording panel leaves the newer live panel in control.
+    await firstView.cleanup();
+    await act(async () => {
+      await Promise.all(closing);
+    });
+    await act(async () => {
+      await second!.switchBoard(A.id);
+    });
+    expect(second?.board).toBe(A.id);
+    expect(await rpc("boardFor", "t1")).toBe(A.id);
+    await secondView.cleanup();
+    await act(async () => {
+      await Promise.all(closing);
+    });
+  } finally {
+    await host.harness.lifecycle.dispose();
+  }
+});
+
+test("a real map switch stops its own recording while a neighbour call and recording stay alive and late actions are rejected", async () => {
+  vi.stubGlobal("WebSocket", FakeSocket);
+  hoisted.preferences = {
+    ...defaultPreferences,
+    model: "gpt-realtime-2.1",
+    mode: "canvas",
+  };
+  const host = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk(),
+  });
+  plugin(host.bb);
+  const rpc = host.harness.behavior.callRpc;
+  try {
+    const A = await createMap(host.harness, "t1", "A");
+    const B = await createMap(host.harness, "t1", "B");
+    const C = await createMap(host.harness, "t2", "C");
+    await rpc("openBoard", { thread: "t1", board: A.id });
+    hoisted.rpc.call = vi.fn((method: string, input: unknown) =>
+      rpc(method, input),
+    );
+    const view = (boardId: string) => ({
+      key: boardId + ":root",
+      context: { boardId, selected: null },
+      details: () => ({}),
+      run: () => ({}),
+      cancelCamera: vi.fn(),
+      pause: vi.fn(),
+      progress: vi.fn(),
+    });
+    const report = () => {};
+    let state1: ReturnType<typeof usePanelBoards> | undefined;
+    let trace1: ReturnType<typeof useTrace> | undefined;
+    let call1: ReturnType<typeof useConversation> | undefined;
+    let trace2: ReturnType<typeof useTrace> | undefined;
+    let call2: ReturnType<typeof useConversation> | undefined;
+    function First() {
+      const stopRef = useRef<() => Promise<void>>(async () => {});
+      state1 = usePanelBoards(
+        "t1",
+        hoisted.rpc as unknown as Parameters<typeof usePanelBoards>[1],
+        report,
+        stopRef,
+      );
+      trace1 = useTrace("t1", state1.board ?? "", report, state1.switchingRef);
+      stopRef.current = trace1.stopOwn;
+      call1 = useConversation(true, "t1", state1.board ?? "", trace1);
+      const canvas = call1?.canvas;
+      const currentBoard = state1?.board;
+      useEffect(() => {
+        if (!canvas || !currentBoard) return;
+        canvas.bind(view(currentBoard));
+      }, [canvas, currentBoard]);
+      return state1.board
+        ? createElement(ConversationDock, {
+            call: call1,
+            visible: true,
+            onStart: () => {},
+          })
+        : null;
+    }
+    function Second() {
+      trace2 = useTrace("t2", C.id, report);
+      call2 = useConversation(true, "t2", C.id, trace2);
+      const canvas = call2?.canvas;
+      useEffect(() => {
+        canvas?.bind(view(C.id));
+      }, [canvas]);
+      return createElement(ConversationDock, {
+        call: call2,
+        visible: true,
+        onStart: () => {},
+      });
+    }
+    const firstView = await mount(createElement(First));
+    const secondView = await mount(createElement(Second));
+    await vi.waitFor(() => expect(state1?.board).toBe(A.id));
+    await act(async () => {
+      await trace1!.control("start");
+    });
+    await vi.waitFor(() => expect(trace1?.recording).toBeDefined());
+    await act(async () => {
+      await trace2!.control("start");
+    });
+    await vi.waitFor(() => expect(trace2?.recording).toBeDefined());
+    const startCall = async (
+      container: import("../dom").DomElement,
+      count: number,
+    ) => {
+      await act(async () => {
+        container
+          .querySelector(".flux-call-trigger")!
+          .dispatchEvent(new dom.Event("click"));
+      });
+      await vi.waitFor(() => expect(FakeSocket.instances).toHaveLength(count));
+      const socket = FakeSocket.instances[count - 1];
+      await act(async () => {
+        socket.onopen?.();
+      });
+      await vi.waitFor(() =>
+        expect(socket.sent.some((text) => text.includes("offer"))).toBe(true),
+      );
+      await act(async () => {
+        socket.onmessage?.({ data: JSON.stringify({ type: "ready" }) });
+      });
+      await vi.waitFor(() =>
+        expect(container.querySelector(".flux-call-running")).toBeTruthy(),
+      );
+      return socket;
+    };
+    const socket1 = await startCall(firstView.container, 1);
+    const socket2 = await startCall(secondView.container, 2);
+    await vi.waitFor(() =>
+      expect(socket1.sent.some((text) => text.includes('"type":"view"'))).toBe(
+        true,
+      ),
+    );
+    await vi.waitFor(() =>
+      expect(socket2.sent.some((text) => text.includes('"type":"view"'))).toBe(
+        true,
+      ),
+    );
+    expect(hoisted.audio.offers).toBe(2);
+    // Switch P1 from A to B through the real panel protocol.
+    await act(async () => {
+      await state1!.switchBoard(B.id);
+    });
+    expect(state1?.board).toBe(B.id);
+    expect(await rpc("boardFor", "t1")).toBe(B.id);
+    // P1's A recording ended before B was opened and B did not start recording.
+    const sessionsA = host.bb.storage
+      .database()
+      .prepare("SELECT id,ended FROM recordings WHERE board=?")
+      .all(A.id) as { id: string; ended: number | null }[];
+    expect(sessionsA).toHaveLength(1);
+    expect(sessionsA[0].ended).toEqual(expect.any(Number));
+    expect(trace1?.recording).toBeUndefined();
+    expect(await rpc("sessions", { thread: "t1", board: B.id })).toEqual([]);
+    // Neighbour panel recording and both calls remain alive with one offer each.
+    const sessionsC = (await rpc("sessions", {
+      thread: "t2",
+      board: C.id,
+    })) as { ended: number | null }[];
+    expect(sessionsC).toMatchObject([
+      { id: trace2!.recording!.session, ended: null },
+    ]);
+    expect(FakeSocket.instances).toHaveLength(2);
+    expect(hoisted.audio.offers).toBe(2);
+    expect(
+      firstView.container
+        .querySelector(".flux-call-running")!
+        .textContent!.includes("Listening"),
+    ).toBe(true);
+    expect(
+      secondView.container
+        .querySelector(".flux-call-running")!
+        .textContent!.includes("Listening"),
+    ).toBe(true);
+    // The view rebinding rejected a late command from the old A view.
+    await vi.waitFor(() =>
+      expect(
+        socket1.sent.some((text) => {
+          const message = JSON.parse(text) as {
+            type?: string;
+            version?: number;
+          };
+          return message.type === "view" && (message.version ?? 0) >= 2;
+        }),
+      ).toBe(true),
+    );
+    await act(async () => {
+      socket1.onmessage?.({
+        data: JSON.stringify({
+          type: "command",
+          id: "late-A",
+          version: 1,
+          boardId: A.id,
+          command: { action: "fit", targets: [], option: "" },
+        }),
+      });
+    });
+    await vi.waitFor(() =>
+      expect(
+        socket1.sent.some((text) => {
+          const message = JSON.parse(text) as {
+            type?: string;
+            text?: string;
+          };
+          return (
+            message.type === "result" &&
+            /Stale/.test(
+              (JSON.parse(message.text ?? "{}") as { error?: string }).error ??
+                "",
+            )
+          );
+        }),
+      ).toBe(true),
+    );
+    expect(FakeSocket.instances).toHaveLength(2);
+    await rpc("stopTrace", {
+      thread: "t2",
+      board: C.id,
+      session: trace2!.recording!.session,
+    });
+    await firstView.cleanup();
+    await secondView.cleanup();
   } finally {
     await host.harness.lifecycle.dispose();
   }

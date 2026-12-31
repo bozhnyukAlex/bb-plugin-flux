@@ -8,6 +8,7 @@ import {
   type RefObject,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -34,6 +35,7 @@ type SceneOptions = {
   panel: string;
   generation: number;
   visible: boolean;
+  captureGate?: RefObject<boolean>;
   svg: RefObject<SVGSVGElement | null>;
   onSay?: (text: string) => void;
   emit?: Emit;
@@ -55,6 +57,7 @@ export function useScene({
   panel,
   generation,
   visible,
+  captureGate,
   svg,
   onSay,
   emit,
@@ -110,7 +113,15 @@ export function useScene({
     }, report);
   });
   const shown = useSyncExternalStore(subscribeVisibility, pageVisible);
-  const canCapture = visible && shown && !!scene;
+  const [captureReady, setCaptureReady] = useState(false);
+  // The gate is updated by the parent during render before this layout effect.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- read the mutable gate each commit
+  useLayoutEffect(() => {
+    setCaptureReady(
+      !!(captureGate ? captureGate.current : true) && !!scene && !!svg.current,
+    );
+  });
+  const canCapture = visible && shown && captureReady;
   const { data: tickets } = experimental_useRpcQuery({
     contract: captureContract,
     method: "captureQueue",

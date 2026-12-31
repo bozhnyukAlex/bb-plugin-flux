@@ -118,6 +118,9 @@ export default function plugin(
   store.guard((boardId) => boards.assertAlive(boardId));
   const trace = createTrace(bb, read, boards);
   owners.trace = trace;
+  boards.setRecordingPanel((board, thread) =>
+    trace.recordingPanel(board, thread),
+  );
   const work = createWork(bb, trace.log, boards);
   owners.work = work;
   registerBrowser(

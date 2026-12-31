@@ -143,7 +143,7 @@ export function createTrace(
   const dir = (id: string) => join(root, z.uuid().parse(id));
   const active = new Map<
     string,
-    Recording & { timer: ReturnType<typeof setTimeout> }
+    Recording & { thread: string; timer: ReturnType<typeof setTimeout> }
   >();
   db.prepare(
     "UPDATE recordings SET ended=coalesce((SELECT max(at) FROM trace_events WHERE session=recordings.id),started),reason='Plugin restarted' WHERE ended IS NULL",
@@ -352,6 +352,12 @@ export function createTrace(
     writer,
     log,
     cli,
+    recordingPanel: (board: string, threadId?: string) => {
+      const current = active.get(board);
+      return !current || (threadId && current.thread !== threadId)
+        ? undefined
+        : current.panel;
+    },
     eraseBoard,
     rpc: {
       traceRun: async ({
@@ -390,6 +396,7 @@ export function createTrace(
         ).run(key.session, board, Date.now());
         active.set(board, {
           ...key,
+          thread: caller,
           timer: setTimeout(() => stop(key, "One hour limit"), 3600000),
         });
         log(board, "map.initial", { rev: scene.rev, scene: snapshot(scene) });

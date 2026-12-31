@@ -16,6 +16,7 @@ export const heading = material.omit({ body: true }).extend({
   final: z.boolean().optional(),
   previous: z.uuid().optional(),
   versions: z.number().int().positive().optional(),
+  head: z.uuid().optional(),
   time: z.number(),
   origin: z.enum(["user", "voice", "agent"]),
 });

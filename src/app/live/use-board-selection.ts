@@ -1,4 +1,4 @@
-import type { useRpc } from "@get-bb/plugin-sdk/app";
+import { useRealtime, type useRpc } from "@get-bb/plugin-sdk/app";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { rpcContract } from "../../server";
@@ -88,8 +88,14 @@ export function usePanelBoards(
     });
     return () => {
       alive.current = false;
+      // Unregister this live view so another panel of the thread can manage it.
+      void rpc.call("closePanel", { thread: threadId, panel }).catch(() => {});
     };
-  }, [refreshMaps, report]);
+  }, [panel, refreshMaps, report, rpc, threadId]);
+  useRealtime("board:" + threadId, () => {
+    if (alive.current && !switchingRef.current && !pending.current)
+      void refreshMaps().catch(() => {});
+  });
   function nextGeneration() {
     const next = ++generationRef.current;
     setGeneration(next);
@@ -106,6 +112,7 @@ export function usePanelBoards(
   async function switchBoard(next: string) {
     if (next === boardRef.current && pending.current === null) return;
     report("");
+    const startedAt = Date.now();
     const request = ++requestRef.current;
     const attempt = nextGeneration();
     pending.current = next;
@@ -121,6 +128,7 @@ export function usePanelBoards(
             board: next,
             generation: attempt,
             panel,
+            startedAt,
           }),
         apply: (selected) => {
           if (requestRef.current !== request) return;
@@ -153,6 +161,7 @@ export function usePanelBoards(
   }
   async function newBoard() {
     report("");
+    const startedAt = Date.now();
     const request = ++requestRef.current;
     const attempt = nextGeneration();
     pending.current = "new";
@@ -166,6 +175,7 @@ export function usePanelBoards(
             thread: threadId,
             generation: attempt,
             panel,
+            startedAt,
           }),
         apply: (created) => {
           if (requestRef.current !== request) return;

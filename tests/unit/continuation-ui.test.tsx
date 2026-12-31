@@ -154,21 +154,36 @@ test("workspace UI exposes history selective undo, material versions and task ac
       );
     });
     const worker0 = workers[0].id;
-    await host.harness.behavior.callAgentTool(
-      "flux_publish",
-      {
-        run: completeRun.run,
-        boardId: A.id,
-        final: true,
-        entry: {
-          title: "Task result",
-          body: "done",
-          source: "synthetic",
-          targets: ["api"],
-        },
+    const publishedResult = JSON.parse(
+      String(
+        await host.harness.behavior.callAgentTool(
+          "flux_publish",
+          {
+            run: completeRun.run,
+            boardId: A.id,
+            final: true,
+            entry: {
+              title: "Task result",
+              body: "done",
+              source: "synthetic",
+              targets: ["api"],
+            },
+          },
+          { threadId: worker0, projectId: "p1" },
+        ),
+      ),
+    ) as { id: string };
+    await rpc("remember", {
+      thread: "t1",
+      board: A.id,
+      entry: {
+        title: "User note",
+        body: "user edited result",
+        source: "local",
+        targets: ["api"],
+        previous: publishedResult.id,
       },
-      { threadId: worker0, projectId: "p1" },
-    );
+    });
     const interruptedRun = (await rpc("tasks", {
       thread: "t1",
       board: A.id,
@@ -253,6 +268,37 @@ test("workspace UI exposes history selective undo, material versions and task ac
       expect(text).toContain("complete");
       expect(text).toContain("interrupted");
     });
+    // The completed task keeps its published result after a user revision.
+    const resultButton = button("Result");
+    expect(resultButton).toBeTruthy();
+    await act(async () => {
+      resultButton!.dispatchEvent(new dom.Event("click"));
+    });
+    await vi.waitFor(() =>
+      expect(view.container.textContent).toContain("Task result"),
+    );
+    const resultTitle = view.container
+      .querySelectorAll("button")
+      .find((b) => (b.textContent ?? "").trim().startsWith("Task result"));
+    expect(resultTitle).toBeTruthy();
+    await act(async () => {
+      resultTitle!.dispatchEvent(new dom.Event("click"));
+    });
+    await vi.waitFor(() => {
+      expect(button("Save material")).toBeTruthy();
+      expect(
+        hoisted.rpc.call.mock.calls.some(([method, input]) => {
+          const args = input as {
+            command?: { action?: string; id?: string };
+          };
+          return (
+            method === "memory" &&
+            args.command?.action === "read" &&
+            args.command.id === publishedResult.id
+          );
+        }),
+      ).toBe(true);
+    });
     // History and selective undo.
     await act(async () => {
       button("History", true)!.dispatchEvent(new dom.Event("click"));
@@ -282,7 +328,9 @@ test("workspace UI exposes history selective undo, material versions and task ac
     await vi.waitFor(() =>
       expect(view.container.textContent).toContain("Auth v2"),
     );
-    const versions = button("Versions (2)");
+    const versions = view.container.querySelector(
+      '[aria-label="Versions of Auth v2"]',
+    );
     expect(versions).toBeTruthy();
     await act(async () => {
       versions!.dispatchEvent(new dom.Event("click"));

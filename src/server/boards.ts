@@ -40,7 +40,7 @@ export const boardMigrations = [
 ];
 
 type Db = ReturnType<BbPluginApi["storage"]["database"]>;
-type PanelRequest = { panel?: string; lease?: number };
+type PanelRequest = { panel?: string; lease?: number; startedAt?: number };
 
 const legacyTables = [
   ["scenes", "thread"],
@@ -175,10 +175,21 @@ export function createBoards(
   const publish = (project?: string) => {
     if (project) bb.realtime.publish("boards:" + project, null);
   };
+  let recordingPanel: (
+    board: string,
+    thread?: string,
+  ) => string | undefined = () => undefined;
   const deletions = new Map<string, Promise<void>>();
   // A panel lease is issued at registration start before any SDK lookup. Only
   // a live panel confirms it after the response; newer confirmations win.
-  const panels = new Map<string, Map<string, number>>();
+  type PanelState = {
+    lease: number;
+    closed: boolean;
+    closedAt?: number;
+    closedOrder?: number;
+    confirmed: boolean;
+  };
+  const panels = new Map<string, Map<string, PanelState>>();
   const activePanel = new Map<string, string>();
   const confirmedLease = new Map<string, number>();
   const latest = new Map<string, number>();
@@ -191,22 +202,42 @@ export function createBoards(
       byThread = new Map();
       panels.set(thread, byThread);
     }
-    let lease = byThread.get(panel);
-    if (lease === undefined) {
-      lease = ++leaseSeq;
-      byThread.set(panel, lease);
+    let entry = byThread.get(panel);
+    if (!entry) {
+      entry = { lease: ++leaseSeq, closed: false, confirmed: false };
+      byThread.set(panel, entry);
     }
-    return lease;
+    return entry;
+  }
+  function panelEntry(thread: string, panel: string) {
+    return panels.get(thread)?.get(panel);
   }
   function activeLease(thread: string) {
     return confirmedLease.get(thread) ?? 0;
   }
   async function confirmPanel(thread: string, panel: string, lease: number) {
-    const assigned = panels.get(thread)?.get(panel);
-    if (assigned === undefined || assigned !== lease)
+    const assigned = panelEntry(thread, panel);
+    if (!assigned || assigned.lease !== lease)
       throw Error("Panel registration is stale.");
+    if (assigned.closed) throw Error("Panel is closed.");
     await chain;
     const p = await project(thread);
+    const current = panelEntry(thread, panel);
+    if (!current || current.lease !== lease || current.closed)
+      throw Error("Panel registration is stale.");
+    current.confirmed = true;
+    let byThread = generations.get(thread);
+    if (!byThread) {
+      byThread = new Map();
+      generations.set(thread, byThread);
+    }
+    const previousGeneration = byThread.get(panel);
+    const actualGeneration = bindingGeneration(thread);
+    if (
+      previousGeneration === undefined ||
+      actualGeneration > previousGeneration
+    )
+      byThread.set(panel, actualGeneration);
     if (lease > activeLease(thread)) {
       activePanel.set(thread, panel);
       confirmedLease.set(thread, lease);
@@ -221,8 +252,38 @@ export function createBoards(
       boards: projectRows(p, thread, lease),
     };
   }
+  function closePanel(thread: string, panel: string) {
+    const entry = registerPanel(thread, panel);
+    if (!entry.closed) {
+      entry.closedAt = Date.now();
+      if (activePanel.get(thread) === panel) {
+        entry.closedOrder = ++order;
+        latest.set(thread, entry.closedOrder);
+      }
+    }
+    entry.closed = true;
+    if (activePanel.get(thread) !== panel) return null;
+    let nextPanel: string | undefined;
+    let nextLease = 0;
+    for (const [id, state] of panels.get(thread) ?? []) {
+      if (state.closed || !state.confirmed || state.lease <= nextLease)
+        continue;
+      nextPanel = id;
+      nextLease = state.lease;
+    }
+    if (nextPanel) {
+      activePanel.set(thread, nextPanel);
+      confirmedLease.set(thread, nextLease);
+    } else {
+      activePanel.delete(thread);
+      confirmedLease.delete(thread);
+    }
+    return null;
+  }
   function noteGeneration(thread: string, panel: string, generation?: number) {
-    if (activePanel.get(thread) !== panel || generation === undefined) return;
+    const entry = panelEntry(thread, panel);
+    if (!entry || entry.closed || !entry.confirmed || generation === undefined)
+      return;
     let byThread = generations.get(thread);
     if (!byThread) {
       byThread = new Map();
@@ -233,12 +294,25 @@ export function createBoards(
     byThread.set(panel, generation);
     latest.set(thread, ++order);
   }
-  function beginAttempt(thread: string, panel?: string, generation?: number) {
+  function beginAttempt(
+    thread: string,
+    panel?: string,
+    generation?: number,
+    startedAt?: number,
+  ) {
     let lease: number | undefined;
+    let closedOrder: number | undefined;
     if (panel) {
-      lease = registerPanel(thread, panel);
-      if (activePanel.get(thread) !== panel)
+      const entry = registerPanel(thread, panel);
+      lease = entry.lease;
+      const preClose =
+        startedAt !== undefined &&
+        entry.closedAt !== undefined &&
+        startedAt <= entry.closedAt &&
+        entry.closedOrder !== undefined;
+      if ((entry.closed && !preClose) || !entry.confirmed)
         return { lease, ticket: undefined };
+      if (entry.closed) closedOrder = entry.closedOrder;
     }
     const key = panel ?? "";
     let byThread = generations.get(thread);
@@ -254,17 +328,13 @@ export function createBoards(
     )
       return { lease, ticket: undefined };
     if (generation !== undefined) byThread.set(key, generation);
+    if (closedOrder !== undefined) return { lease, ticket: closedOrder };
     const ticket = ++order;
     latest.set(thread, ticket);
     return { lease, ticket };
   }
-  function currentAttempt(
-    thread: string,
-    ticket: number | undefined,
-    panel?: string,
-  ) {
+  function currentAttempt(thread: string, ticket: number | undefined) {
     if (ticket === undefined || latest.get(thread) !== ticket) return false;
-    if (panel && activePanel.get(thread) !== panel) return false;
     return true;
   }
   const activeSwitches = new Map<string, Map<string, number>>();
@@ -292,19 +362,22 @@ export function createBoards(
     for (const count of byThread.values()) if (count > 0) return true;
     return false;
   }
-  function readPlace(board: string): PlaceState {
+  function readPlace(board: string): PlaceState | null {
     const raw = db
       .prepare<[string], { place: string }>(
         "SELECT place FROM board_places WHERE board=?",
       )
       .get(board);
-    if (!raw) return { boardId: board, path: [], view: null, at: 0 };
+    if (!raw) return null;
+    let parsed: unknown;
     try {
-      const parsed = placeInput.parse(JSON.parse(raw.place));
-      return { boardId: board, ...parsed };
+      parsed = JSON.parse(raw.place);
     } catch {
-      return { boardId: board, path: [], view: null, at: 0 };
+      throw Error("Saved map place is invalid.");
     }
+    const result = placeInput.safeParse(parsed);
+    if (!result.success) throw Error("Saved map place is invalid.");
+    return { boardId: board, ...result.data };
   }
   async function place(thread: string, board: string) {
     await authorize(thread, board);
@@ -315,7 +388,7 @@ export function createBoards(
     return db.transaction(() => {
       assertAlive(board);
       const existing = readPlace(board);
-      if (existing.at > input.at) return existing;
+      if (existing && existing.at > input.at) return existing;
       const next = { boardId: board, ...input };
       db.prepare(
         "INSERT OR REPLACE INTO board_places(board,place) VALUES(?,?)",
@@ -436,26 +509,44 @@ export function createBoards(
       );
     return board;
   }
-  function bind(thread: string, board: string, p: string, generation?: number) {
+  function assertCanSwitch(thread: string, board: string) {
+    const current = selected(thread);
+    if (!current || current === board) return;
+    if (recordingPanel(current, thread))
+      throw Error("Stop the recording before switching maps.");
+  }
+  function bind(
+    thread: string,
+    board: string,
+    p: string,
+    generation?: number,
+    live = false,
+  ) {
     const existing = db
       .prepare<[string], { board: string; generation: number }>(
         "SELECT board,generation FROM board_bindings WHERE thread=?",
       )
       .get(thread);
-    if (
-      generation !== undefined &&
-      existing &&
-      (generation < existing.generation ||
-        (generation === existing.generation && existing.board !== board))
-    )
-      return false;
+    let next = generation ?? existing?.generation ?? 0;
+    if (generation !== undefined && existing) {
+      if (live) {
+        next = Math.max(generation, existing.generation);
+        if (existing.board !== board)
+          next = Math.max(next, existing.generation + 1);
+      } else if (
+        generation < existing.generation ||
+        (generation === existing.generation && existing.board !== board)
+      )
+        return false;
+    }
     db.prepare(
       `INSERT INTO board_bindings(thread,board,project,generation)
        VALUES(?,?,?,?)
        ON CONFLICT(thread) DO UPDATE SET
          board=excluded.board, project=excluded.project,
          generation=excluded.generation`,
-    ).run(thread, board, p, generation ?? existing?.generation ?? 0);
+    ).run(thread, board, p, next);
+    bb.realtime.publish("board:" + thread, null);
     return true;
   }
   function projectRows(p: string, selectedThread: string, lease = 0) {
@@ -475,7 +566,7 @@ export function createBoards(
     return projectRows(p, selectedThread, lease);
   }
   async function list(thread: string, panel?: string) {
-    const lease = panel ? registerPanel(thread, panel) : undefined;
+    const lease = panel ? registerPanel(thread, panel).lease : undefined;
     await chain;
     const p = await project(thread);
     return projectRows(p, thread, lease ?? activeLease(thread));
@@ -485,7 +576,7 @@ export function createBoards(
     panel: string,
     generation?: number,
   ) {
-    const lease = registerPanel(thread, panel);
+    const lease = registerPanel(thread, panel).lease;
     noteGeneration(thread, panel, generation);
     await chain;
     const p = await project(thread);
@@ -503,19 +594,26 @@ export function createBoards(
     generation?: number,
     request?: PanelRequest,
   ) {
-    const { lease, ticket } = beginAttempt(thread, request?.panel, generation);
+    const { lease, ticket } = beginAttempt(
+      thread,
+      request?.panel,
+      generation,
+      request?.startedAt,
+    );
     beginSwitch(thread, request?.panel);
     try {
       await chain;
       const p = await project(thread);
-      if (!currentAttempt(thread, ticket, request?.panel))
+      if (!currentAttempt(thread, ticket))
         throw Error("Map selection is stale.");
+      assertCanSwitch(thread, "");
       const existing = db
         .prepare<[string], { generation: number }>(
           "SELECT generation FROM board_bindings WHERE thread=?",
         )
         .get(thread);
       if (
+        !request?.panel &&
         generation !== undefined &&
         existing &&
         generation <= existing.generation
@@ -527,7 +625,9 @@ export function createBoards(
       db.prepare(
         "INSERT INTO boards(id,project,name,archived,created,last_activity) VALUES(?,?,?,0,?,?)",
       ).run(id, p, title, now, now);
-      bind(thread, id, p, generation);
+      bind(thread, id, p, generation, !!request?.panel);
+      if (request?.panel && panelEntry(thread, request.panel)?.closed)
+        latest.set(thread, ++order);
       publish(p);
       return info(
         id,
@@ -545,16 +645,28 @@ export function createBoards(
     generation?: number,
     request?: PanelRequest,
   ) {
-    const { lease, ticket } = beginAttempt(thread, request?.panel, generation);
+    const { lease, ticket } = beginAttempt(
+      thread,
+      request?.panel,
+      generation,
+      request?.startedAt,
+    );
     beginSwitch(thread, request?.panel);
     try {
       await chain;
       const p = await project(thread);
       const r = row(board);
       if (!r || r.project !== p) throw Error("Map unavailable.");
-      if (currentAttempt(thread, ticket, request?.panel)) {
-        const applied = bind(thread, board, p, generation);
-        if (applied) publish(p);
+      if (currentAttempt(thread, ticket)) {
+        assertCanSwitch(thread, board);
+      }
+      if (currentAttempt(thread, ticket)) {
+        const applied = bind(thread, board, p, generation, !!request?.panel);
+        if (applied) {
+          if (request?.panel && panelEntry(thread, request.panel)?.closed)
+            latest.set(thread, ++order);
+          publish(p);
+        }
       }
       return info(
         board,
@@ -698,6 +810,12 @@ export function createBoards(
     listProject,
     panelState,
     confirmPanel,
+    closePanel,
+    setRecordingPanel(
+      fn: (board: string, thread?: string) => string | undefined,
+    ) {
+      recordingPanel = fn;
+    },
     create,
     open,
     rename,

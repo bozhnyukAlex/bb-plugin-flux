@@ -579,13 +579,13 @@ function Memory({
     }
     return body;
   }
-  async function read(h: Heading, head: Heading = h) {
+  async function read(h: Heading, head?: Heading) {
     const body = await readBody(h.id);
     confirm(false);
     change({
       title: h.title,
       source: h.source,
-      previous: head.id,
+      previous: head?.id ?? h.head ?? h.id,
       targets: h.targets,
       body,
     });

@@ -88,10 +88,7 @@ test("place is saved per map outside scene history and ignores older panel write
   try {
     const A = await createMap(h, "t1", "Authorization");
     const B = await createMap(h, "t2", "Checkout");
-    const initial = placeState.parse(
-      await rpc("place", { thread: "t1", board: A.id }),
-    );
-    expect(initial).toEqual({ boardId: A.id, path: [], view: null, at: 0 });
+    expect(await rpc("place", { thread: "t1", board: A.id })).toBeNull();
     const saved = placeState.parse(
       await rpc("savePlace", {
         thread: "t1",
@@ -139,9 +136,7 @@ test("place is saved per map outside scene history and ignores older panel write
     expect(scene.rev).toBe(0);
     expect(await rpc("changes", { thread: "t1", board: A.id })).toEqual([]);
     // Each map has its own place and foreign projects cannot read it.
-    expect(
-      placeState.parse(await rpc("place", { thread: "t2", board: B.id })),
-    ).toMatchObject({ boardId: B.id, path: [], at: 0 });
+    expect(await rpc("place", { thread: "t2", board: B.id })).toBeNull();
     await expect(
       rpc("place", { thread: "other", board: A.id }),
     ).rejects.toThrow(/unavailable/);
@@ -576,7 +571,7 @@ test("restoring a saved nested level falls back safely when the level was remove
   expect(restored.fellBack).toBe(false);
   expect(restored.level.id).toBe("router");
   expect(restored.level.back?.id).toBe("api");
-  expect(restored.level.view).toEqual(saved.view);
+  expect(restored.level.place).toEqual(saved.view);
   expect(levelValid(scene, restored.level)).toBe(true);
   // Missing saved level returns the nearest existing ancestor without the old camera.
   const fallback = restoreLevel(scene, {
@@ -585,7 +580,7 @@ test("restoring a saved nested level falls back safely when the level was remove
   });
   expect(fallback.fellBack).toBe(true);
   expect(fallback.level.id).toBe("api");
-  expect(fallback.level.view).toBeUndefined();
+  expect(fallback.level.place).toBeUndefined();
   expect(levelValid(scene, fallback.level)).toBe(true);
   const root = restoreLevel(scene, {
     path: ["removed"],
@@ -603,10 +598,226 @@ test("restoring a saved nested level falls back safely when the level was remove
   const live: Level = {
     id: "router",
     back: { id: "api" },
-    view: saved.view,
+    place: saved.view,
   };
   expect(levelValid(removedChild, live)).toBe(false);
   const safe = fallbackLevel(removedChild, live);
   expect(safe.id).toBe("api");
   expect(levelValid(removedChild, safe)).toBe(true);
+});
+
+test("place schema accepts long IDs and deep levels and corrupted rows fail without overwrite", async () => {
+  const { h, rpc, bb } = setup({ t1: "p1" });
+  try {
+    const A = await createMap(h, "t1", "A");
+    const longId = "n" + "a".repeat(240);
+    const depth = 70;
+    const path = Array.from({ length: depth }, (_, i) => "d" + i);
+    const nodes = [
+      {
+        id: path[0],
+        kind: "service" as const,
+        title: "Root",
+        color: "ice" as const,
+        x: 0,
+        y: 0,
+      },
+      ...Array.from({ length: depth - 1 }, (_, i) => ({
+        id: path[i + 1],
+        kind: "service" as const,
+        title: "Level " + (i + 1),
+        color: "ice" as const,
+        x: 0,
+        y: 0,
+        parent: path[i],
+      })),
+      {
+        id: longId,
+        kind: "service" as const,
+        title: "Deep leaf",
+        color: "mint" as const,
+        x: 0,
+        y: 0,
+        parent: path[depth - 1],
+      },
+    ];
+    const scene = board.parse(
+      await rpc("patch", {
+        thread: "t1",
+        board: A.id,
+        edit: { rev: 0, nodes },
+      }),
+    );
+    const restored = restoreLevel(scene, {
+      path,
+      view: { x: 0, y: 0, k: 1 },
+    });
+    expect(restored.fellBack).toBe(false);
+    expect(restored.level.id).toBe(path[depth - 1]);
+    const saved = placeState.parse(
+      await rpc("savePlace", {
+        thread: "t1",
+        board: A.id,
+        place: {
+          path: [...path, longId],
+          view: { x: 5, y: 6, k: 1.5 },
+          at: 10,
+        },
+      }),
+    );
+    expect(saved.path).toHaveLength(depth + 1);
+    expect(saved.path.at(-1)).toBe(longId);
+    expect(await rpc("place", { thread: "t1", board: A.id })).toEqual(saved);
+    const db = bb.storage.database();
+    db.prepare("UPDATE board_places SET place=? WHERE board=?").run(
+      "{broken",
+      A.id,
+    );
+    await expect(rpc("place", { thread: "t1", board: A.id })).rejects.toThrow(
+      /invalid/i,
+    );
+    await expect(
+      rpc("savePlace", {
+        thread: "t1",
+        board: A.id,
+        place: { path: [], view: null, at: 99 },
+      }),
+    ).rejects.toThrow(/invalid/i);
+    expect(
+      db.prepare("SELECT place FROM board_places WHERE board=?").get(A.id),
+    ).toEqual({ place: "{broken" });
+    db.prepare("UPDATE board_places SET place=? WHERE board=?").run(
+      JSON.stringify({ path: [1], view: null, at: 1 }),
+      A.id,
+    );
+    await expect(rpc("place", { thread: "t1", board: A.id })).rejects.toThrow(
+      /invalid/i,
+    );
+    expect(
+      db.prepare("SELECT place FROM board_places WHERE board=?").get(A.id),
+    ).toEqual({
+      place: JSON.stringify({ path: [1], view: null, at: 1 }),
+    });
+  } finally {
+    await h.lifecycle.dispose();
+  }
+});
+
+test("a user material revision keeps the completed task and its published result accessible", async () => {
+  const host = setup({ t1: "p1" });
+  const initial = host.h;
+  try {
+    let rpc = host.rpc;
+    const A = await createMap(initial, "t1", "A");
+    const run = (await rpc("tasks", {
+      thread: "t1",
+      board: A.id,
+      request: "publish-result",
+      command: { action: "start", prompt: "Publish", targets: [] },
+    })) as { run: string };
+    await vi.waitFor(async () => {
+      const w = workspace.parse(
+        await rpc("workspace", { thread: "t1", board: A.id }),
+      );
+      expect(w.tasks.some((t) => t.run === run.run && t.bound)).toBe(true);
+    });
+    const worker = host.workers[0].id;
+    const published = JSON.parse(
+      String(
+        await initial.behavior.callAgentTool(
+          "flux_publish",
+          {
+            run: run.run,
+            boardId: A.id,
+            final: true,
+            entry: {
+              title: "Published result",
+              body: "original result body",
+              source: "synthetic",
+              targets: [],
+            },
+          },
+          { threadId: worker, projectId: "p1" },
+        ),
+      ),
+    ) as { id: string };
+    const before = workspace.parse(
+      await rpc("workspace", { thread: "t1", board: A.id }),
+    );
+    expect(before.tasks[0]).toMatchObject({
+      outcome: "complete",
+      materialId: published.id,
+      initiator: "t1",
+    });
+    const revision = (await rpc("remember", {
+      thread: "t1",
+      board: A.id,
+      entry: {
+        title: "User revision",
+        body: "edited by user",
+        source: "local",
+        targets: [],
+        previous: published.id,
+      },
+    })) as { id: string };
+    const after = workspace.parse(
+      await rpc("workspace", { thread: "t1", board: A.id }),
+    );
+    expect(after.tasks[0]).toMatchObject({
+      outcome: "complete",
+      materialId: published.id,
+      initiator: "t1",
+    });
+    expect(after.materials.find((m) => m.id === published.id)).toMatchObject({
+      title: "Published result",
+      run: run.run,
+      final: true,
+      head: revision.id,
+      versions: 2,
+    });
+    expect(after.materials.find((m) => m.id === revision.id)).toMatchObject({
+      title: "User revision",
+      head: revision.id,
+      versions: 2,
+    });
+    expect(
+      (
+        (await rpc("memory", {
+          thread: "t1",
+          board: A.id,
+          command: { action: "read", id: published.id },
+        })) as { body: string }
+      ).body,
+    ).toBe("original result body");
+    const reloaded = await initial.lifecycle.reload(plugin);
+    rpc = reloaded.harness.behavior.callRpc;
+    const restarted = workspace.parse(
+      await rpc("workspace", { thread: "t1", board: A.id }),
+    );
+    expect(restarted.tasks[0]).toMatchObject({
+      outcome: "complete",
+      materialId: published.id,
+      initiator: "t1",
+    });
+    expect(
+      restarted.materials.some(
+        (m) =>
+          m.id === published.id &&
+          m.title === "Published result" &&
+          m.final === true &&
+          m.run === run.run,
+      ),
+    ).toBe(true);
+    expect(
+      (
+        (await rpc("memory", {
+          thread: "t1",
+          board: A.id,
+          command: { action: "read", id: published.id },
+        })) as { body: string }
+      ).body,
+    ).toBe("original result body");
+  } finally {
+    await initial.lifecycle.dispose();
+  }
 });

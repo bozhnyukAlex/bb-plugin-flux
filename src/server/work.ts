@@ -43,6 +43,10 @@ export const workContract = {
     }),
     output: panelSnapshot,
   },
+  closePanel: {
+    input: z.strictObject({ thread, panel: z.uuid() }),
+    output: z.null(),
+  },
   boardState: {
     input: z.strictObject({
       thread,
@@ -58,6 +62,7 @@ export const workContract = {
       generation: z.number().int().nonnegative().optional(),
       panel: z.uuid().optional(),
       lease: z.number().int().nonnegative().optional(),
+      startedAt: z.number().int().nonnegative().optional(),
     }),
     output: boardInfo,
   },
@@ -68,6 +73,7 @@ export const workContract = {
       generation: z.number().int().nonnegative().optional(),
       panel: z.uuid().optional(),
       lease: z.number().int().nonnegative().optional(),
+      startedAt: z.number().int().nonnegative().optional(),
     }),
     output: boardInfo,
   },
@@ -103,7 +109,7 @@ export const workContract = {
   },
   place: {
     input: z.strictObject({ thread, board: thread }),
-    output: placeState,
+    output: placeState.nullable(),
   },
   savePlace: {
     input: z.strictObject({ thread, board: thread, place: placeInput }),
@@ -163,6 +169,9 @@ export function createWork(
     [string],
     { id: string; previous: string | null }
   >("SELECT id,previous FROM materials WHERE board=?");
+  const runMaterials = db.prepare<[string, string], { header: string }>(
+    "SELECT header FROM materials WHERE board=? AND json_extract(header,'$.run')=? ORDER BY rowid DESC",
+  );
   function headingOf(row: {
     header: string;
     previous: string | null;
@@ -170,28 +179,38 @@ export function createWork(
     const header = JSON.parse(row.header) as Heading;
     return row.previous ? { ...header, previous: row.previous } : header;
   }
-  function versionCounts(board: string) {
+  function versionInfo(board: string) {
     const links = versionLinks.all(board);
-    const previous = new Map(links.map((r) => [r.id, r.previous]));
-    const counts = new Map<string, number>();
-    for (const { id } of links) {
-      let count = 1;
-      let at = previous.get(id);
-      const seen = new Set([id]);
-      while (at && !seen.has(at)) {
-        count++;
-        seen.add(at);
-        at = previous.get(at);
-      }
-      counts.set(id, count);
+    const ids = new Set(links.map((r) => r.id));
+    const next = new Map<string, string>();
+    const roots: string[] = [];
+    for (const { id, previous } of links) {
+      if (previous && ids.has(previous)) next.set(previous, id);
+      else roots.push(id);
     }
-    return counts;
+    const counts = new Map<string, number>();
+    const heads = new Map<string, string>();
+    for (const root of roots) {
+      const chain: string[] = [];
+      for (let at: string | undefined = root; at; at = next.get(at)) {
+        chain.push(at);
+        if (chain.length > ids.size) break;
+      }
+      const total = chain.length;
+      const head = chain.at(-1)!;
+      for (const id of chain) {
+        counts.set(id, total);
+        heads.set(id, head);
+      }
+    }
+    return { counts, heads };
   }
   function withVersions(board: string, headings: Heading[]) {
-    const counts = versionCounts(board);
+    const { counts, heads } = versionInfo(board);
     return headings.map((h) => {
       const versions = counts.get(h.id);
-      return versions ? { ...h, versions } : h;
+      const head = heads.get(h.id);
+      return versions ? { ...h, versions, ...(head ? { head } : {}) } : h;
     });
   }
   function list(board: string) {
@@ -327,8 +346,11 @@ export function createWork(
       const row = read(board, id),
         stored = versionRow.get(board, id),
         header: Heading = stored ? headingOf(stored) : JSON.parse(row.header);
-      const count = versionCounts(board).get(id);
+      const info = versionInfo(board);
+      const count = info.counts.get(id);
+      const head = info.heads.get(id);
       if (count) header.versions = count;
+      if (head) header.head = head;
       // Page long tool results without truncating the stored material.
       const end = offset + 12000;
       log(board, "memory.read", {
@@ -440,13 +462,25 @@ export function createWork(
       tasks.push(...result.map((t) => jobs.detail(board, t)));
     }
     const materials = list(board);
+    const published = new Map<string, Heading>();
     for (const task of tasks) {
       if (!task.run) continue;
-      const latest = materials.find((m) => m.run === task.run);
-      if (latest) task.materialId = latest.id;
+      const row = runMaterials.get(board, task.run);
+      const latest = row ? (JSON.parse(row.header) as Heading) : undefined;
+      if (latest) {
+        task.materialId = latest.id;
+        if (!materials.some((m) => m.id === latest.id))
+          published.set(latest.id, latest);
+      }
       if (task.outcome === "complete" && !latest?.final)
         task.outcome = "result unavailable";
     }
+    if (published.size)
+      materials.push(
+        ...withVersions(board, [...materials, ...published.values()]).slice(
+          materials.length,
+        ),
+      );
     return { tasks, materials };
   }
   return {
@@ -478,6 +512,11 @@ export function createWork(
         lease,
       }: z.infer<typeof workContract.confirmPanel.input>) =>
         boards.confirmPanel(thread, panel, lease),
+      closePanel: ({
+        thread,
+        panel,
+      }: z.infer<typeof workContract.closePanel.input>) =>
+        boards.closePanel(thread, panel),
       boardState: ({
         thread,
         panel,
@@ -490,16 +529,22 @@ export function createWork(
         generation,
         panel,
         lease,
+        startedAt,
       }: z.infer<typeof workContract.openBoard.input>) =>
-        boards.open(thread, board, generation, { panel, lease }),
+        boards.open(thread, board, generation, { panel, lease, startedAt }),
       createBoard: ({
         thread,
         name,
         generation,
         panel,
         lease,
+        startedAt,
       }: z.infer<typeof workContract.createBoard.input>) =>
-        boards.create(thread, name, generation, { panel, lease }),
+        boards.create(thread, name, generation, {
+          panel,
+          lease,
+          startedAt,
+        }),
       renameBoard: ({
         thread,
         board,

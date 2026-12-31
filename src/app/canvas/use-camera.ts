@@ -7,13 +7,15 @@ import {
 } from "react";
 
 import type { Routes } from "../../shared/layout/routing";
+import type { PlaceView } from "../../shared/place";
 import type { Item } from "../../shared/scene";
 import { type Camera, fit, type Point, zoom } from "./geometry";
+import { cameraFromPlace, placeFromCamera } from "./place";
 
 export type Level = {
   id?: string;
   back?: Level;
-  view?: Camera | null;
+  place?: PlaceView | null;
   origin?: Point;
   direction?: "in" | "out";
   changedAt?: number;
@@ -23,7 +25,7 @@ type CameraOptions = {
   svg: RefObject<SVGSVGElement | null>;
   level: Level;
   navigate: (to: Level, explicit?: boolean) => void;
-  onPlace?: (view: Camera | null) => void;
+  onPlace?: (view: PlaceView | null) => void;
   fitRequest: number;
   visible: Item[];
   counts: ReadonlyMap<string, number>;
@@ -45,14 +47,25 @@ export function useCamera({
   roomForNotes,
 }: CameraOptions) {
   const [size, resize] = useState({ width: 1, height: 1 });
-  const [view, setViewState] = useState<Camera | null>(level.view ?? null);
-  const viewRef = useRef<Camera | null>(level.view ?? null);
+  const sizeRef = useRef(size);
+  const [view, setViewState] = useState<Camera | null>(null);
+  const viewRef = useRef<Camera | null>(null);
   const onPlaceRef = useRef(onPlace);
   onPlaceRef.current = onPlace;
   const setView = useCallback((next: Camera | null) => {
     viewRef.current = next;
     setViewState(next);
   }, []);
+  const placeApplied = useRef(false);
+  const emitPlace = useCallback((next: Camera | null) => {
+    onPlaceRef.current?.(placeFromCamera(next, sizeRef.current));
+  }, []);
+  useEffect(() => {
+    if (placeApplied.current || !level.place) return;
+    if (size.width <= 1 && size.height <= 1) return;
+    placeApplied.current = true;
+    setView(cameraFromPlace(level.place, size));
+  }, [level.place, setView, size]);
   const [lastFit, setLastFit] = useState(fitRequest);
   if (fitRequest !== lastFit) {
     setLastFit(fitRequest);
@@ -96,7 +109,19 @@ export function useCamera({
     if (!el) return;
     const observer = new ResizeObserver(([entry]) => {
       const { width, height } = entry.contentRect;
-      if (width > 0 && height > 0) resize({ width, height });
+      if (width <= 0 || height <= 0) return;
+      const previous = sizeRef.current;
+      if (previous.width > 1 && previous.height > 1 && viewRef.current) {
+        const shifted = {
+          ...viewRef.current,
+          x: viewRef.current.x + (width - previous.width) / 2,
+          y: viewRef.current.y + (height - previous.height) / 2,
+        };
+        viewRef.current = shifted;
+        setViewState(shifted);
+      }
+      sizeRef.current = { width, height };
+      resize({ width, height });
     });
     observer.observe(el);
     const fullscreen = () => setView(null);
@@ -107,13 +132,18 @@ export function useCamera({
     };
   }, [svg, setView]);
 
-  function enter(n: Item, previous: Camera | null = view, explicit = true) {
+  function enter(n: Item, previous?: Camera | null, explicit = true) {
     if (!counts.has(n.id)) return;
     const origin = { x: cam.x + n.x * cam.k, y: cam.y + n.y * cam.k };
+    const prior = previous === undefined ? viewRef.current : previous;
     navigate(
       {
         id: n.id,
-        back: { id: level.id, back: level.back, view: previous },
+        back: {
+          id: level.id,
+          back: level.back,
+          place: placeFromCamera(prior, sizeRef.current),
+        },
         origin,
       },
       explicit,
@@ -138,7 +168,7 @@ export function useCamera({
       return;
     }
     setView(next);
-    if (explicit) onPlaceRef.current?.(next);
+    if (explicit) emitPlace(next);
   }
 
   function wheelZoom(factor: number, p: Point, target?: Item) {
@@ -166,9 +196,10 @@ export function useCamera({
     });
     target.x += inset;
     target.y += inset;
+    // Save the action time and target before an animation can finish later.
+    if (explicit) emitPlace(target);
     if (!animate || matchMedia("(prefers-reduced-motion: reduce)").matches) {
       setView(target);
-      if (explicit) onPlaceRef.current?.(target);
       return;
     }
     const start = performance.now();
@@ -180,11 +211,7 @@ export function useCamera({
         k: cam.k + (target.k - cam.k) * t,
       };
       setView(next);
-      if (t < 1) animation.current = requestAnimationFrame(move);
-      else {
-        animation.current = 0;
-        if (explicit) onPlaceRef.current?.(target);
-      }
+      animation.current = t < 1 ? requestAnimationFrame(move) : 0;
     }
     animation.current = requestAnimationFrame(move);
   }
@@ -205,18 +232,18 @@ export function useCamera({
     frame,
     cancelCamera,
     setView,
-    commitView: () => onPlaceRef.current?.(viewRef.current),
+    commitView: () => emitPlace(viewRef.current),
     enter,
     wheelZoom,
     step,
     focus: (node: Item) => {
       const next = fit([node], usable);
       setView(next);
-      onPlaceRef.current?.(next);
+      emitPlace(next);
     },
     fitAll: (explicit = true) => {
       setView(null);
-      if (explicit) onPlaceRef.current?.(null);
+      if (explicit) emitPlace(null);
     },
   };
 }
