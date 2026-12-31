@@ -83,6 +83,8 @@ export const workContract = {
     output: z.strictObject({
       status: z.enum(["unknown", "reserved", "applied", "failed"]),
       board: thread.optional(),
+      from: thread.optional(),
+      sourceGeneration: z.number().int().nonnegative().optional(),
       generation: z.number().int().nonnegative().optional(),
       archived: z.boolean().optional(),
       name: boardInfo.shape.name.optional(),

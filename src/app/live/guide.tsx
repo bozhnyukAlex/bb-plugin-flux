@@ -167,7 +167,7 @@ export function useGuide({
     if (!data) {
       channel.bind({
         key: boardId + ":unavailable",
-        context: { available: false, boardId },
+        context: { available: false, boardId, failed: false, generation },
         details: () => ({}),
         cancelCamera,
         pause: () => {},

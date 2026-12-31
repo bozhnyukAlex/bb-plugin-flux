@@ -1,4 +1,8 @@
-import { useRealtime, type useRpc } from "@get-bb/plugin-sdk/app";
+import {
+  useRealtime,
+  useRealtimeConnectionState,
+  type useRpc,
+} from "@get-bb/plugin-sdk/app";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { rpcContract } from "../../server";
@@ -62,11 +66,59 @@ export function usePanelBoards(
   // Only server-confirmed binding generations are exposed to the map view.
   const syncGeneration = useCallback((value: number | undefined) => {
     if (typeof value !== "number") return;
-    if (value > generationRef.current) generationRef.current = value;
-    setGeneration((current) => (value > current ? value : current));
+    generationRef.current = value;
+    setGeneration(value);
   }, []);
+  // Manual attempts whose completion was not confirmed by the server yet.
+  // Each record is kept until an explicit idempotent revocation succeeds.
+  const revocations = useRef(
+    new Map<
+      number,
+      { thread: string; panel: string; intent: number; ticket?: number }
+    >(),
+  );
+  const flushRef = useRef<Promise<void>>(Promise.resolve());
+  const flushRevocations = useCallback(async () => {
+    const run = flushRef.current
+      .catch(() => {})
+      .then(async () => {
+        for (const record of [...revocations.current.values()]) {
+          try {
+            await rpc.call("cancelBoardSwitch", {
+              thread: record.thread,
+              panel: record.panel,
+              generation: record.intent,
+            });
+            if (revocations.current.get(record.intent) === record)
+              revocations.current.delete(record.intent);
+          } catch (error) {
+            report(error);
+          }
+        }
+      });
+    flushRef.current = run.catch(() => {});
+    return run;
+  }, [report, rpc]);
+  const rememberRevocation = useCallback(
+    (intent: number, ticket?: number) => {
+      revocations.current.set(intent, {
+        thread: threadId,
+        panel,
+        intent,
+        ...(ticket === undefined ? {} : { ticket }),
+      });
+    },
+    [panel, threadId],
+  );
+  const connection = useRealtimeConnectionState();
+  useEffect(() => {
+    if (connection !== "connected") return;
+    if (!revocations.current.size) return;
+    void flushRevocations();
+  }, [connection, flushRevocations]);
   const refreshMaps = useCallback(
     async (intent?: number) => {
+      if (revocations.current.size) await flushRevocations();
       const request = requestRef.current;
       const state = ++stateRequest.current;
       const snapshot = await rpc.call("boardState", {
@@ -97,7 +149,7 @@ export function usePanelBoards(
       setBoard(confirmed.board);
       return confirmed.boards;
     },
-    [panel, rpc, threadId, syncGeneration],
+    [flushRevocations, panel, rpc, threadId, syncGeneration],
   );
   function beginSwitch() {
     switches.current++;
@@ -337,21 +389,25 @@ export function usePanelBoards(
     let reconciled: Promise<void> | undefined;
     let intent: number | undefined;
     let consumed = false;
+    let reservedTicket: number | null | undefined;
     let outcome: BoardSwitchResult = {
       ok: false,
       error: "Map switch failed.",
     };
     beginSwitch();
     try {
+      if (revocations.current.size) await flushRevocations();
       const reservation = await rpc.call("reserveBoardSwitch", {
         thread: threadId,
         panel,
         generation: attempt,
         ...(guard ? { guard } : {}),
       });
+      reservedTicket = reservation.ticket;
       if (!alive.current)
         return { ok: false, error: "The Flux panel is no longer visible." };
-      syncGeneration(reservation.generation);
+      if (requestRef.current === request)
+        syncGeneration(reservation.generation);
       if (reservation.ticket === null) {
         if (requestRef.current === request) await reconcileBoard(request);
         return {
@@ -426,16 +482,14 @@ export function usePanelBoards(
       return outcome;
     } finally {
       try {
-        // A sent RPC is not a consumed reservation: transport failure or an
-        // unknown outcome must release exactly this attempt.
-        if (!consumed)
-          await rpc
-            .call("cancelBoardSwitch", {
-              thread: threadId,
-              panel,
-              generation: attempt,
-            })
-            .catch(() => {});
+        // A sent RPC is not a consumed reservation: keep an unconfirmed
+        // completion until the server confirms the idempotent revocation.
+        if (!consumed && !outcome.ok && reservedTicket !== null) {
+          rememberRevocation(attempt, reservedTicket);
+          await flushRevocations();
+        } else if (consumed && !outcome.ok && reservedTicket !== null) {
+          // The handler ran; its own finally already released the ticket.
+        }
         if (alive.current && requestRef.current === request) {
           pending.current = null;
           currentKind.current = null;
@@ -466,17 +520,21 @@ export function usePanelBoards(
     pending.current = "new";
     let intent: number | undefined;
     let consumed = false;
+    let reservedTicket: number | null | undefined;
     beginSwitch();
     try {
+      if (revocations.current.size) await flushRevocations();
       const reservation = await rpc.call("reserveBoardSwitch", {
         thread: threadId,
         panel,
         generation: attempt,
       });
+      reservedTicket = reservation.ticket;
       if (!alive.current) return;
+      if (requestRef.current !== request) return;
       syncGeneration(reservation.generation);
       if (reservation.ticket === null) {
-        if (requestRef.current === request) await reconcileBoard(request);
+        await reconcileBoard(request);
         return;
       }
       const reserved = reservation.ticket;
@@ -515,16 +573,12 @@ export function usePanelBoards(
       return;
     } finally {
       try {
-        // Release a reservation whose Open/Create RPC was not confirmed by
-        // the server, without affecting a newer selection.
-        if (!consumed)
-          await rpc
-            .call("cancelBoardSwitch", {
-              thread: threadId,
-              panel,
-              generation: attempt,
-            })
-            .catch(() => {});
+        // Keep an unconfirmed manual completion until the server confirms its
+        // idempotent revocation; a newer attempt is never touched.
+        if (!consumed && reservedTicket !== null) {
+          rememberRevocation(attempt, reservedTicket);
+          await flushRevocations();
+        }
         if (alive.current && requestRef.current === request) {
           pending.current = null;
           currentKind.current = null;

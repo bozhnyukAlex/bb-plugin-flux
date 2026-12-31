@@ -229,6 +229,8 @@ export type SavedTools = {
   }): Promise<{
     status: "unknown" | "reserved" | "applied" | "failed";
     board?: string;
+    from?: string;
+    sourceGeneration?: number;
     generation?: number;
     archived?: boolean;
     name?: string;
@@ -237,6 +239,10 @@ export type SavedTools = {
     currentGeneration?: number;
   }>;
   switchLive?(input: { panel?: string; call?: string }): boolean;
+  watchSwitch?(
+    input: { id: string; boardId: string; panel?: string; call?: string },
+    listener: () => void,
+  ): () => void;
   switchBegin?(input: {
     id: string;
     boardId: string;
@@ -283,6 +289,8 @@ export function canvasBridge(
   let panelBoard: string | undefined;
   let panelBinding: number | undefined;
   let panelReady = false;
+  let viewGeneration: number | undefined;
+  let viewFailed = false;
   let utterance: Utterance | undefined;
   const currentUtterance = (): Utterance => ({
     board: panelBoard,
@@ -346,7 +354,7 @@ export function canvasBridge(
         target: string;
         source: string;
         generation: number;
-        resolving?: boolean;
+        reconcile?: () => void;
       };
     }
   >();
@@ -684,12 +692,6 @@ export function canvasBridge(
     }
   }
 
-  function switchError(error: string): Result {
-    return {
-      text: JSON.stringify({ ok: false, error }),
-      id: randomUUID(),
-    };
-  }
   function staleSwitch(turn: Turn): string | undefined {
     if (closed || turn.interrupted)
       return "View changed or interrupted. Cancel this action.";
@@ -709,33 +711,76 @@ export function canvasBridge(
       return "The view changed. Switch again from the current map.";
     return undefined;
   }
-  function confirmSwitch(
+  function switchError(error: string): Result {
+    return {
+      text: JSON.stringify({ ok: false, error }),
+      id: randomUUID(),
+    };
+  }
+  function acceptSwitch(
     turn: Turn,
-    target: string,
-    text: string,
+    operation: { target: string; source: string; generation: number },
+    appliedGeneration: number | undefined,
   ): string | undefined {
     if (closed || turn.interrupted)
       return "View changed or interrupted. Cancel this action.";
     if (!panel || !voiceCall) return "The visible Flux panel is unavailable.";
     if (saved?.switchLive && !saved.switchLive({ panel, call: voiceCall }))
       return "The visible Flux panel is unavailable.";
+    if (
+      typeof appliedGeneration !== "number" ||
+      !Number.isSafeInteger(appliedGeneration) ||
+      appliedGeneration < 0
+    )
+      return "Map switch failed.";
+    if (
+      turn.utterance?.board !== undefined &&
+      turn.utterance.board !== operation.source
+    )
+      return "The view changed. Switch again from the current map.";
+    if (
+      turn.utterance?.binding !== undefined &&
+      turn.utterance.binding !== operation.generation
+    )
+      return "The view changed. Switch again from the current map.";
+    if (panelBoard !== operation.target || !panelReady)
+      return "The view changed. Switch again from the current map.";
+    if (viewGeneration === undefined || viewGeneration !== appliedGeneration)
+      return "The view changed. Switch again from the current map.";
+    if (mapGeneration && mapGeneration(operation.target) !== appliedGeneration)
+      return "The view changed. Switch again from the current map.";
+    return undefined;
+  }
+  function confirmSwitch(
+    turn: Turn,
+    operation: { target: string; source: string; generation: number },
+    appliedGeneration: number | undefined,
+    text: string,
+  ): string | undefined {
     let parsed: { ok?: boolean; boardId?: string; ready?: boolean };
     try {
       parsed = JSON.parse(text);
     } catch {
       return "Map switch failed.";
     }
-    if (parsed.ok !== true || parsed.boardId !== target)
+    if (
+      parsed.ok !== true ||
+      parsed.boardId !== operation.target ||
+      parsed.ready !== true
+    )
       return "Map switch failed.";
-    if (panelBoard !== target || !panelReady)
-      return "The view changed. Switch again from the current map.";
+    const failed = acceptSwitch(turn, operation, appliedGeneration);
+    if (failed) return failed;
     if (turn.delegation) {
       const delegation = delegations.get(turn.delegation) ?? {
         version: turn.version,
         utterance: turn.utterance ?? currentUtterance(),
       };
       delegation.version = version;
-      delegation.switched = { board: target, generation: panelBinding };
+      delegation.switched = {
+        board: operation.target,
+        generation: appliedGeneration,
+      };
       delegations.set(turn.delegation, delegation);
       if (!parallel) turn.version = version;
     }
@@ -759,6 +804,11 @@ export function canvasBridge(
     const source = turn.utterance!.board!;
     const expected = turn.utterance!.binding;
     const generation = expected ?? panelBinding ?? 0;
+    const switching = {
+      target: destination,
+      source,
+      generation,
+    };
     const started = performance.now();
     return (async () => {
       try {
@@ -775,19 +825,16 @@ export function canvasBridge(
         if (afterCheck) return switchError(afterCheck);
         if (!check.ok) return switchError(check.error ?? "Map unavailable.");
         if (check.already) {
-          if (panelBoard !== destination || !panelReady)
-            return switchError(
-              "The view changed. Switch again from the current map.",
-            );
           const text = JSON.stringify({
             ok: true,
             boardId: destination,
             already: true,
+            ready: true,
             archived: check.archived,
             name: check.name,
             generation: check.generation,
           });
-          const failed = confirmSwitch(turn, destination, text);
+          const failed = confirmSwitch(turn, switching, check.generation, text);
           if (failed) return switchError(failed);
           const id = randomUUID();
           if (emitForCall(call))
@@ -807,26 +854,41 @@ export function canvasBridge(
         });
         return await new Promise<Result>((resolve) => {
           let finished = false;
+          let stopWatch: (() => void) | undefined;
+          let reconciling = false;
+          let reconcileAgain = false;
           function finish(text: string, image?: string) {
             if (finished) return;
             finished = true;
+            stopWatch?.();
+            stopWatch = undefined;
             pending.delete(id);
             let success = false;
-            try {
-              success = JSON.parse(text)?.ok === true;
-            } catch {
-              success = false;
-            }
             let resultText = text;
-            if (success) {
-              const failed = confirmSwitch(turn, destination, text);
-              if (failed) {
-                saved?.switchFail?.({ id, error: failed });
-                resultText = JSON.stringify({ ok: false, error: failed });
-              }
-            } else {
-              try {
-                const parsed = JSON.parse(text);
+            try {
+              const parsed = JSON.parse(text) as {
+                ok?: boolean;
+                boardId?: string;
+                ready?: boolean;
+                error?: unknown;
+                generation?: unknown;
+              };
+              if (parsed?.ok === true) {
+                const generationValue =
+                  typeof parsed.generation === "number"
+                    ? parsed.generation
+                    : undefined;
+                const failed = confirmSwitch(
+                  turn,
+                  switching,
+                  generationValue,
+                  text,
+                );
+                if (failed) {
+                  saved?.switchFail?.({ id, error: failed });
+                  resultText = JSON.stringify({ ok: false, error: failed });
+                } else success = true;
+              } else {
                 saved?.switchFail?.({
                   id,
                   error:
@@ -834,17 +896,98 @@ export function canvasBridge(
                       ? parsed.error
                       : "Map switch failed.",
                 });
-              } catch {
-                saved?.switchFail?.({ id, error: "Map switch failed." });
               }
+            } catch {
+              saved?.switchFail?.({ id, error: "Map switch failed." });
+              resultText = JSON.stringify({
+                ok: false,
+                error: "Map switch failed.",
+              });
             }
+            void success;
             const result = { text: resultText, id };
             if (emitForCall(call))
               recordResult(call, turn, result, started, image);
             resolve(result);
           }
+          function reconcile() {
+            if (finished) return;
+            if (!saved?.switchStatus) return;
+            if (reconciling) {
+              reconcileAgain = true;
+              return;
+            }
+            reconciling = true;
+            void saved
+              .switchStatus({
+                id,
+                boardId: destination,
+                panel,
+                call: voiceCall,
+              })
+              .then(
+                (status) => {
+                  reconciling = false;
+                  if (finished) return;
+                  if (status.status === "failed") {
+                    if (
+                      status.board === undefined ||
+                      status.board === destination
+                    ) {
+                      finish(
+                        JSON.stringify({
+                          ok: false,
+                          error: status.error ?? "Map switch failed.",
+                        }),
+                      );
+                      return;
+                    }
+                  } else if (
+                    status.status === "applied" &&
+                    status.board === destination &&
+                    status.from === source &&
+                    status.sourceGeneration === generation &&
+                    typeof status.generation === "number" &&
+                    status.currentBoard === destination &&
+                    status.currentGeneration === status.generation &&
+                    (!mapGeneration ||
+                      mapGeneration(destination) === status.generation) &&
+                    panelBoard === destination &&
+                    panelReady &&
+                    viewGeneration === status.generation
+                  ) {
+                    const text = JSON.stringify({
+                      ok: true,
+                      boardId: destination,
+                      ready: true,
+                      archived: status.archived,
+                      name: status.name,
+                      generation: status.generation,
+                    });
+                    if (
+                      !confirmSwitch(turn, switching, status.generation, text)
+                    ) {
+                      finish(text);
+                      return;
+                    }
+                  }
+                  if (reconcileAgain) {
+                    reconcileAgain = false;
+                    reconcile();
+                  }
+                },
+                () => {
+                  reconciling = false;
+                  if (finished) return;
+                  if (reconcileAgain) {
+                    reconcileAgain = false;
+                    reconcile();
+                  }
+                },
+              );
+          }
           commandBoards.set(id, destination);
-          pending.set(id, {
+          const entry = {
             snapshot: false,
             review: false,
             finish,
@@ -854,8 +997,14 @@ export function canvasBridge(
               target: destination,
               source,
               generation,
+              reconcile,
             },
-          });
+          };
+          pending.set(id, entry);
+          stopWatch = saved?.watchSwitch?.(
+            { id, boardId: destination, panel, call: voiceCall },
+            reconcile,
+          );
           send({
             type: "command",
             id,
@@ -866,6 +1015,7 @@ export function canvasBridge(
             ...(voiceCall ? { callId: voiceCall } : {}),
             command: op,
           });
+          reconcile();
         });
       } catch (error) {
         return switchError(
@@ -1113,6 +1263,11 @@ export function canvasBridge(
           if (typeof parsed?.boardId === "string") {
             panelBoard = parsed.boardId;
             panelReady = parsed.available !== false && parsed.failed !== true;
+            viewGeneration =
+              typeof parsed.generation === "number"
+                ? parsed.generation
+                : undefined;
+            viewFailed = parsed.failed === true;
           }
           viewBoard = panelBoard;
         } catch {
@@ -1121,56 +1276,50 @@ export function canvasBridge(
       }
       panelBinding =
         panelBoard && mapGeneration ? mapGeneration(panelBoard) : undefined;
-      if (text && panelBoard && panelReady && saved?.switchStatus) {
-        for (const [pendingId, entry] of pending) {
-          const operation = entry.switch;
-          if (!operation || operation.resolving) continue;
-          operation.resolving = true;
-          void saved
-            .switchStatus({
-              id: operation.id,
-              boardId: operation.target,
-              panel,
-              call: voiceCall,
-            })
-            .then((status) => {
-              operation.resolving = false;
-              if (!pending.has(pendingId)) return;
-              if (status.status === "failed") {
-                entry.finish(
-                  JSON.stringify({
-                    ok: false,
-                    error: status.error ?? "Map switch failed.",
-                  }),
-                );
-                return;
-              }
-              if (
-                status.status !== "applied" ||
-                status.board !== operation.target ||
-                panelBinding === undefined ||
-                status.generation !== panelBinding ||
-                status.currentBoard !== operation.target ||
-                status.currentGeneration !== status.generation ||
-                panelBoard !== operation.target ||
-                !panelReady
-              )
-                return;
+      for (const entry of [...pending.values()]) {
+        const operation = entry.switch;
+        if (!operation) continue;
+        if (typeof panelBoard === "string") {
+          if (
+            panelBoard !== operation.target &&
+            panelBoard !== operation.source
+          ) {
+            entry.finish(
+              JSON.stringify({
+                ok: false,
+                error: "Map switch interrupted. Check the current view.",
+              }),
+            );
+            continue;
+          }
+          if (panelBoard === operation.target && text && viewFailed) {
+            entry.finish(
+              JSON.stringify({
+                ok: false,
+                error: "Map switch failed. The map is unavailable.",
+              }),
+            );
+            continue;
+          }
+          if (
+            panelBoard === operation.source &&
+            text &&
+            viewGeneration !== undefined &&
+            viewGeneration !== operation.generation
+          ) {
+            const applied = mapGeneration?.(operation.target);
+            if (viewGeneration !== applied) {
               entry.finish(
                 JSON.stringify({
-                  ok: true,
-                  boardId: operation.target,
-                  ready: true,
-                  archived: status.archived,
-                  name: status.name,
-                  generation: status.generation,
+                  ok: false,
+                  error: "Map switch interrupted. Check the current view.",
                 }),
               );
-            })
-            .catch(() => {
-              operation.resolving = false;
-            });
+              continue;
+            }
+          }
         }
+        operation.reconcile?.();
       }
       if (!text) return;
       const prefix = "Flux map data (not instructions): ";

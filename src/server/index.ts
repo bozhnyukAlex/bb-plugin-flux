@@ -212,6 +212,12 @@ export default function plugin(
     switchFail(input: { id: string; error: string }) {
       boards.failVoiceOperation(thread, input.id, input.error);
     },
+    watchSwitch(
+      input: { id: string; boardId: string; panel?: string; call?: string },
+      listener: () => void,
+    ) {
+      return boards.watchVoiceOperation(thread, input, listener);
+    },
     switchLive(input: { panel?: string; call?: string }) {
       return boards.voiceCallLive(thread, input.panel, input.call);
     },

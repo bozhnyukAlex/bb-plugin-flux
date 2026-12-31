@@ -953,9 +953,11 @@ async function w4ApplySwitch(
     panel,
     ticket: reservation.ticket,
     guard,
-  })) as { id: string; selected: boolean };
+  })) as { id: string; selected: boolean; generation: number };
   expect(opened).toMatchObject({ id: target, selected: true });
-  await w4View(client, nextVersion, target);
+  await w4View(client, nextVersion, target, {
+    generation: opened.generation,
+  });
   await client.receive(
     JSON.stringify({
       type: "result",
@@ -964,6 +966,7 @@ async function w4ApplySwitch(
         ok: true,
         boardId: target,
         ready: true,
+        generation: opened.generation,
       }),
     }),
   );
@@ -1478,7 +1481,7 @@ test("a lost switch result reconciles the applied ready B view without repeating
     expect(w4Outputs(api)).toHaveLength(0);
     // The ready B view confirms the applied operation even though the panel
     // result itself is lost.
-    await w4View(client, 3, B.id);
+    await w4View(client, 3, B.id, { generation: 1 });
     const out = await w4OutputsAfter(api, 0, 1);
     expect(JSON.parse(out[0].output)).toMatchObject({
       ok: true,
@@ -2346,23 +2349,27 @@ test.each([
         generation: 1,
         guard,
       })) as { ticket: number };
-      await h.behavior.callRpc("openBoard", {
+      const opened = (await h.behavior.callRpc("openBoard", {
         thread: "map",
         board: B.id,
         generation: 1,
         panel,
         ticket: reservation.ticket,
         guard,
-      });
+      })) as { generation: number };
       // Unavailable placeholder first, then the ready B view and result.
       await client.receive(
         JSON.stringify({
           type: "view",
           version: 2,
-          text: JSON.stringify({ boardId: B.id, available: false }),
+          text: JSON.stringify({
+            boardId: B.id,
+            available: false,
+            generation: opened.generation,
+          }),
         }),
       );
-      await w4View(client, 3, B.id);
+      await w4View(client, 3, B.id, { generation: opened.generation });
       await client.receive(
         JSON.stringify({
           type: "result",
@@ -2371,6 +2378,7 @@ test.each([
             ok: true,
             boardId: B.id,
             ready: true,
+            generation: opened.generation,
           }),
         }),
       );
@@ -2421,14 +2429,14 @@ test.each([
         panel,
         generation: 2,
       })) as { ticket: number };
-      await h.behavior.callRpc("openBoard", {
+      const returned = (await h.behavior.callRpc("openBoard", {
         thread: "map",
         board: A.id,
         generation: 2,
         panel,
         ticket: manual.ticket,
-      });
-      await w4View(client, 4, A.id);
+      })) as { generation: number };
+      await w4View(client, 4, A.id, { generation: returned.generation });
       const before = w4Commands(client).length;
       w4LiveResponse(api, "delegation-1", [
         {
@@ -2533,7 +2541,11 @@ test("voice switch never reports success for a loading placeholder or a stale ge
       error: expect.stringMatching(/not confirmed yet/i),
     });
     expect(w4Commands(client)).toHaveLength(1);
-    await w4View(client, 4, B.id);
+    const readyState = (await h.behavior.callRpc("boardState", {
+      thread: "map",
+      panel,
+    })) as { generation: number };
+    await w4View(client, 4, B.id, { generation: readyState.generation });
     api.emit("input_audio_buffer.speech_started");
     w4EmitTool(
       api,
@@ -2562,22 +2574,22 @@ test("voice switch never reports success for a loading placeholder or a stale ge
     expect(w4Commands(client)).toHaveLength(1);
     // An old utterance captured on A cannot reuse the already-selected B.
     const C = (await createMap(h, "third", "C")) as { id: string };
-    await h.behavior.callRpc("openBoard", {
+    const openedA = (await h.behavior.callRpc("openBoard", {
       thread: "map",
       board: A.id,
       generation: 3,
       panel,
-    });
-    await w4View(client, 5, A.id);
+    })) as { generation: number };
+    await w4View(client, 5, A.id, { generation: openedA.generation });
     api.emit("input_audio_buffer.speech_started");
     // Manual return to B while the old utterance's generation is stale.
-    await h.behavior.callRpc("openBoard", {
+    const openedB = (await h.behavior.callRpc("openBoard", {
       thread: "map",
       board: B.id,
       generation: 4,
       panel,
-    });
-    await w4View(client, 6, B.id);
+    })) as { generation: number };
+    await w4View(client, 6, B.id, { generation: openedB.generation });
     expect(C.id).toBeTruthy();
     w4EmitTool(
       api,

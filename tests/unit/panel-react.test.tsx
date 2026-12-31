@@ -788,19 +788,7 @@ test("reopened panel keeps its local attempt separate from the server binding ge
     await rpc("openBoard", { thread: "t1", board: C.id, generation: 3 });
     hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
       if (method === "boardState" || method === "confirmPanel") {
-        const snapshot = (await rpc(method, input)) as {
-          generation: number;
-          boards: { generation: number }[];
-          lease: number;
-          board: string | null;
-        };
-        if (method === "boardState") return snapshot;
-        return {
-          ...snapshot,
-          generation: 0,
-          boards: snapshot.boards.map((item) => ({ ...item, generation: 0 })),
-          board: snapshot.board,
-        };
+        return rpc(method, input);
       }
       return rpc(method, input);
     });
@@ -818,8 +806,8 @@ test("reopened panel keeps its local attempt separate from the server binding ge
     }
     const view = await mount(createElement(App));
     await vi.waitFor(() => expect(state?.board).toBe(C.id));
-    // The older confirmed response does not seed the local attempt number.
-    expect(state?.generation).toBe(0);
+    // The confirmed binding generation is used, not the local attempt number.
+    expect(state?.generation).toBe(3);
     await act(async () => {
       await state!.switchBoard(B.id);
     });
@@ -13069,7 +13057,11 @@ async function realLiveHarness(options: {
   let trace: ReturnType<typeof useTrace> | undefined;
   let call: ReturnType<typeof useConversation> | undefined;
   const report = () => {};
+  const viewModes = new Map<string, "ready" | "loading" | "failed">();
+  let bumpView: (() => void) | undefined;
   function App({ visible }: { visible: boolean }) {
+    const [viewTick, setViewTick] = useState(0);
+    bumpView = () => setViewTick((tick) => tick + 1);
     const stopRef = useRef<() => Promise<void>>(async () => {});
     state = usePanelBoards(
       "t1",
@@ -13098,16 +13090,26 @@ async function realLiveHarness(options: {
     const generation = state?.generation;
     useEffect(() => {
       if (!canvas || !current) return;
+      const mode = viewModes.get(current) ?? "ready";
+      const context =
+        mode === "ready"
+          ? { boardId: current, generation, selected: null }
+          : {
+              available: false,
+              failed: mode === "failed",
+              boardId: current,
+              generation,
+            };
       canvas.bind({
-        key: current + ":real",
-        context: { boardId: current, generation, selected: null },
+        key: current + ":" + mode + ":" + generation,
+        context,
         details: () => ({}),
         run: () => ({}),
         cancelCamera: vi.fn(),
         pause: vi.fn(),
         progress: vi.fn(),
       });
-    }, [canvas, current, generation]);
+    }, [canvas, current, generation, viewTick]);
     return createElement("div", null, state.board ?? "");
   }
   const view = await mount(createElement(App, { visible: true }));
@@ -13336,6 +13338,10 @@ async function realLiveHarness(options: {
     waitOutput,
     forwardCommand,
     markForwarded: (id: string) => forwardedIds.add(id),
+    setView(board: string, mode: "ready" | "loading" | "failed") {
+      viewModes.set(board, mode);
+      bumpView?.();
+    },
   };
 }
 
@@ -14645,6 +14651,868 @@ test.each([
       expect(await h.rpc("boardFor", "t1")).toBe(h.C.id);
       await voiceSwitch(h.A.id, "afterOwnerFailure");
       expect(h.state().generation).toBe(2);
+      if (record) {
+        await act(async () => {
+          await h.trace().stopOwn();
+        });
+      }
+      await act(async () => {
+        h.call().stop();
+      });
+      await h.serverClient.close();
+      await h.view.cleanup();
+    } finally {
+      hoisted.rpc.call = original;
+      await h.host.harness.lifecycle.dispose();
+    }
+  },
+);
+
+test.each([
+  ["gpt-realtime-2.1", "canvas", false],
+  ["gpt-realtime-2.1", "agents", true],
+  ["gpt-live-1.2", "canvas", true],
+  ["gpt-live-1.2", "agents", false],
+] as const)(
+  "W4-06 lost negative switch results finish once without waiting for another view (%s, %s, record=%s)",
+  async (model, mode, record) => {
+    let holdGet = false;
+    let openActive = false;
+    let onEntered: () => void = () => {};
+    let getGate = Promise.resolve();
+    const sdk = {
+      get: async ({ threadId }: { threadId: string }) => {
+        if (threadId === "t1" && holdGet && openActive) {
+          holdGet = false;
+          openActive = false;
+          onEntered();
+          await getGate;
+        }
+        return makeThreadResponse({ id: threadId, projectId: "p1" });
+      },
+    };
+    function armGet() {
+      let enteredResolve!: () => void;
+      const entered = new Promise<void>((resolve) => {
+        enteredResolve = resolve;
+      });
+      let releaseResolve!: () => void;
+      getGate = new Promise<void>((resolve) => {
+        releaseResolve = resolve;
+      });
+      onEntered = enteredResolve;
+      holdGet = true;
+      openActive = false;
+      return { entered, release: () => releaseResolve() };
+    }
+    const h = await realLiveHarness({ model, mode, record, sdk });
+    const originalCall = hoisted.rpc.call;
+    hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
+      if (method === "openBoard") openActive = true;
+      return originalCall(method, input);
+    });
+    try {
+      await h.relayApp();
+      const live = model === "gpt-live-1.2";
+      const responseCreates = () =>
+        h.provider.sent.filter(
+          (text) => JSON.parse(text).type === "response.create",
+        ).length;
+      const commands = () =>
+        h
+          .serverMessages()
+          .filter(
+            (message) =>
+              message.type === "command" &&
+              message.command?.action === "switch",
+          );
+
+      // (1) Target deleted before commit: the negative result is never relayed.
+      const beforeDeleteResponses = responseCreates();
+      h.emit("input_audio_buffer.speech_started");
+      h.emitTool(
+        [
+          {
+            name: "canvas",
+            callId: "deleteTarget",
+            args: {
+              action: "switch",
+              boardId: h.D.id,
+              targets: [],
+              option: "",
+            },
+          },
+        ],
+        live,
+      );
+      await vi.waitFor(() => expect(commands()).toHaveLength(1));
+      const deleteCommand = commands().at(-1)!;
+      const deleteGate = armGet();
+      h.markForwarded(deleteCommand.id ?? "");
+      await act(async () => {
+        h.appSocket.onmessage?.({
+          data: JSON.stringify(deleteCommand),
+        });
+      });
+      await deleteGate.entered;
+      await h.rpc("deleteBoard", { thread: "t1", board: h.D.id });
+      deleteGate.release();
+      const deleted = await h.waitOutput("deleteTarget", 0);
+      expect(JSON.parse(deleted.output ?? "")).toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/unavailable|view changed/i),
+      });
+      expect(
+        h.outputs().filter((item) => item.call_id === "deleteTarget"),
+      ).toHaveLength(1);
+      expect(responseCreates()).toBe(beforeDeleteResponses + 1);
+      expect(await h.rpc("boardFor", "t1")).toBe(h.A.id);
+      expect(h.state().board).toBe(h.A.id);
+      expect(h.state().generation).toBe(0);
+      expect(commands()).toHaveLength(1);
+
+      // (2) The target commits, then its place fails: a lost negative result
+      // must still finish the wait once without rolling back the commit.
+      h.setView(h.B.id, "loading");
+      h.emit("input_audio_buffer.speech_started");
+      h.emitTool(
+        [
+          {
+            name: "canvas",
+            callId: "displayFailure",
+            args: {
+              action: "switch",
+              boardId: h.B.id,
+              targets: [],
+              option: "",
+            },
+          },
+        ],
+        live,
+      );
+      await h.forwardCommand((message) => message.command?.action === "switch");
+      await vi.waitFor(() => expect(h.state().board).toBe(h.B.id));
+      await vi.waitFor(() =>
+        expect(
+          h
+            .appMessages()
+            .some(
+              (message) =>
+                message.type === "view" &&
+                !!message.text?.includes(h.B.id) &&
+                !!message.text.includes('"available":false'),
+            ),
+        ).toBe(true),
+      );
+      await h.relayApp(false);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(
+        h.outputs().filter((item) => item.call_id === "displayFailure"),
+      ).toHaveLength(0);
+      h.setView(h.B.id, "failed");
+      await vi.waitFor(() =>
+        expect(
+          h
+            .appMessages()
+            .some(
+              (message) =>
+                message.type === "view" &&
+                !!message.text?.includes(h.B.id) &&
+                !!message.text.includes('"failed":true'),
+            ),
+        ).toBe(true),
+      );
+      await h.relayApp(false);
+      const failedView = await h.waitOutput("displayFailure", 0);
+      expect(JSON.parse(failedView.output ?? "")).toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/unavailable|view changed/i),
+      });
+      expect(
+        h.outputs().filter((item) => item.call_id === "displayFailure"),
+      ).toHaveLength(1);
+      // The committed binding is not rolled back by the display failure.
+      expect(await h.rpc("boardFor", "t1")).toBe(h.B.id);
+      expect(h.state().board).toBe(h.B.id);
+      expect(h.state().generation).toBe(1);
+
+      // A later command still works after the terminal view failure.
+      h.setView(h.B.id, "ready");
+      await vi.waitFor(() =>
+        expect(
+          h
+            .appMessages()
+            .some(
+              (message) =>
+                message.type === "view" &&
+                !!message.text?.includes(h.B.id) &&
+                !message.text.includes('"available":false'),
+            ),
+        ).toBe(true),
+      );
+      await h.relayApp(false);
+      h.emit("input_audio_buffer.speech_started");
+      h.emitTool(
+        [
+          {
+            name: "canvas",
+            callId: "afterDisplayFailure",
+            args: {
+              action: "switch",
+              boardId: h.C.id,
+              targets: [],
+              option: "",
+            },
+          },
+        ],
+        live,
+      );
+      await h.forwardCommand((message) => message.command?.action === "switch");
+      await vi.waitFor(() => expect(h.state().board).toBe(h.C.id));
+      await h.relayApp();
+      const afterDisplay = await h.waitOutput("afterDisplayFailure", 0);
+      expect(JSON.parse(afterDisplay.output ?? "")).toMatchObject({
+        ok: true,
+        boardId: h.C.id,
+      });
+      expect(await h.rpc("boardFor", "t1")).toBe(h.C.id);
+      expect(h.state().generation).toBe(2);
+
+      // (3) `already` requires a ready view and the matching generation.
+      const forwardedBefore = commands().length;
+      h.setView(h.C.id, "loading");
+      await vi.waitFor(() =>
+        expect(
+          h
+            .appMessages()
+            .some(
+              (message) =>
+                message.type === "view" &&
+                !!message.text?.includes(h.C.id) &&
+                !!message.text.includes('"available":false'),
+            ),
+        ).toBe(true),
+      );
+      await h.relayApp(false);
+      h.emit("input_audio_buffer.speech_started");
+      h.emitTool(
+        [
+          {
+            name: "canvas",
+            callId: "alreadyLoading",
+            args: {
+              action: "switch",
+              boardId: h.C.id,
+              targets: [],
+              option: "",
+            },
+          },
+        ],
+        live,
+      );
+      const loading = await h.waitOutput("alreadyLoading", 0);
+      expect(JSON.parse(loading.output ?? "")).toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/not confirmed yet/i),
+      });
+      expect(commands()).toHaveLength(forwardedBefore);
+      const beforeReadyView = h.appMessages().length;
+      h.setView(h.C.id, "ready");
+      await vi.waitFor(() =>
+        expect(
+          h
+            .appMessages()
+            .slice(beforeReadyView)
+            .some(
+              (message) =>
+                message.type === "view" &&
+                !!message.text?.includes(h.C.id) &&
+                !message.text.includes('"available":false'),
+            ),
+        ).toBe(true),
+      );
+      await h.relayApp(false);
+      h.emit("input_audio_buffer.speech_started");
+      h.emitTool(
+        [
+          {
+            name: "canvas",
+            callId: "alreadyReady",
+            args: {
+              action: "switch",
+              boardId: h.C.id,
+              targets: [],
+              option: "",
+            },
+          },
+        ],
+        live,
+      );
+      const already = await h.waitOutput("alreadyReady", 0);
+      expect(JSON.parse(already.output ?? "")).toMatchObject({
+        ok: true,
+        boardId: h.C.id,
+        already: true,
+      });
+      expect(commands()).toHaveLength(forwardedBefore);
+      expect(await h.rpc("boardFor", "t1")).toBe(h.C.id);
+      hoisted.rpc.call = originalCall;
+      if (record) {
+        await act(async () => {
+          await h.trace().stopOwn();
+        });
+      }
+      await act(async () => {
+        h.call().stop();
+      });
+      await h.serverClient.close();
+      await h.view.cleanup();
+    } finally {
+      await h.host.harness.lifecycle.dispose();
+    }
+  },
+);
+
+test.each([
+  ["gpt-realtime-2.1", "canvas", false],
+  ["gpt-realtime-2.1", "agents", true],
+  ["gpt-live-1.2", "canvas", true],
+  ["gpt-live-1.2", "agents", false],
+] as const)(
+  "W4-06 a late positive result from an older generation of the same map does not confirm (%s, %s, record=%s)",
+  async (model, mode, record) => {
+    const h = await realLiveHarness({ model, mode, record });
+    try {
+      await h.relayApp();
+      const live = model === "gpt-live-1.2";
+      h.emit("input_audio_buffer.speech_started");
+      h.emitTool(
+        [
+          {
+            name: "canvas",
+            callId: "lateOldResult",
+            args: {
+              action: "switch",
+              boardId: h.B.id,
+              targets: [],
+              option: "",
+            },
+          },
+        ],
+        live,
+      );
+      const command = await h.forwardCommand(
+        (message) => message.command?.action === "switch",
+      );
+      await vi.waitFor(() => expect(h.state().board).toBe(h.B.id));
+      // Keep the panel result unrelayed; open a newer generation of the same
+      // map through another panel.
+      const oldResult = h
+        .appMessages()
+        .find(
+          (message) =>
+            message.type === "result" &&
+            message.id === command.id &&
+            !!message.text?.includes('"ok":true'),
+        );
+      expect(oldResult).toBeDefined();
+      const otherPanel = crypto.randomUUID();
+      const snapshot = (await h.rpc("boardState", {
+        thread: "t1",
+        panel: otherPanel,
+      })) as { lease: number };
+      await h.rpc("confirmPanel", {
+        thread: "t1",
+        panel: otherPanel,
+        lease: snapshot.lease,
+      });
+      const toC = (await h.rpc("reserveBoardSwitch", {
+        thread: "t1",
+        panel: otherPanel,
+        generation: 1,
+      })) as { ticket: number };
+      await h.rpc("openBoard", {
+        thread: "t1",
+        board: h.C.id,
+        generation: 1,
+        panel: otherPanel,
+        ticket: toC.ticket,
+      });
+      const backB = (await h.rpc("reserveBoardSwitch", {
+        thread: "t1",
+        panel: otherPanel,
+        generation: 2,
+      })) as { ticket: number };
+      await h.rpc("openBoard", {
+        thread: "t1",
+        board: h.B.id,
+        generation: 2,
+        panel: otherPanel,
+        ticket: backB.ticket,
+      });
+      const current = (await h.rpc("boardState", {
+        thread: "t1",
+        panel: otherPanel,
+      })) as { board: string; generation: number };
+      expect(current).toMatchObject({ board: h.B.id, generation: 3 });
+      await h.serverClient.receive(JSON.stringify(oldResult));
+      const out = await h.waitOutput("lateOldResult", 0);
+      expect(JSON.parse(out.output ?? "")).toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/view changed|unavailable/i),
+      });
+      expect(
+        h.outputs().filter((item) => item.call_id === "lateOldResult"),
+      ).toHaveLength(1);
+      expect(await h.rpc("boardFor", "t1")).toBe(h.B.id);
+      if (record) {
+        await act(async () => {
+          await h.trace().stopOwn();
+        });
+      }
+      await act(async () => {
+        h.call().stop();
+      });
+      await h.serverClient.close();
+      await h.view.cleanup();
+    } finally {
+      await h.host.harness.lifecycle.dispose();
+    }
+  },
+);
+
+test.each([
+  ["gpt-realtime-2.1", "canvas", false],
+  ["gpt-realtime-2.1", "agents", true],
+  ["gpt-live-1.2", "canvas", true],
+  ["gpt-live-1.2", "agents", false],
+] as const)(
+  "W4-07 a confirmed move to a loading or failed map ends the earlier wait (%s, %s, record=%s)",
+  async (model, mode, record) => {
+    const h = await realLiveHarness({ model, mode, record });
+    try {
+      await h.relayApp();
+      const live = model === "gpt-live-1.2";
+      h.setView(h.B.id, "loading");
+      h.setView(h.C.id, "failed");
+      h.emit("input_audio_buffer.speech_started");
+      h.emitTool(
+        [
+          {
+            name: "canvas",
+            callId: "loadingB",
+            args: {
+              action: "switch",
+              boardId: h.B.id,
+              targets: [],
+              option: "",
+            },
+          },
+        ],
+        live,
+      );
+      await h.forwardCommand((message) => message.command?.action === "switch");
+      await vi.waitFor(() => expect(h.state().board).toBe(h.B.id));
+      expect(h.state().generation).toBe(1);
+      await vi.waitFor(() =>
+        expect(
+          h
+            .appMessages()
+            .some(
+              (message) =>
+                message.type === "view" &&
+                !!message.text?.includes(h.B.id) &&
+                !!message.text.includes('"available":false'),
+            ),
+        ).toBe(true),
+      );
+      await h.relayApp(false);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(
+        h.outputs().filter((item) => item.call_id === "loadingB"),
+      ).toHaveLength(0);
+      // A manual move to C, whose place fails, still ends the wait for B.
+      await act(async () => {
+        await h.state().switchBoard(h.C.id);
+      });
+      await vi.waitFor(() => expect(h.state().board).toBe(h.C.id));
+      expect(await h.rpc("boardFor", "t1")).toBe(h.C.id);
+      expect(h.state().generation).toBe(2);
+      await vi.waitFor(() =>
+        expect(
+          h
+            .appMessages()
+            .some(
+              (message) =>
+                message.type === "view" &&
+                !!message.text?.includes(h.C.id) &&
+                !!message.text.includes('"failed":true'),
+            ),
+        ).toBe(true),
+      );
+      await h.relayApp(false);
+      const failedB = await h.waitOutput("loadingB", 0);
+      expect(JSON.parse(failedB.output ?? "")).toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/interrupted|view changed/i),
+      });
+      expect(
+        h.outputs().filter((item) => item.call_id === "loadingB"),
+      ).toHaveLength(1);
+      // The committed C stays committed despite the display error.
+      expect(await h.rpc("boardFor", "t1")).toBe(h.C.id);
+      expect(h.state().board).toBe(h.C.id);
+      // A later correct switch from the failed view still succeeds.
+      h.setView(h.A.id, "ready");
+      h.emit("input_audio_buffer.speech_started");
+      h.emitTool(
+        [
+          {
+            name: "canvas",
+            callId: "afterFailedC",
+            args: {
+              action: "switch",
+              boardId: h.A.id,
+              targets: [],
+              option: "",
+            },
+          },
+        ],
+        live,
+      );
+      await h.forwardCommand((message) => message.command?.action === "switch");
+      await vi.waitFor(() => expect(h.state().board).toBe(h.A.id));
+      await h.relayApp();
+      const okA = await h.waitOutput("afterFailedC", 0);
+      expect(JSON.parse(okA.output ?? "")).toMatchObject({
+        ok: true,
+        boardId: h.A.id,
+      });
+      expect(await h.rpc("boardFor", "t1")).toBe(h.A.id);
+      expect(h.state().generation).toBe(3);
+      // A later open of B confirms only the new command, never the old wait.
+      h.setView(h.B.id, "ready");
+      h.emit("input_audio_buffer.speech_started");
+      h.emitTool(
+        [
+          {
+            name: "canvas",
+            callId: "laterB",
+            args: {
+              action: "switch",
+              boardId: h.B.id,
+              targets: [],
+              option: "",
+            },
+          },
+        ],
+        live,
+      );
+      await h.forwardCommand((message) => message.command?.action === "switch");
+      await vi.waitFor(() => expect(h.state().board).toBe(h.B.id));
+      await h.relayApp();
+      const later = await h.waitOutput("laterB", 0);
+      expect(JSON.parse(later.output ?? "")).toMatchObject({
+        ok: true,
+        boardId: h.B.id,
+      });
+      expect(
+        h.outputs().filter((item) => item.call_id === "loadingB"),
+      ).toHaveLength(1);
+      expect(await h.rpc("boardFor", "t1")).toBe(h.B.id);
+      expect(h.state().generation).toBe(4);
+      if (record) {
+        await act(async () => {
+          await h.trace().stopOwn();
+        });
+      }
+      await act(async () => {
+        h.call().stop();
+      });
+      await h.serverClient.close();
+      await h.view.cleanup();
+    } finally {
+      await h.host.harness.lifecycle.dispose();
+    }
+  },
+);
+
+test.each([
+  ["gpt-realtime-2.1", "canvas", false],
+  ["gpt-realtime-2.1", "agents", true],
+  ["gpt-live-1.2", "canvas", true],
+  ["gpt-live-1.2", "agents", false],
+] as const)(
+  "W4-07 deleting a high binding generation and opening a new binding keeps voice switches aligned (%s, %s, record=%s)",
+  async (model, mode, record) => {
+    const h = await realLiveHarness({ model, mode, record });
+    try {
+      await h.relayApp();
+      const live = model === "gpt-live-1.2";
+      for (const board of [h.B, h.C, h.B, h.C, h.B]) {
+        await act(async () => {
+          await h.state().switchBoard(board.id);
+        });
+        await vi.waitFor(() => expect(h.state().board).toBe(board.id));
+      }
+      expect(await h.rpc("boardFor", "t1")).toBe(h.B.id);
+      expect(h.state().generation).toBe(5);
+      await act(async () => {
+        await h.state().deleteBoard(h.B.id);
+      });
+      await vi.waitFor(() => expect(h.state().board).toBeNull());
+      expect(h.state().generation).toBe(0);
+      await act(async () => {
+        await h.state().switchBoard(h.C.id);
+      });
+      await vi.waitFor(() => expect(h.state().board).toBe(h.C.id));
+      expect(await h.rpc("boardFor", "t1")).toBe(h.C.id);
+      expect(h.state().generation).toBe(1);
+      expect(
+        await h.rpc("boardState", { thread: "t1", panel: h.state().panel }),
+      ).toMatchObject({ board: h.C.id, generation: 1 });
+      await h.relayApp();
+      // A delayed reservation response while the source view refreshes must
+      // not cancel this valid command.
+      let holdReserve = true;
+      let reserveEntered!: () => void;
+      const reserveEnteredPromise = new Promise<void>((resolve) => {
+        reserveEntered = resolve;
+      });
+      let releaseReserve!: () => void;
+      const reserveGate = new Promise<void>((resolve) => {
+        releaseReserve = resolve;
+      });
+      const original = hoisted.rpc.call;
+      hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
+        const request = input as { guard?: unknown };
+        if (method === "reserveBoardSwitch" && request.guard && holdReserve) {
+          holdReserve = false;
+          const result = await original(method, input);
+          reserveEntered();
+          await reserveGate;
+          return result;
+        }
+        return original(method, input);
+      });
+      h.emit("input_audio_buffer.speech_started");
+      h.emitTool(
+        [
+          {
+            name: "canvas",
+            callId: "afterRebind",
+            args: {
+              action: "switch",
+              boardId: h.A.id,
+              targets: [],
+              option: "",
+            },
+          },
+        ],
+        live,
+      );
+      await h.forwardCommand((message) => message.command?.action === "switch");
+      await reserveEnteredPromise;
+      await act(async () => {
+        await h.state().refreshMaps();
+      });
+      releaseReserve();
+      await vi.waitFor(() => expect(h.state().board).toBe(h.A.id));
+      await h.relayApp();
+      const out = await h.waitOutput("afterRebind", 0);
+      expect(JSON.parse(out.output ?? "")).toMatchObject({
+        ok: true,
+        boardId: h.A.id,
+      });
+      expect(await h.rpc("boardFor", "t1")).toBe(h.A.id);
+      expect(h.state().generation).toBe(2);
+      expect(
+        await h.rpc("boardState", { thread: "t1", panel: h.state().panel }),
+      ).toMatchObject({ board: h.A.id, generation: 2 });
+      hoisted.rpc.call = original;
+      if (record) {
+        await act(async () => {
+          await h.trace().stopOwn();
+        });
+      }
+      await act(async () => {
+        h.call().stop();
+      });
+      await h.serverClient.close();
+      await h.view.cleanup();
+    } finally {
+      await h.host.harness.lifecycle.dispose();
+    }
+  },
+);
+
+test.each([
+  ["open", "gpt-realtime-2.1", "canvas", false],
+  ["open", "gpt-realtime-2.1", "agents", true],
+  ["open", "gpt-live-1.2", "canvas", true],
+  ["open", "gpt-live-1.2", "agents", false],
+  ["new", "gpt-realtime-2.1", "canvas", true],
+  ["new", "gpt-realtime-2.1", "agents", false],
+  ["new", "gpt-live-1.2", "canvas", false],
+  ["new", "gpt-live-1.2", "agents", true],
+] as const)(
+  "W4-12 recovered manual %s releases its own reservation without reopening (%s, %s, record=%s)",
+  async (action, model, mode, record) => {
+    const h = await realLiveHarness({ model, mode, record });
+    const original = hoisted.rpc.call;
+    try {
+      await h.relayApp();
+      const live = model === "gpt-live-1.2";
+      const openMethod = action === "open" ? "openBoard" : "createBoard";
+      let transportDown = false;
+      let captureNext = false;
+      let loseCancelReply = false;
+      let lostRefresh = false;
+      let captured: { method: string; input: unknown } | undefined;
+      let cancelSuccess = 0;
+      hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
+        if (
+          transportDown &&
+          (method === openMethod ||
+            method === "cancelBoardSwitch" ||
+            method === "boardState")
+        )
+          throw Error("transport unavailable");
+        if (method === openMethod && captureNext) {
+          captureNext = false;
+          captured = { method, input };
+          throw Error("transport rejected before handler");
+        }
+        if (method === "cancelBoardSwitch" && loseCancelReply) {
+          loseCancelReply = false;
+          await original(method, input);
+          throw Error("cancel reply lost");
+        }
+        if (method === "boardState" && lostRefresh) {
+          lostRefresh = false;
+          await original(method, input);
+          throw Error("refresh reply lost");
+        }
+        if (method === "cancelBoardSwitch") cancelSuccess++;
+        return original(method, input);
+      });
+      const boardIds = async () =>
+        ((await h.rpc("boards", "t1")) as { id: string }[]).map((b) => b.id);
+      const initial: string[] = await boardIds();
+      // (1) Open/New transport fails before the server handler and the cancel
+      // and refresh requests are lost while the transport is down. Connection
+      // restoration releases this attempt, so the first voice command works.
+      transportDown = true;
+      await act(async () => {
+        if (action === "open") await h.state().switchBoard(h.B.id);
+        else await h.state().newBoard();
+      });
+      expect(h.state().board).toBe(h.A.id);
+      expect(await h.rpc("boardFor", "t1")).toBe(h.A.id);
+      expect(await boardIds()).toEqual(initial);
+      transportDown = false;
+      hoisted.connection = "reconnecting";
+      await act(async () => {
+        await h.view.rerender(createElement(h.App, { visible: true }));
+      });
+      hoisted.connection = "connected";
+      await act(async () => {
+        await h.view.rerender(createElement(h.App, { visible: true }));
+      });
+      await vi.waitFor(() => expect(cancelSuccess).toBeGreaterThan(0));
+      h.emit("input_audio_buffer.speech_started");
+      h.emitTool(
+        [
+          {
+            name: "canvas",
+            callId: "recoveredVoice",
+            args: {
+              action: "switch",
+              boardId: h.C.id,
+              targets: [],
+              option: "",
+            },
+          },
+        ],
+        live,
+      );
+      await h.forwardCommand((message) => message.command?.action === "switch");
+      await vi.waitFor(() => expect(h.state().board).toBe(h.C.id));
+      await h.relayApp();
+      const voice = await h.waitOutput("recoveredVoice", 0);
+      expect(JSON.parse(voice.output ?? "")).toMatchObject({
+        ok: true,
+        boardId: h.C.id,
+      });
+      expect(await h.rpc("boardFor", "t1")).toBe(h.C.id);
+      expect(await boardIds()).toEqual(initial);
+      if (action === "new") {
+        await act(async () => {
+          await h.state().newBoard();
+        });
+        await vi.waitFor(() => expect(h.state().board).not.toBe(h.C.id));
+        expect(await boardIds()).toHaveLength(initial.length + 1);
+        expect(await h.rpc("boardFor", "t1")).toBe(h.state().board);
+        await h.relayApp();
+      }
+      // (2) A lost reply of an already executed cancel and a lost refresh
+      // reply still release the owner; a late old ticket never applies.
+      const beforeBoard = (await h.rpc("boardFor", "t1")) as string;
+      const beforeCards = await boardIds();
+      captureNext = true;
+      loseCancelReply = true;
+      lostRefresh = true;
+      await act(async () => {
+        if (action === "open") await h.state().switchBoard(h.A.id);
+        else await h.state().newBoard();
+      });
+      expect(captured).toBeDefined();
+      expect(h.state().board).toBe(beforeBoard);
+      expect(await h.rpc("boardFor", "t1")).toBe(beforeBoard);
+      expect(await boardIds()).toEqual(beforeCards);
+      if (action === "open")
+        expect(await original(captured!.method, captured!.input)).toMatchObject(
+          { selected: false },
+        );
+      else
+        await expect(
+          original(captured!.method, captured!.input),
+        ).rejects.toThrow(/stale/i);
+      expect(await h.rpc("boardFor", "t1")).toBe(beforeBoard);
+      expect(await boardIds()).toEqual(beforeCards);
+      expect(h.state().board).toBe(beforeBoard);
+      h.emit("input_audio_buffer.speech_started");
+      h.emitTool(
+        [
+          {
+            name: "canvas",
+            callId: "afterLateTicket",
+            args: {
+              action: "switch",
+              boardId: h.A.id,
+              targets: [],
+              option: "",
+            },
+          },
+        ],
+        live,
+      );
+      await h.forwardCommand((message) => message.command?.action === "switch");
+      await vi.waitFor(() => expect(h.state().board).toBe(h.A.id));
+      await h.relayApp();
+      const after = await h.waitOutput("afterLateTicket", 0);
+      expect(JSON.parse(after.output ?? "")).toMatchObject({
+        ok: true,
+        boardId: h.A.id,
+      });
+      expect(await h.rpc("boardFor", "t1")).toBe(h.A.id);
+      expect(await boardIds()).toEqual(beforeCards);
+      hoisted.connection = "connected";
+      hoisted.rpc.call = original;
       if (record) {
         await act(async () => {
           await h.trace().stopOwn();

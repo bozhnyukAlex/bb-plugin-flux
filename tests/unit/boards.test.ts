@@ -882,3 +882,131 @@ test("a failed owner completion releases its reservation without touching the ti
     await ctx.harness.lifecycle.dispose();
   }
 });
+
+test("a late or older cancellation never releases a newer manual reservation and blocks a late reservation", async () => {
+  const ctx = gatedSetup();
+  const h = ctx.harness;
+  const rpc = h.behavior.callRpc;
+  try {
+    const A = (await createMap(h, "t1", "A")) as { id: string };
+    const B = (await createMap(h, "t2", "B")) as { id: string };
+    const C = (await createMap(h, "t3", "C")) as { id: string };
+    const panel = await ctx.panelFor("t1");
+    const first = (await rpc("reserveBoardSwitch", {
+      thread: "t1",
+      panel,
+      generation: 1,
+    })) as { ticket: number | null };
+    expect(first.ticket).not.toBeNull();
+    const second = (await rpc("reserveBoardSwitch", {
+      thread: "t1",
+      panel,
+      generation: 2,
+    })) as { ticket: number | null };
+    expect(second.ticket).not.toBeNull();
+    // A late cancellation of the superseded attempt leaves the newer owner.
+    await rpc("cancelBoardSwitch", { thread: "t1", panel, generation: 1 });
+    expect(
+      await rpc("openBoard", {
+        thread: "t1",
+        board: C.id,
+        generation: 2,
+        panel,
+        ticket: second.ticket,
+      }),
+    ).toMatchObject({ id: C.id, selected: true });
+    expect(await rpc("boardFor", "t1")).toBe(C.id);
+    // A late reservation for an already completed attempt is refused.
+    expect(
+      await rpc("reserveBoardSwitch", {
+        thread: "t1",
+        panel,
+        generation: 1,
+      }),
+    ).toMatchObject({ ticket: null });
+    const next = (await rpc("reserveBoardSwitch", {
+      thread: "t1",
+      panel,
+      generation: 3,
+    })) as { ticket: number | null };
+    expect(next.ticket).not.toBeNull();
+    expect(
+      await rpc("openBoard", {
+        thread: "t1",
+        board: B.id,
+        generation: 3,
+        panel,
+        ticket: next.ticket,
+      }),
+    ).toMatchObject({ id: B.id, selected: true });
+    expect(await rpc("boardFor", "t1")).toBe(B.id);
+    expect(A.id).not.toBe(C.id);
+  } finally {
+    await h.lifecycle.dispose();
+  }
+});
+
+test("an explicit completed attempt releases only its own pending ticket", async () => {
+  const ctx = gatedSetup();
+  const h = ctx.harness;
+  const rpc = h.behavior.callRpc;
+  try {
+    const A = (await createMap(h, "t1", "A")) as { id: string };
+    const B = (await createMap(h, "t2", "B")) as { id: string };
+    const C = (await createMap(h, "t3", "C")) as { id: string };
+    const panel = await ctx.panelFor("t1");
+    // Cancellation before the reservation arrives still blocks that attempt.
+    await rpc("cancelBoardSwitch", { thread: "t1", panel, generation: 1 });
+    expect(
+      await rpc("reserveBoardSwitch", {
+        thread: "t1",
+        panel,
+        generation: 1,
+      }),
+    ).toMatchObject({ ticket: null });
+    const reserved = (await rpc("reserveBoardSwitch", {
+      thread: "t1",
+      panel,
+      generation: 2,
+    })) as { ticket: number | null };
+    expect(reserved.ticket).not.toBeNull();
+    // The completed attempt marker revokes exactly that reservation.
+    await rpc("boardState", { thread: "t1", panel, generation: 2 });
+    expect(
+      await rpc("openBoard", {
+        thread: "t1",
+        board: B.id,
+        generation: 2,
+        panel,
+        ticket: reserved.ticket,
+      }),
+    ).toMatchObject({ id: B.id, selected: false });
+    expect(await rpc("boardFor", "t1")).toBe(A.id);
+    // A newer attempt remains valid when only the older one completes.
+    const newer = (await rpc("reserveBoardSwitch", {
+      thread: "t1",
+      panel,
+      generation: 3,
+    })) as { ticket: number | null };
+    expect(newer.ticket).not.toBeNull();
+    const newerOwner = (await rpc("reserveBoardSwitch", {
+      thread: "t1",
+      panel,
+      generation: 4,
+    })) as { ticket: number | null };
+    expect(newerOwner.ticket).not.toBeNull();
+    await rpc("boardState", { thread: "t1", panel, generation: 3 });
+    expect(
+      await rpc("openBoard", {
+        thread: "t1",
+        board: C.id,
+        generation: 4,
+        panel,
+        ticket: newerOwner.ticket,
+      }),
+    ).toMatchObject({ id: C.id, selected: true });
+    expect(await rpc("boardFor", "t1")).toBe(C.id);
+  } finally {
+    await h.lifecycle.dispose();
+  }
+});
