@@ -145,6 +145,8 @@ export function createTrace(
     string,
     Recording & { thread: string; timer: ReturnType<typeof setTimeout> }
   >();
+  const owners = new Map<string, { panel: string; thread: string }>();
+  const ownerKey = (board: string, session: string) => board + "\0" + session;
   db.prepare(
     "UPDATE recordings SET ended=coalesce((SELECT max(at) FROM trace_events WHERE session=recordings.id),started),reason='Plugin restarted' WHERE ended IS NULL",
   ).run();
@@ -262,6 +264,7 @@ export function createTrace(
       throw Error("Stop recording before deleting.");
     rmSync(dir(key.session), { recursive: true, force: true });
     erase(key.session);
+    owners.delete(ownerKey(key.board, key.session));
   }
   function eraseBoard(board: string) {
     for (const row of sessions.all(board)) {
@@ -274,6 +277,8 @@ export function createTrace(
       "DELETE FROM trace_events WHERE session IN (SELECT id FROM recordings WHERE board=?)",
     ).run(board);
     db.prepare("DELETE FROM recordings WHERE board=?").run(board);
+    for (const key of [...owners.keys()])
+      if (key.startsWith(board + "\0")) owners.delete(key);
   }
   bb.onDispose(() => {
     for (const r of active.values()) clearTimeout(r.timer);
@@ -386,6 +391,17 @@ export function createTrace(
         board: string;
         panel: string;
       }) => {
+        const existing = active.get(board);
+        if (
+          existing &&
+          existing.thread === caller &&
+          existing.panel === panel &&
+          boards.selected(caller) !== board
+        ) {
+          // The owning panel may confirm an uncertain Start without reading the
+          // Sessions of a map the thread has already left.
+          return { board, panel, session: existing.session };
+        }
         await boards.bound(caller, board);
         if (boards.switching(caller)) throw Error("Map is switching.");
         if (active.has(board)) throw Error("Already recording this map.");
@@ -394,6 +410,10 @@ export function createTrace(
         db.prepare(
           "INSERT INTO recordings(id,board,started) VALUES(?,?,?)",
         ).run(key.session, board, Date.now());
+        owners.set(ownerKey(board, key.session), {
+          panel,
+          thread: caller,
+        });
         active.set(board, {
           ...key,
           thread: caller,
@@ -421,11 +441,18 @@ export function createTrace(
           current.session === session &&
           current.thread === caller &&
           current.panel === panel;
-        // A repeated owner stop is idempotent after the recording left active,
-        // even when the thread no longer selects this map.
+        // A repeated confirmed-owner stop is idempotent after the recording
+        // left active, even when the thread no longer selects this map.
         if (panel && current?.session !== session) {
           const row = get.get(board, session);
-          if (row && row.ended !== null) return null;
+          const known = owners.get(ownerKey(board, session));
+          if (
+            row &&
+            row.ended !== null &&
+            known?.panel === panel &&
+            known.thread === caller
+          )
+            return null;
         }
         // The recording's own panel may stop it after the thread moved to
         // another map, without gaining access to that map's Sessions reads.

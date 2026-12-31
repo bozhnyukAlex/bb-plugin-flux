@@ -483,3 +483,69 @@ test("snapshot tickets target one visible panel map and reject stale or foreign 
     await h.lifecycle.dispose();
   }
 });
+
+test("repeated owner stop is idempotent while unbound and foreign threads cannot probe ended recordings", async () => {
+  const projects = { t1: "p1", t2: "p1", free: "p1", foreign: "p2" };
+  const { h } = setup(projects);
+  const call = h.behavior.callRpc;
+  try {
+    const A = await createMap(h, "t1", "A");
+    const panel = crypto.randomUUID();
+    const rec = recording.parse(
+      await call("startTrace", { thread: "t1", board: A.id, panel }),
+    );
+    await call("stopTrace", {
+      thread: "t1",
+      board: A.id,
+      session: rec.session,
+      panel,
+    });
+    // Move the owner thread to B so A is no longer bound to it.
+    await createMap(h, "t1", "B");
+    await expect(
+      call("stopTrace", {
+        thread: "t1",
+        board: A.id,
+        session: rec.session,
+        panel,
+      }),
+    ).resolves.toBeNull();
+    const failure = async (thread: string, session: string) => {
+      try {
+        await call("stopTrace", {
+          thread,
+          board: A.id,
+          session,
+          panel: crypto.randomUUID(),
+        });
+        return null;
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+      }
+    };
+    for (const thread of ["t2", "free", "foreign"]) {
+      const ended = await failure(thread, rec.session);
+      const missing = await failure(thread, crypto.randomUUID());
+      expect(ended).toBeTruthy();
+      expect(ended).toBe(missing);
+    }
+    await expect(
+      call("stopTrace", {
+        thread: "foreign",
+        board: A.id,
+        session: rec.session,
+        panel: crypto.randomUUID(),
+      }),
+    ).rejects.toThrow(/unavailable/);
+    await expect(
+      call("stopTrace", {
+        thread: "t2",
+        board: A.id,
+        session: rec.session,
+        panel: crypto.randomUUID(),
+      }),
+    ).rejects.toThrow(/Select this map/);
+  } finally {
+    await h.lifecycle.dispose();
+  }
+});

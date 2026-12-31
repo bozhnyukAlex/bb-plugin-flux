@@ -16,6 +16,7 @@ export function usePanelBoards(
   const [panel] = useState(() => crypto.randomUUID());
   const [generation, setGeneration] = useState(0);
   const generationRef = useRef(0);
+  const attemptRef = useRef(0);
   const requestRef = useRef(0);
   const stateRequest = useRef(0);
   const [board, setBoard] = useState<string | null>();
@@ -29,10 +30,12 @@ export function usePanelBoards(
   const alive = useRef(true);
   const needsRefresh = useRef(false);
   const syncGeneration = useCallback((value: number | undefined) => {
-    if (typeof value === "number" && value > generationRef.current) {
+    if (typeof value !== "number") return;
+    if (value > generationRef.current) {
       generationRef.current = value;
       setGeneration(value);
     }
+    if (value > attemptRef.current) attemptRef.current = value;
   }, []);
   const refreshMaps = useCallback(
     async (intent?: number) => {
@@ -104,9 +107,7 @@ export function usePanelBoards(
     void reconcile();
   });
   function nextGeneration() {
-    const next = ++generationRef.current;
-    setGeneration(next);
-    return next;
+    return ++attemptRef.current;
   }
   async function reconcileBoard(request: number) {
     try {

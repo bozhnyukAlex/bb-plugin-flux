@@ -193,6 +193,7 @@ export function createBoards(
   const latest = new Map<string, number>();
   const latestOwner = new Map<string, { ticket: number; panel?: string }>();
   const generations = new Map<string, Map<string, number>>();
+  const confirmed = new Map<string, Map<string, number>>();
   let order = 0;
   let leaseSeq = 0;
   function registerPanel(thread: string, panel: string) {
@@ -210,6 +211,18 @@ export function createBoards(
   }
   function panelEntry(thread: string, panel: string) {
     return panels.get(thread)?.get(panel);
+  }
+  function confirmGeneration(
+    thread: string,
+    panel: string,
+    generation: number,
+  ) {
+    let byThread = confirmed.get(thread);
+    if (!byThread) {
+      byThread = new Map();
+      confirmed.set(thread, byThread);
+    }
+    byThread.set(panel, generation);
   }
   function activeLease(thread: string) {
     return confirmedLease.get(thread) ?? 0;
@@ -237,6 +250,7 @@ export function createBoards(
       actualGeneration > previousGeneration
     )
       byThread.set(panel, actualGeneration);
+    confirmGeneration(thread, panel, actualGeneration);
     if (lease > activeLease(thread)) {
       activePanel.set(thread, panel);
       confirmedLease.set(thread, lease);
@@ -297,7 +311,7 @@ export function createBoards(
       generation: bindingGeneration(thread),
     });
     if (entry.closed || !entry.confirmed) return stale();
-    if (generation !== undefined && generation < bindingGeneration(thread))
+    if (confirmed.get(thread)?.get(panel) !== bindingGeneration(thread))
       return stale();
     if (generation !== undefined) {
       let byThread = generations.get(thread);
@@ -339,7 +353,7 @@ export function createBoards(
         return { lease, ticket: reserved };
       }
       if (entry.closed) return { lease, ticket: undefined };
-      if (generation !== undefined && generation < bindingGeneration(thread))
+      if (confirmed.get(thread)?.get(panel) !== bindingGeneration(thread))
         return { lease, ticket: undefined };
     }
     const key = panel ?? "";
@@ -562,9 +576,7 @@ export function createBoards(
     let next = generation ?? existing?.generation ?? 0;
     if (generation !== undefined && existing) {
       if (live) {
-        next = Math.max(generation, existing.generation);
-        if (existing.board !== board)
-          next = Math.max(next, existing.generation + 1);
+        next = existing.generation + (existing.board !== board ? 1 : 0);
       } else if (
         generation < existing.generation ||
         (generation === existing.generation && existing.board !== board)
@@ -658,6 +670,8 @@ export function createBoards(
         "INSERT INTO boards(id,project,name,archived,created,last_activity) VALUES(?,?,?,0,?,?)",
       ).run(id, p, title, now, now);
       bind(thread, id, p, generation, !!request?.panel);
+      if (request?.panel)
+        confirmGeneration(thread, request.panel, bindingGeneration(thread));
       publish(p);
       return info(
         id,
@@ -692,7 +706,11 @@ export function createBoards(
       }
       if (currentAttempt(thread, ticket)) {
         const applied = bind(thread, board, p, generation, !!request?.panel);
-        if (applied) publish(p);
+        if (applied) {
+          if (request?.panel)
+            confirmGeneration(thread, request.panel, bindingGeneration(thread));
+          publish(p);
+        }
       }
       return info(
         board,

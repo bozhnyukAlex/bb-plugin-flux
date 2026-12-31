@@ -64,7 +64,11 @@ export function useTrace(
   const [busy, setBusy] = useState(false);
   const id = useRef(0);
   const boardRef = useRef(board);
-  boardRef.current = board;
+  const viewRef = useRef(0);
+  if (boardRef.current !== board) {
+    boardRef.current = board;
+    viewRef.current++;
+  }
   const claim = useRef<StartClaim | null>(null);
   const refresh = useCallback(async () => {
     if (!board) return;
@@ -112,9 +116,10 @@ export function useTrace(
   }, [recording]);
   const emit = useMemo<Emit | undefined>(() => {
     if (!recording) return;
+    const view = viewRef.current;
     let order = 0;
     return (name, data = {}, level = "info", png) => {
-      if (enabled.current !== recording) return;
+      if (enabled.current !== recording || viewRef.current !== view) return;
       void rpc
         .call("record", {
           ...recording,
@@ -202,8 +207,22 @@ export function useTrace(
         } catch (error) {
           pending.request = undefined;
           pending.error = error;
-          // An unbound panel cannot read the old map's Sessions to recover.
-          if (boardRef.current !== pending.board) return undefined;
+          if (boardRef.current !== pending.board) {
+            // An unbound panel cannot read the old map's Sessions; confirm an
+            // uncertain Start by the recording owner identity instead.
+            try {
+              const started = await rpc.call("startTrace", {
+                thread,
+                board: pending.board,
+                panel,
+              });
+              pending.session = started.session;
+              pending.error = undefined;
+              return started;
+            } catch {
+              return undefined;
+            }
+          }
           // An accepted start may lose its reply; check the board before
           // allowing a switch away from it.
           const list = await rpc.call("sessions", {
