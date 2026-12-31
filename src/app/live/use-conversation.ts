@@ -260,18 +260,18 @@ export function useConversation(
                 }
               });
               if (choice.access) {
-                const callToken = crypto.randomUUID();
-                call.callToken = callToken;
-                const registration = panel
-                  ? rpc
-                      .call("voiceCall", {
-                        thread,
-                        panel,
-                        call: callToken,
-                      })
-                      .catch(() => null)
-                  : Promise.resolve(null);
-                const switchToken = callToken;
+                const callToken = event.call;
+                if (callToken) call.callToken = callToken;
+                const registration =
+                  panel && callToken
+                    ? rpc
+                        .call("voiceCall", {
+                          thread,
+                          panel,
+                          call: callToken,
+                        })
+                        .catch(() => null)
+                    : Promise.resolve(null);
                 call.canvas = new CanvasChannel(
                   send,
                   choice.access,
@@ -312,7 +312,9 @@ export function useConversation(
                     await registration;
                     return switchBoard(
                       next,
-                      guard ? { ...guard, call: switchToken } : guard,
+                      guard && !guard.call && callToken
+                        ? { ...guard, call: callToken }
+                        : guard,
                       mapSignal,
                     );
                   },

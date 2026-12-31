@@ -10,6 +10,22 @@ import type {
 import { switchPanelBoard } from "./board-switch";
 
 type Rpc = ReturnType<typeof useRpc<typeof rpcContract>>;
+type BoardSnapshot = {
+  board: string | null;
+  generation: number;
+  lease?: number;
+  boards: BoardCard[];
+};
+type SwitchStatus = {
+  status: "unknown" | "reserved" | "applied" | "failed";
+  board?: string;
+  generation?: number;
+  archived?: boolean;
+  name?: string;
+  error?: string;
+  currentBoard?: string | null;
+  currentGeneration?: number;
+};
 
 export function usePanelBoards(
   threadId: string,
@@ -21,7 +37,9 @@ export function usePanelBoards(
   const [generation, setGeneration] = useState(0);
   const generationRef = useRef(0);
   const attemptRef = useRef(0);
+  const [intent, setIntent] = useState(0);
   const requestRef = useRef(0);
+  const currentKind = useRef<"manual" | "voice" | null>(null);
   const stateRequest = useRef(0);
   const [board, setBoard] = useState<string | null>();
   const boardRef = useRef<string | null | undefined>(board);
@@ -41,11 +59,11 @@ export function usePanelBoards(
       !current || current.includes(id) ? current : [...current, id],
     );
   }, []);
+  // Only server-confirmed binding generations are exposed to the map view.
   const syncGeneration = useCallback((value: number | undefined) => {
     if (typeof value !== "number") return;
     if (value > generationRef.current) generationRef.current = value;
-    if (value > attemptRef.current) attemptRef.current = value;
-    setGeneration((current) => Math.max(current, value));
+    setGeneration((current) => (value > current ? value : current));
   }, []);
   const refreshMaps = useCallback(
     async (intent?: number) => {
@@ -124,9 +142,9 @@ export function usePanelBoards(
     }
     void refreshMaps().catch(() => {});
   });
-  function nextGeneration() {
+  function nextIntent() {
     const next = ++attemptRef.current;
-    setGeneration((current) => Math.max(current, next));
+    setIntent(next);
     return next;
   }
   async function reconcileBoard(request: number) {
@@ -140,12 +158,167 @@ export function usePanelBoards(
       // Keep the last confirmed selection when reconciliation is unavailable.
     }
   }
+  async function reconcileManual(
+    request: number,
+    next: string,
+    value: unknown,
+  ): Promise<BoardSwitchResult> {
+    let actual: string | null | undefined;
+    let failed = false;
+    try {
+      actual = await rpc.call("boardFor", threadId);
+    } catch {
+      failed = true;
+    }
+    if (requestRef.current !== request)
+      return {
+        ok: false,
+        error: "The view changed. Switch again from the current map.",
+      };
+    if (failed)
+      return {
+        ok: false,
+        error: "The map switch outcome is unknown. Check the current view.",
+      };
+    if (actual === next) {
+      let state: BoardSnapshot | undefined;
+      try {
+        state = await rpc.call("boardState", { thread: threadId, panel });
+      } catch {
+        state = undefined;
+      }
+      if (requestRef.current !== request)
+        return {
+          ok: false,
+          error: "The view changed. Switch again from the current map.",
+        };
+      if (state && state.board === next) {
+        syncGeneration(state.generation);
+        if (alive.current) setMaps(state.boards);
+        addKnownBoard(next);
+        setBoard(next);
+        const card = state.boards.find((item) => item.id === next);
+        return {
+          ok: true,
+          board: next,
+          archived: card?.archived,
+          name: card?.name,
+          generation: state.generation,
+          reconciled: true,
+        };
+      }
+      if (state) {
+        syncGeneration(state.generation);
+        if (alive.current) setMaps(state.boards);
+        if (state.board) addKnownBoard(state.board);
+        setBoard(state.board);
+      } else if (actual) {
+        addKnownBoard(actual);
+      }
+      report(value);
+      return {
+        ok: false,
+        error: "The map switch outcome is unknown. Check the current view.",
+      };
+    }
+    if (typeof actual === "string") {
+      addKnownBoard(actual);
+      setBoard(actual);
+    }
+    report(value);
+    return {
+      ok: false,
+      board: typeof actual === "string" ? actual : undefined,
+      error:
+        value instanceof Error
+          ? value.message
+          : "The map switch did not apply. Check the current view.",
+    };
+  }
+  async function reconcileGuarded(
+    request: number,
+    next: string,
+    guard: BoardSwitchGuard,
+    value: unknown,
+  ): Promise<BoardSwitchResult> {
+    let status: SwitchStatus | undefined;
+    try {
+      status = await rpc.call("boardSwitchStatus", {
+        thread: threadId,
+        panel,
+        id: guard.id,
+        call: guard.call,
+        boardId: next,
+      });
+    } catch {
+      status = undefined;
+    }
+    if (requestRef.current !== request)
+      return {
+        ok: false,
+        error: "The view changed. Switch again from the current map.",
+      };
+    if (
+      status?.status === "applied" &&
+      status.board === next &&
+      status.currentBoard === next &&
+      status.generation !== undefined &&
+      status.currentGeneration === status.generation
+    ) {
+      syncGeneration(status.generation);
+      addKnownBoard(next);
+      if (alive.current) setBoard(next);
+      return {
+        ok: true,
+        board: next,
+        archived: status.archived,
+        name: status.name,
+        generation: status.generation,
+        reconciled: true,
+      };
+    }
+    if (typeof status?.currentBoard === "string") {
+      addKnownBoard(status.currentBoard);
+      if (alive.current) setBoard(status.currentBoard);
+    }
+    report(value);
+    if (status?.status === "failed")
+      return {
+        ok: false,
+        board:
+          typeof status.currentBoard === "string"
+            ? status.currentBoard
+            : undefined,
+        error:
+          status.error ??
+          (value instanceof Error ? value.message : "Map switch failed."),
+      };
+    return {
+      ok: false,
+      board:
+        typeof status?.currentBoard === "string"
+          ? status.currentBoard
+          : undefined,
+      error:
+        value instanceof Error
+          ? value.message
+          : "The map switch outcome is unknown. Check the current view.",
+    };
+  }
   async function runSwitch(
     next: string,
     guard?: BoardSwitchGuard,
     signal?: AbortSignal,
   ): Promise<BoardSwitchResult> {
+    const voice = !!guard;
     if (signal?.aborted) return { ok: false, error: "Map switch cancelled." };
+    // A started manual choice keeps priority over a late voice switch, even
+    // before its reservation reaches the server.
+    if (voice && currentKind.current === "manual")
+      return {
+        ok: false,
+        error: "The view changed. Switch again from the current map.",
+      };
     if (next === boardRef.current && pending.current === null) {
       const currentMap = maps.find((item) => item.id === next);
       return {
@@ -158,10 +331,12 @@ export function usePanelBoards(
     }
     report("");
     const request = ++requestRef.current;
-    const attempt = nextGeneration();
+    const attempt = nextIntent();
+    currentKind.current = voice ? "voice" : "manual";
     pending.current = next;
     let reconciled: Promise<void> | undefined;
     let intent: number | undefined;
+    let opened = false;
     let outcome: BoardSwitchResult = {
       ok: false,
       error: "Map switch failed.",
@@ -186,19 +361,20 @@ export function usePanelBoards(
             : "The view changed. Switch again from the current map.",
         };
       }
+      const reserved = reservation.ticket;
       if (signal?.aborted) return { ok: false, error: "Map switch cancelled." };
-      const ticket = reservation.ticket;
       await switchPanelBoard({
         stopOwn: () => stopOwnRef.current(),
         active: () => alive.current && !signal?.aborted,
         open: () => {
           if (signal?.aborted) throw Error("Map switch cancelled.");
+          opened = true;
           return rpc.call("openBoard", {
             thread: threadId,
             board: next,
             generation: attempt,
             panel,
-            ticket,
+            ticket: reserved,
             ...(guard ? { guard } : {}),
           });
         },
@@ -237,82 +413,30 @@ export function usePanelBoards(
         intent = attempt;
         if (signal?.aborted) {
           outcome = { ok: false, error: "Map switch cancelled." };
+        } else if (guard) {
+          outcome = await reconcileGuarded(request, next, guard, value);
         } else {
-          try {
-            const actual = await rpc.call("boardFor", threadId);
-            if (actual === next) {
-              let state:
-                | {
-                    generation: number;
-                    boards: BoardCard[];
-                  }
-                | undefined;
-              try {
-                state = await rpc.call("boardState", {
-                  thread: threadId,
-                  panel,
-                });
-              } catch {
-                state = undefined;
-              }
-              if (state) {
-                syncGeneration(state.generation);
-                if (alive.current && requestRef.current === request)
-                  setMaps(state.boards);
-              }
-              if (alive.current && requestRef.current === request) {
-                addKnownBoard(next);
-                setBoard(next);
-              }
-              const card = state?.boards.find((item) => item.id === next);
-              outcome = {
-                ok: true,
-                board: next,
-                archived: card?.archived,
-                name: card?.name,
-                generation: state?.generation,
-                reconciled: true,
-              };
-              intent = undefined;
-            } else {
-              if (alive.current && requestRef.current === request) {
-                if (typeof actual === "string") {
-                  addKnownBoard(actual);
-                  setBoard(actual);
-                }
-              }
-              outcome = {
-                ok: false,
-                board: typeof actual === "string" ? actual : undefined,
-                error:
-                  value instanceof Error
-                    ? value.message
-                    : "The map switch did not apply. Check the current view.",
-              };
-              report(value);
-            }
-          } catch {
-            outcome = {
-              ok: false,
-              error:
-                "The map switch outcome is unknown. Check the current view.",
-            };
-            report(value);
-          }
+          outcome = await reconcileManual(request, next, value);
         }
       }
       return outcome;
     } finally {
       try {
-        if (
-          alive.current &&
-          requestRef.current === request &&
-          !signal?.aborted
-        ) {
+        if (!opened)
+          await rpc
+            .call("cancelBoardSwitch", {
+              thread: threadId,
+              panel,
+              generation: attempt,
+            })
+            .catch(() => {});
+        if (alive.current && requestRef.current === request) {
           pending.current = null;
+          currentKind.current = null;
           await refreshMaps(intent).catch(report);
         }
       } finally {
+        if (requestRef.current === request) currentKind.current = null;
         endSwitch();
         await reconcile();
       }
@@ -331,9 +455,11 @@ export function usePanelBoards(
   async function newBoard() {
     report("");
     const request = ++requestRef.current;
-    const attempt = nextGeneration();
+    const attempt = nextIntent();
+    currentKind.current = "manual";
     pending.current = "new";
     let intent: number | undefined;
+    let opened = false;
     beginSwitch();
     try {
       const reservation = await rpc.call("reserveBoardSwitch", {
@@ -347,20 +473,26 @@ export function usePanelBoards(
         if (requestRef.current === request) await reconcileBoard(request);
         return;
       }
-      const ticket = reservation.ticket;
+      const reserved = reservation.ticket;
       await switchPanelBoard({
         stopOwn: () => stopOwnRef.current(),
         active: () => alive.current,
-        open: () =>
-          rpc.call("createBoard", {
+        open: () => {
+          opened = true;
+          return rpc.call("createBoard", {
             thread: threadId,
             generation: attempt,
             panel,
-            ticket,
-          }),
+            ticket: reserved,
+          });
+        },
         apply: (created) => {
-          if (requestRef.current !== request) return;
+          if (requestRef.current !== request || !alive.current) return;
           syncGeneration(created.generation);
+          if (!created.selected) {
+            void reconcileBoard(request);
+            return;
+          }
           addKnownBoard(created.id);
           setBoard(created.id);
         },
@@ -374,11 +506,21 @@ export function usePanelBoards(
       return;
     } finally {
       try {
+        if (!opened)
+          await rpc
+            .call("cancelBoardSwitch", {
+              thread: threadId,
+              panel,
+              generation: attempt,
+            })
+            .catch(() => {});
         if (alive.current && requestRef.current === request) {
           pending.current = null;
+          currentKind.current = null;
           await refreshMaps(intent).catch(report);
         }
       } finally {
+        if (requestRef.current === request) currentKind.current = null;
         endSwitch();
         await reconcile();
       }
@@ -407,6 +549,7 @@ export function usePanelBoards(
   return {
     panel,
     generation,
+    intent,
     board,
     maps,
     knownBoards,

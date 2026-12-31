@@ -26,6 +26,7 @@ export function useVoice(
   visible: boolean,
   report: (error: unknown) => void,
   emit?: Emit,
+  intent: number = generation,
 ) {
   const boardRef = useRef(board);
   boardRef.current = board;
@@ -62,20 +63,21 @@ export function useVoice(
     return () =>
       document.removeEventListener("visibilitychange", checkVisibility);
   }, [visible, listening, cancel]);
-  const mounted = useRef({ board, generation });
+  const mounted = useRef({ board, generation, intent });
   useEffect(() => {
     if (
       mounted.current.board !== board ||
-      mounted.current.generation !== generation
+      mounted.current.generation !== generation ||
+      mounted.current.intent !== intent
     ) {
-      mounted.current = { board, generation };
+      mounted.current = { board, generation, intent };
       if (current.current) {
         current.current.abort();
         current.current = null;
         setTake(null);
       }
     }
-  }, [board, generation]);
+  }, [board, generation, intent]);
 
   async function start(title: string, context: string, onSent?: () => void) {
     if (current.current || !visible) return;

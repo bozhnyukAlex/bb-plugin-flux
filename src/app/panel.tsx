@@ -44,6 +44,7 @@ type BoardProps = {
   board: string;
   panel: string;
   generation: number;
+  intent: number;
   maps: BoardCard[];
   trace: ReturnType<typeof useTrace>;
   call: ReturnType<typeof useConversation>;
@@ -62,6 +63,7 @@ function Board({
   board,
   panel,
   generation,
+  intent,
   maps,
   trace,
   call,
@@ -112,6 +114,7 @@ function Board({
     visible,
     report,
     trace.emit,
+    intent,
   );
   const captureGate = useRef(false);
   const { scene, connected, send, readFailed } = useScene({
@@ -703,6 +706,7 @@ function Source({ threadId }: { threadId: string }) {
   const {
     panel,
     generation,
+    intent,
     board,
     maps,
     knownBoards,
@@ -756,6 +760,7 @@ function Source({ threadId }: { threadId: string }) {
       board={board}
       panel={panel}
       generation={generation}
+      intent={intent}
       maps={maps}
       trace={trace}
       call={call}

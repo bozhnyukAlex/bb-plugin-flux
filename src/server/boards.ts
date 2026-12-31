@@ -239,10 +239,25 @@ export function createBoards(
   const latestOwner = new Map<string, { ticket: number; panel?: string }>();
   const generations = new Map<string, Map<string, number>>();
   const confirmed = new Map<string, Map<string, number>>();
+  // The server owns the active call ID of each panel. Connections carry their
+  // mode, while permissions are granted per call and revoked individually.
+  type VoiceConnection = {
+    thread: string;
+    panel: string;
+    call: string;
+    tools: boolean;
+  };
+  const voiceConnections = new Map<string, VoiceConnection>();
   const voiceCalls = new Map<string, Set<string>>();
   const pendingSwitches = new Map<
     number,
-    { thread: string; voice: boolean; panel?: string }
+    {
+      thread: string;
+      voice: boolean;
+      panel?: string;
+      generation?: number;
+      operation?: string;
+    }
   >();
   type VoiceOperation = {
     thread: string;
@@ -261,6 +276,8 @@ export function createBoards(
   };
   const voiceOperations = new Map<string, VoiceOperation>();
   const operationKey = (thread: string, id: string) => thread + "\0" + id;
+  const connectionKey = (thread: string, panel: string, call: string) =>
+    operationKey(thread + "\0" + panel, call);
   let order = 0;
   let leaseSeq = 0;
   function registerPanel(thread: string, panel: string) {
@@ -291,7 +308,7 @@ export function createBoards(
   function voiceCallLive(thread: string, panel?: string, call?: string) {
     return callActive(thread, panel, call);
   }
-  function registerVoiceCall(thread: string, panel: string, call: string) {
+  function grantVoiceCall(thread: string, panel: string, call: string) {
     const key = thread + "\0" + panel;
     let calls = voiceCalls.get(key);
     if (!calls) {
@@ -301,19 +318,68 @@ export function createBoards(
     calls.add(call);
     return call;
   }
+  function openVoiceCall(thread: string, panel: string, tools: boolean) {
+    const call = randomUUID();
+    voiceConnections.set(connectionKey(thread, panel, call), {
+      thread,
+      panel,
+      call,
+      tools,
+    });
+    if (tools) grantVoiceCall(thread, panel, call);
+    return call;
+  }
+  function activateVoiceCall(thread: string, panel: string, call: string) {
+    if (!panelLive(thread, panel))
+      throw Error("The visible Flux panel is unavailable.");
+    const connection = voiceConnections.get(connectionKey(thread, panel, call));
+    if (
+      !connection ||
+      connection.thread !== thread ||
+      connection.panel !== panel ||
+      !connection.tools
+    )
+      throw Error("The visible Flux panel is unavailable.");
+    return grantVoiceCall(thread, panel, call);
+  }
   function releaseVoiceCall(thread: string, panel: string, call: string) {
     const key = thread + "\0" + panel;
     const calls = voiceCalls.get(key);
-    if (!calls) return;
-    calls.delete(call);
-    if (!calls.size) voiceCalls.delete(key);
+    if (calls) {
+      calls.delete(call);
+      if (!calls.size) voiceCalls.delete(key);
+    }
+  }
+  function pruneOperations(thread: string, panel: string, call: string) {
+    for (const [key, operation] of voiceOperations)
+      if (
+        operation.thread === thread &&
+        operation.panel === panel &&
+        operation.call === call
+      )
+        voiceOperations.delete(key);
+  }
+  function closeVoiceCall(thread: string, panel: string, call: string) {
+    if (!call) return;
+    voiceConnections.delete(connectionKey(thread, panel, call));
+    releaseVoiceCall(thread, panel, call);
+    pruneOperations(thread, panel, call);
   }
   function releasePanelVoiceCalls(thread: string, panel: string) {
+    for (const [key, connection] of voiceConnections)
+      if (connection.thread === thread && connection.panel === panel)
+        voiceConnections.delete(key);
     voiceCalls.delete(thread + "\0" + panel);
+    for (const [key, operation] of voiceOperations)
+      if (operation.thread === thread && operation.panel === panel)
+        voiceOperations.delete(key);
   }
   function manualPending(thread: string) {
-    for (const pending of pendingSwitches.values())
-      if (pending.thread === thread && !pending.voice) return true;
+    for (const [ticket, pending] of pendingSwitches) {
+      if (pending.thread !== thread || pending.voice) continue;
+      if (latest.get(thread) !== ticket) continue;
+      return true;
+    }
     return false;
   }
   function guardCurrent(
@@ -353,19 +419,7 @@ export function createBoards(
     if (!current || current.lease !== lease || current.closed)
       throw Error("Panel registration is stale.");
     current.confirmed = true;
-    let byThread = generations.get(thread);
-    if (!byThread) {
-      byThread = new Map();
-      generations.set(thread, byThread);
-    }
-    const previousGeneration = byThread.get(panel);
-    const actualGeneration = bindingGeneration(thread);
-    if (
-      previousGeneration === undefined ||
-      actualGeneration > previousGeneration
-    )
-      byThread.set(panel, actualGeneration);
-    confirmGeneration(thread, panel, actualGeneration);
+    confirmGeneration(thread, panel, bindingGeneration(thread));
     if (lease > activeLease(thread)) {
       activePanel.set(thread, panel);
       confirmedLease.set(thread, lease);
@@ -382,19 +436,10 @@ export function createBoards(
   function closePanel(thread: string, panel: string) {
     const entry = registerPanel(thread, panel);
     entry.closed = true;
-    voiceCalls.delete(thread + "\0" + panel);
     for (const [ticket, pending] of pendingSwitches)
       if (pending.thread === thread && pending.panel === panel)
         pendingSwitches.delete(ticket);
-    for (const operation of voiceOperations.values())
-      if (
-        operation.thread === thread &&
-        operation.panel === panel &&
-        operation.status === "reserved"
-      ) {
-        operation.status = "failed";
-        operation.error = "The visible Flux panel is unavailable.";
-      }
+    releasePanelVoiceCalls(thread, panel);
     panelClosedListener(thread, panel);
     if (activePanel.get(thread) !== panel) return null;
     let nextPanel: string | undefined;
@@ -437,33 +482,90 @@ export function createBoards(
     guard?: BoardSwitchGuard,
   ) {
     const entry = registerPanel(thread, panel);
-    const stale = () => ({
-      ticket: null,
-      generation: bindingGeneration(thread),
-    });
-    if (entry.closed || !entry.confirmed) return stale();
+    const stale = (error?: string) => {
+      if (error && guard && panel) {
+        const key = operationKey(thread, guard.id);
+        const existing = voiceOperations.get(key);
+        if (
+          !existing ||
+          existing.status === "failed" ||
+          existing.status === "reserved"
+        )
+          voiceOperations.set(key, {
+            thread,
+            panel,
+            call: guard.call,
+            id: guard.id,
+            from: guard.from,
+            generation: guard.generation,
+            ticket: 0,
+            status: "failed",
+            error,
+          });
+      }
+      return { ticket: null, generation: bindingGeneration(thread) };
+    };
+    if (entry.closed || !entry.confirmed)
+      return stale("The visible Flux panel is unavailable.");
     if (confirmed.get(thread)?.get(panel) !== bindingGeneration(thread))
-      return stale();
+      return stale("The view changed. Switch again from the current map.");
     if (guard) {
-      if (!guardCurrent(thread, panel, guard)) return stale();
-      if (manualPending(thread)) return stale();
+      if (!guardCurrent(thread, panel, guard))
+        return stale("The view changed. Switch again from the current map.");
+      if (manualPending(thread))
+        return stale("The view changed. Switch again from the current map.");
       const existing = voiceOperations.get(operationKey(thread, guard.id));
-      if (existing && existing.status !== "failed") return stale();
+      if (
+        existing &&
+        existing.status !== "failed" &&
+        existing.status !== "reserved"
+      )
+        return stale();
+      if (
+        existing?.status === "reserved" &&
+        (existing.panel !== panel ||
+          existing.call !== guard.call ||
+          existing.from !== guard.from ||
+          existing.generation !== guard.generation)
+      )
+        return stale();
     }
-    if (generation !== undefined) {
+    const attempt = generation;
+    if (attempt !== undefined) {
       let byThread = generations.get(thread);
       if (!byThread) {
         byThread = new Map();
         generations.set(thread, byThread);
       }
       const previous = byThread.get(panel);
-      if (previous !== undefined && generation <= previous) return stale();
-      byThread.set(panel, generation);
+      if (previous !== undefined && attempt <= previous)
+        return stale("The view changed. Switch again from the current map.");
+      byThread.set(panel, attempt);
+    }
+    // A newer reservation supersedes older attempts that can no longer apply.
+    for (const [pendingTicket, pending] of pendingSwitches) {
+      if (pending.thread !== thread) continue;
+      pendingSwitches.delete(pendingTicket);
+      if (pending.operation) {
+        const operation = voiceOperations.get(pending.operation);
+        if (operation?.status === "reserved") {
+          operation.status = "failed";
+          operation.error = "Map switch superseded by a newer request.";
+        }
+      }
     }
     const ticket = ++order;
     latest.set(thread, ticket);
     latestOwner.set(thread, { ticket, panel });
-    pendingSwitches.set(ticket, { thread, voice: !!guard, panel });
+    const operationId =
+      guard && panel ? operationKey(thread, guard.id) : undefined;
+    pendingSwitches.set(ticket, {
+      thread,
+      voice: !!guard,
+      panel,
+      generation: attempt,
+      operation: operationId,
+    });
     if (guard && panel)
       voiceOperations.set(operationKey(thread, guard.id), {
         thread,
@@ -476,6 +578,54 @@ export function createBoards(
         status: "reserved",
       });
     return { ticket, generation: bindingGeneration(thread) };
+  }
+  function registerVoiceOperation(
+    thread: string,
+    panel: string,
+    call: string,
+    id: string,
+    from: string,
+    generation: number,
+  ) {
+    const key = operationKey(thread, id);
+    const existing = voiceOperations.get(key);
+    if (existing) return;
+    voiceOperations.set(key, {
+      thread,
+      panel,
+      call,
+      id,
+      from,
+      generation,
+      ticket: 0,
+      status: "reserved",
+    });
+  }
+  function failVoiceOperation(thread: string, id: string, error: string) {
+    const operation = voiceOperations.get(operationKey(thread, id));
+    if (operation?.status !== "reserved") return;
+    operation.status = "failed";
+    operation.error = error;
+  }
+  function cancelBoardSwitch(
+    thread: string,
+    panel: string,
+    generation?: number,
+  ) {
+    for (const [ticket, pending] of pendingSwitches) {
+      if (pending.thread !== thread || pending.panel !== panel) continue;
+      if (generation !== undefined && pending.generation !== generation)
+        continue;
+      pendingSwitches.delete(ticket);
+      if (pending.operation) {
+        const operation = voiceOperations.get(pending.operation);
+        if (operation?.status === "reserved") {
+          operation.status = "failed";
+          operation.error = "Map switch cancelled.";
+        }
+      }
+    }
+    return null;
   }
   function beginAttempt(
     thread: string,
@@ -499,6 +649,8 @@ export function createBoards(
           return { lease, ticket: undefined };
         // The panel may have closed after reserving; the reserved ticket still
         // belongs to that initiated switch and applies only while it is latest.
+        // Consume the ticket so a repeated Open or Create cannot apply twice.
+        latestOwner.delete(thread);
         return { lease, ticket: reserved };
       }
       if (entry.closed) return { lease, ticket: undefined };
@@ -870,6 +1022,11 @@ export function createBoards(
         ok: false,
         error: "The visible Flux panel is unavailable.",
       };
+    if (manualPending(thread))
+      return {
+        ok: false,
+        error: "The view changed. Switch again from the current map.",
+      };
     if (deleted(board)) return { ok: false, error: "Map unavailable." };
     const r = row(board);
     if (!r || r.project !== p) return { ok: false, error: "Map unavailable." };
@@ -919,16 +1076,71 @@ export function createBoards(
     archived?: boolean;
     name?: string;
     error?: string;
+    currentBoard?: string | null;
+    currentGeneration?: number;
   }> {
     const operation = voiceOperations.get(operationKey(thread, input.id));
     if (
       !operation ||
       operation.thread !== thread ||
       (input.panel && operation.panel !== input.panel) ||
-      (input.call && operation.call !== input.call) ||
-      operation.target !== input.boardId
+      (input.call && operation.call !== input.call)
     )
       return { status: "unknown", error: "Unknown switch." };
+    const currentBoard = selected(thread);
+    const currentGeneration = bindingGeneration(thread);
+    if (operation.status === "applied") {
+      if (operation.target !== input.boardId)
+        // Another switch completed for this command ID; it is not this target.
+        return { status: "unknown" };
+      if (
+        operation.target !== currentBoard ||
+        operation.appliedGeneration !== currentGeneration
+      )
+        return {
+          status: "failed",
+          board: operation.target,
+          generation: currentGeneration,
+          error: "The view changed. Switch again from the current map.",
+          currentBoard,
+          currentGeneration,
+        };
+      return {
+        status: "applied",
+        board: operation.target,
+        generation: operation.appliedGeneration,
+        archived: operation.archived,
+        name: operation.name,
+        currentBoard,
+        currentGeneration,
+      };
+    }
+    if (operation.status === "failed") {
+      if (operation.target !== undefined && operation.target !== input.boardId)
+        return { status: "unknown" };
+      return {
+        status: "failed",
+        board: operation.target,
+        generation: currentGeneration,
+        error: operation.error,
+        currentBoard,
+        currentGeneration,
+      };
+    }
+    if (operation.target !== undefined && operation.target !== input.boardId)
+      return { status: "unknown" };
+    if (
+      operation.status === "reserved" &&
+      operation.generation !== currentGeneration
+    )
+      return {
+        status: "failed",
+        board: operation.target,
+        generation: currentGeneration,
+        error: "The view changed. Switch again from the current map.",
+        currentBoard,
+        currentGeneration,
+      };
     return {
       status: operation.status,
       board: operation.target,
@@ -936,6 +1148,8 @@ export function createBoards(
       archived: operation.archived,
       name: operation.name,
       error: operation.error,
+      currentBoard,
+      currentGeneration,
     };
   }
   async function panelState(
@@ -999,7 +1213,7 @@ export function createBoards(
       publishList();
       return info(
         id,
-        id,
+        selected(thread) === id ? id : null,
         bindingGeneration(thread),
         lease ?? activeLease(thread),
       )!;
@@ -1028,8 +1242,17 @@ export function createBoards(
             status: "reserved" as const,
           })
         : undefined;
-    if (guard && operation && request?.panel)
+    if (guard && operation && request?.panel) {
+      if (
+        operation.thread !== thread ||
+        operation.panel !== request.panel ||
+        operation.call !== guard.call ||
+        operation.from !== guard.from ||
+        operation.generation !== guard.generation
+      )
+        throw Error("The view changed. Switch again from the current map.");
       voiceOperations.set(operationKey(thread, guard.id), operation);
+    }
     let applied = false;
     const { lease, ticket } = beginAttempt(
       thread,
@@ -1078,7 +1301,7 @@ export function createBoards(
         });
       return info(
         board,
-        selected(thread),
+        applied && selected(thread) === board ? board : null,
         bindingGeneration(thread),
         lease ?? activeLease(thread),
       )!;
@@ -1484,8 +1707,9 @@ export function createBoards(
     switchStatus,
     panelLive,
     voiceCallLive,
-    registerVoiceCall,
-    releaseVoiceCall,
+    openVoiceCall,
+    activateVoiceCall,
+    closeVoiceCall,
     releasePanelVoiceCalls,
     confirmPanel,
     closePanel,
@@ -1496,6 +1720,9 @@ export function createBoards(
       panelClosedListener = fn;
     },
     reserveBoardSwitch,
+    registerVoiceOperation,
+    failVoiceOperation,
+    cancelBoardSwitch,
     setRecordingPanel(
       fn: (board: string, thread?: string) => string | undefined,
     ) {

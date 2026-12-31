@@ -233,8 +233,19 @@ export type SavedTools = {
     archived?: boolean;
     name?: string;
     error?: string;
+    currentBoard?: string | null;
+    currentGeneration?: number;
   }>;
   switchLive?(input: { panel?: string; call?: string }): boolean;
+  switchBegin?(input: {
+    id: string;
+    boardId: string;
+    source: string;
+    generation: number;
+    panel?: string;
+    call?: string;
+  }): void;
+  switchFail?(input: { id: string; error: string }): void;
   list(): Promise<object>;
   canvas(
     boardId: string,
@@ -282,6 +293,7 @@ export function canvasBridge(
     recordingBoard === undefined || board === recordingBoard;
   const callBoards = new Map<string, string | undefined>();
   const callRevs = new Map<string, number | undefined>();
+  const commandBoards = new Map<string, string | undefined>();
   function isListCall(call: Item) {
     try {
       const parsed = JSON.parse(call.arguments);
@@ -290,9 +302,27 @@ export function canvasBridge(
       return false;
     }
   }
+  const boardOfCall = (call: Item) => {
+    let target = callBoards.get(call.call_id);
+    if (target === undefined) {
+      try {
+        const parsed = JSON.parse(call.arguments);
+        if (
+          typeof parsed?.boardId === "string" &&
+          /^[A-Za-z0-9_-]+$/.test(parsed.boardId)
+        ) {
+          target = parsed.boardId;
+          callBoards.set(call.call_id, target);
+        }
+      } catch {
+        // Invalid arguments are reported after parsing.
+      }
+    }
+    return target;
+  };
   const emitForCall = (call: Item) => {
     if (isListCall(call)) return undefined;
-    const target = callBoards.get(call.call_id);
+    const target = boardOfCall(call);
     if (target && target !== panelBoard) return undefined;
     return owns(target ?? panelBoard) ? emit : undefined;
   };
@@ -310,6 +340,7 @@ export function canvasBridge(
       snapshot: boolean;
       review: boolean;
       finish: (text: string, image?: string, advanced?: number) => void;
+      board?: string;
       switch?: {
         id: string;
         target: string;
@@ -536,7 +567,13 @@ export function canvasBridge(
               : {}),
           });
         }
-      pending.set(id, { snapshot, review: changesDrawing(args), finish });
+      commandBoards.set(id, panelBoard);
+      pending.set(id, {
+        snapshot,
+        review: changesDrawing(args),
+        finish,
+        board: panelBoard,
+      });
       const rev =
         args.action === "graph" || args.action === "marks"
           ? callRevs.get(group[0].call_id)
@@ -672,24 +709,37 @@ export function canvasBridge(
       return "The view changed. Switch again from the current map.";
     return undefined;
   }
-  function confirmSwitch(turn: Turn, target: string, text: string) {
-    if (!turn.delegation || closed || turn.interrupted) return;
+  function confirmSwitch(
+    turn: Turn,
+    target: string,
+    text: string,
+  ): string | undefined {
+    if (closed || turn.interrupted)
+      return "View changed or interrupted. Cancel this action.";
+    if (!panel || !voiceCall) return "The visible Flux panel is unavailable.";
+    if (saved?.switchLive && !saved.switchLive({ panel, call: voiceCall }))
+      return "The visible Flux panel is unavailable.";
     let parsed: { ok?: boolean; boardId?: string; ready?: boolean };
     try {
       parsed = JSON.parse(text);
     } catch {
-      return;
+      return "Map switch failed.";
     }
-    if (parsed.ok !== true || parsed.boardId !== target) return;
-    if (panelBoard !== target || !panelReady) return;
-    const delegation = delegations.get(turn.delegation) ?? {
-      version: turn.version,
-      utterance: turn.utterance ?? currentUtterance(),
-    };
-    delegation.version = version;
-    delegation.switched = { board: target, generation: panelBinding };
-    delegations.set(turn.delegation, delegation);
-    if (!parallel) turn.version = version;
+    if (parsed.ok !== true || parsed.boardId !== target)
+      return "Map switch failed.";
+    if (panelBoard !== target || !panelReady)
+      return "The view changed. Switch again from the current map.";
+    if (turn.delegation) {
+      const delegation = delegations.get(turn.delegation) ?? {
+        version: turn.version,
+        utterance: turn.utterance ?? currentUtterance(),
+      };
+      delegation.version = version;
+      delegation.switched = { board: target, generation: panelBinding };
+      delegations.set(turn.delegation, delegation);
+      if (!parallel) turn.version = version;
+    }
+    return undefined;
   }
   function dispatchSwitch(
     op: Extract<Command, { targets: string[] }>,
@@ -725,16 +775,10 @@ export function canvasBridge(
         if (afterCheck) return switchError(afterCheck);
         if (!check.ok) return switchError(check.error ?? "Map unavailable.");
         if (check.already) {
-          confirmSwitch(
-            turn,
-            destination,
-            JSON.stringify({
-              ok: true,
-              boardId: destination,
-              already: true,
-              ready: true,
-            }),
-          );
+          if (panelBoard !== destination || !panelReady)
+            return switchError(
+              "The view changed. Switch again from the current map.",
+            );
           const text = JSON.stringify({
             ok: true,
             boardId: destination,
@@ -743,6 +787,8 @@ export function canvasBridge(
             name: check.name,
             generation: check.generation,
           });
+          const failed = confirmSwitch(turn, destination, text);
+          if (failed) return switchError(failed);
           const id = randomUUID();
           if (emitForCall(call))
             recordResult(call, turn, { text, id }, started);
@@ -751,22 +797,58 @@ export function canvasBridge(
         const beforeSend = staleSwitch(turn);
         if (beforeSend) return switchError(beforeSend);
         const id = randomUUID();
+        saved.switchBegin?.({
+          id,
+          boardId: destination,
+          source,
+          generation,
+          panel,
+          call: voiceCall,
+        });
         return await new Promise<Result>((resolve) => {
           let finished = false;
           function finish(text: string, image?: string) {
             if (finished) return;
             finished = true;
             pending.delete(id);
-            confirmSwitch(turn, destination, text);
-            const result = { text, id };
+            let success = false;
+            try {
+              success = JSON.parse(text)?.ok === true;
+            } catch {
+              success = false;
+            }
+            let resultText = text;
+            if (success) {
+              const failed = confirmSwitch(turn, destination, text);
+              if (failed) {
+                saved?.switchFail?.({ id, error: failed });
+                resultText = JSON.stringify({ ok: false, error: failed });
+              }
+            } else {
+              try {
+                const parsed = JSON.parse(text);
+                saved?.switchFail?.({
+                  id,
+                  error:
+                    typeof parsed?.error === "string"
+                      ? parsed.error
+                      : "Map switch failed.",
+                });
+              } catch {
+                saved?.switchFail?.({ id, error: "Map switch failed." });
+              }
+            }
+            const result = { text: resultText, id };
             if (emitForCall(call))
               recordResult(call, turn, result, started, image);
             resolve(result);
           }
+          commandBoards.set(id, destination);
           pending.set(id, {
             snapshot: false,
             review: false,
             finish,
+            board: destination,
             switch: {
               id,
               target: destination,
@@ -1066,8 +1148,10 @@ export function canvasBridge(
               if (
                 status.status !== "applied" ||
                 status.board !== operation.target ||
-                (panelBinding !== undefined &&
-                  status.generation !== panelBinding) ||
+                panelBinding === undefined ||
+                status.generation !== panelBinding ||
+                status.currentBoard !== operation.target ||
+                status.currentGeneration !== status.generation ||
                 panelBoard !== operation.target ||
                 !panelReady
               )
@@ -1109,6 +1193,8 @@ export function canvasBridge(
     result(id: string, text: string, image?: string, advanced?: number) {
       const entry = pending.get(id);
       if (!entry) {
+        const owner = commandBoards.get(id);
+        if (!owns(owner ?? panelBoard)) return;
         emit?.("tool.late", { id }, "warning");
         return;
       }
@@ -1158,13 +1244,18 @@ export function canvasBridge(
             binding: panelBinding,
             version,
           };
+        const ownedPending = [...pending.entries()]
+          .filter(([pendingId, entry]) =>
+            owns(entry.board ?? commandBoards.get(pendingId) ?? panelBoard),
+          )
+          .map(([pendingId]) => pendingId);
         emit?.(
           "model.interrupted",
           {
-            pending: [...pending.keys()],
+            pending: ownedPending,
             responses: [...turns.values()].map((t) => t.response),
           },
-          pending.size ? "warning" : "info",
+          ownedPending.length ? "warning" : "info",
         );
         for (const turn of turns.values()) turn.interrupted = true;
         // Interrupting a turn stops the wait, not a write already sent to BB.
@@ -1234,7 +1325,12 @@ export function canvasBridge(
         } catch {
           // Invalid arguments are reported after parsing.
         }
-        if (!listRequest && requestedBoard && requestedBoard === panelBoard)
+        if (
+          !listRequest &&
+          requestedBoard &&
+          requestedBoard === panelBoard &&
+          owns(requestedBoard)
+        )
           emit?.("tool.request", {
             tool: e.item.name,
             callId: e.item.call_id,
@@ -1247,11 +1343,13 @@ export function canvasBridge(
         e.type === "response.output_item.done" &&
         e.item?.type === "function_call"
       ) {
-        emit?.(
-          "tool.duplicate",
-          { callId: e.item.call_id, tool: e.item.name },
-          "warning",
-        );
+        const duplicateBoard = boardOfCall(e.item) ?? panelBoard;
+        if (owns(duplicateBoard))
+          emit?.(
+            "tool.duplicate",
+            { callId: e.item.call_id, tool: e.item.name },
+            "warning",
+          );
       }
       if (
         e.type === "response.done" ||

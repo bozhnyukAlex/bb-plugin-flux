@@ -64,6 +64,33 @@ export const workContract = {
       generation: z.number().int().nonnegative(),
     }),
   },
+  cancelBoardSwitch: {
+    input: z.strictObject({
+      thread,
+      panel: z.uuid(),
+      generation: z.number().int().nonnegative().optional(),
+    }),
+    output: z.null(),
+  },
+  boardSwitchStatus: {
+    input: z.strictObject({
+      thread,
+      panel: z.uuid(),
+      id: z.string().min(1).max(128),
+      call: z.string().min(1).max(128),
+      boardId: thread,
+    }),
+    output: z.strictObject({
+      status: z.enum(["unknown", "reserved", "applied", "failed"]),
+      board: thread.optional(),
+      generation: z.number().int().nonnegative().optional(),
+      archived: z.boolean().optional(),
+      name: boardInfo.shape.name.optional(),
+      error: z.string().optional(),
+      currentBoard: thread.nullable().optional(),
+      currentGeneration: z.number().int().nonnegative().optional(),
+    }),
+  },
   boardState: {
     input: z.strictObject({
       thread,
@@ -584,6 +611,20 @@ export function createWork(
         guard,
       }: z.infer<typeof workContract.reserveBoardSwitch.input>) =>
         boards.reserveBoardSwitch(thread, panel, generation, guard),
+      cancelBoardSwitch: ({
+        thread,
+        panel,
+        generation,
+      }: z.infer<typeof workContract.cancelBoardSwitch.input>) =>
+        boards.cancelBoardSwitch(thread, panel, generation),
+      boardSwitchStatus: ({
+        thread,
+        panel,
+        id,
+        call,
+        boardId,
+      }: z.infer<typeof workContract.boardSwitchStatus.input>) =>
+        boards.switchStatus(thread, { id, boardId, panel, call }),
       boardState: ({
         thread,
         panel,

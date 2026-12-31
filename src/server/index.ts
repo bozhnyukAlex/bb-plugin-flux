@@ -191,6 +191,27 @@ export default function plugin(
     }) {
       return boards.switchStatus(thread, input);
     },
+    switchBegin(input: {
+      id: string;
+      boardId: string;
+      source: string;
+      generation: number;
+      panel?: string;
+      call?: string;
+    }) {
+      if (input.panel && input.call)
+        boards.registerVoiceOperation(
+          thread,
+          input.panel,
+          input.call,
+          input.id,
+          input.source,
+          input.generation,
+        );
+    },
+    switchFail(input: { id: string; error: string }) {
+      boards.failVoiceOperation(thread, input.id, input.error);
+    },
     switchLive(input: { panel?: string; call?: string }) {
       return boards.voiceCallLive(thread, input.panel, input.call);
     },
@@ -308,9 +329,10 @@ export default function plugin(
     savedFactory,
     (thread, board) => boards.view(thread, board),
     {
-      open: (thread, panel) =>
-        boards.registerVoiceCall(thread, panel, randomUUID()),
-      close: (thread, panel) => boards.releasePanelVoiceCalls(thread, panel),
+      open: (thread, panel, tools) =>
+        boards.openVoiceCall(thread, panel, tools),
+      close: (thread, panel, call) =>
+        boards.closeVoiceCall(thread, panel, call),
     },
   );
 
@@ -443,9 +465,7 @@ export default function plugin(
       call: string;
     }) => {
       await boards.project(caller);
-      if (!boards.panelLive(caller, panel))
-        throw Error("The visible Flux panel is unavailable.");
-      boards.registerVoiceCall(caller, panel, call);
+      boards.activateVoiceCall(caller, panel, call);
       return null;
     },
     voiceCallEnd: async ({
@@ -457,7 +477,7 @@ export default function plugin(
       panel: string;
       call: string;
     }) => {
-      boards.releaseVoiceCall(caller, panel, call);
+      boards.closeVoiceCall(caller, panel, call);
       return null;
     },
     library,

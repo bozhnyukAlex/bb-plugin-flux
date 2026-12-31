@@ -239,7 +239,7 @@ export function registerConversation(
   savedFactory: (thread: string, project: string) => SavedTools,
   view: (thread: string, board: string) => number | undefined = () => undefined,
   voiceCalls?: {
-    open: (thread: string, panel: string) => string;
+    open: (thread: string, panel: string, tools: boolean) => string;
     close: (thread: string, panel: string, call: string) => void;
   },
 ) {
@@ -288,7 +288,8 @@ export function registerConversation(
     function releaseCall() {
       if (released) return;
       released = true;
-      if (panelId) voiceCalls?.close(threadParam!, panelId, voiceCall ?? "");
+      if (panelId && voiceCall)
+        voiceCalls?.close(threadParam!, panelId, voiceCall);
     }
 
     function finish(message?: string) {
@@ -336,7 +337,7 @@ export function registerConversation(
         emit?.("call.ready");
         clearTimeout(deadline);
         activity();
-        send({ type: "ready" });
+        send({ type: "ready", ...(voiceCall ? { call: voiceCall } : {}) });
       };
       upstream.onerror = () => finish(errorMessage(null));
       upstream.onclose = () =>
@@ -479,7 +480,7 @@ export function registerConversation(
       if (signal.aborted) return;
       live = choice.model === "gpt-live-1.2";
       if (choice.access && panelId && voiceCalls)
-        voiceCall = voiceCalls.open(threadParam, panelId);
+        voiceCall = voiceCalls.open(threadParam, panelId, true);
       const authorization = "Bearer " + secret;
       const result = await negotiate(
         choice,

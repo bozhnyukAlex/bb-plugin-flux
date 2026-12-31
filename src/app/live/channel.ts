@@ -331,7 +331,17 @@ export class CanvasChannel {
     const from = request.fromBoard ?? viewBoard;
     if (from !== viewBoard)
       throw Error("The view changed. Switch again from the current map.");
-    if (boardId === viewBoard)
+    if (boardId === viewBoard) {
+      if (this.view.context.failed === true)
+        return JSON.stringify({
+          ok: false,
+          error: "Map switch failed. The map is unavailable.",
+        });
+      if (this.view.context.available === false)
+        return JSON.stringify({
+          ok: false,
+          error: "The map switch is not confirmed yet. Check the current view.",
+        });
       return JSON.stringify({
         ok: true,
         boardId,
@@ -340,6 +350,7 @@ export class CanvasChannel {
         selected: this.view.context.selected ?? null,
         level: this.view.context.level ?? null,
       });
+    }
     if (!this.mapSwitch) throw Error("Map switching is unavailable.");
     for (const [previous, wait] of this.switchWaits) {
       this.switchWaits.delete(previous);
@@ -411,13 +422,29 @@ export class CanvasChannel {
     }
     if (first.kind === "ready") {
       const settled = await outcomeTask;
-      if (settled.kind === "error")
+      if (settled.kind === "error") {
+        cleanup();
         return JSON.stringify({ ok: false, error: settled.error });
+      }
       if (!settled.outcome.ok) {
         cleanup();
         return JSON.stringify({
           ok: false,
           error: settled.outcome.error ?? "Map switch failed.",
+        });
+      }
+      const appliedGeneration =
+        typeof first.context.generation === "number"
+          ? first.context.generation
+          : settled.outcome.generation;
+      if (
+        settled.outcome.generation !== undefined &&
+        appliedGeneration !== settled.outcome.generation
+      ) {
+        cleanup();
+        return JSON.stringify({
+          ok: false,
+          error: "Map switch interrupted. Check the current view.",
         });
       }
       return JSON.stringify({
@@ -426,10 +453,7 @@ export class CanvasChannel {
         ready: true,
         archived: settled.outcome.archived,
         name: settled.outcome.name,
-        generation:
-          typeof first.context.generation === "number"
-            ? first.context.generation
-            : settled.outcome.generation,
+        generation: appliedGeneration,
         rev: first.context.sceneRevision,
         selected: first.context.selected ?? null,
         level: first.context.level ?? null,
@@ -447,16 +471,25 @@ export class CanvasChannel {
     cleanup();
     if (next.kind === "error")
       return JSON.stringify({ ok: false, error: next.error });
+    const appliedGeneration =
+      typeof next.context.generation === "number"
+        ? next.context.generation
+        : outcome.generation;
+    if (
+      outcome.generation !== undefined &&
+      appliedGeneration !== outcome.generation
+    )
+      return JSON.stringify({
+        ok: false,
+        error: "Map switch interrupted. Check the current view.",
+      });
     return JSON.stringify({
       ok: true,
       boardId,
       ready: true,
       archived: outcome.archived,
       name: outcome.name,
-      generation:
-        typeof next.context.generation === "number"
-          ? next.context.generation
-          : outcome.generation,
+      generation: appliedGeneration,
       rev: next.context.sceneRevision,
       selected: next.context.selected ?? null,
       level: next.context.level ?? null,

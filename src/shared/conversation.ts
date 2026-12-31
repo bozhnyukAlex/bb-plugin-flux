@@ -131,7 +131,7 @@ export type FromCanvas =
 
 export type FromProvider =
   | CanvasRequest
-  | { type: "ready" }
+  | { type: "ready"; call?: string }
   | { type: "answer"; sdp: string }
   | { type: "interrupt" }
   | { type: "error"; message: string };
