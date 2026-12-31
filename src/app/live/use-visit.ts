@@ -54,11 +54,14 @@ export function useBoardVisit({
   const ignoredRevRef = useRef(0);
   summaryRef.current = summary;
   if (summary) ignoredRevRef.current = Math.max(ignoredRevRef.current, rev);
-  const shownRev = shown ? rev : 0;
+  const shownRev = visible && shown ? rev : 0;
   const shownMax = useRef(0);
+  const shownEventMax = useRef(0);
   if (shownRev > shownMax.current) shownMax.current = shownRev;
   const revRef = useRef(shownRev);
   revRef.current = shownRev;
+  const shownRevRef = useRef(shownRev);
+  shownRevRef.current = shownRev;
   const seenRef = useRef({ rev: 0, event: 0 });
   const lastRevRef = useRef(rev);
   const readyRef = useRef(false);
@@ -166,6 +169,8 @@ export function useBoardVisit({
   useEffect(() => {
     readyRef.current = false;
     pendingWorkspaceEvent.current = 0;
+    shownMax.current = shownRevRef.current;
+    shownEventMax.current = 0;
     setConfirm(null);
     if (!visible) {
       releaseConfirm(null);
@@ -176,12 +181,31 @@ export function useBoardVisit({
     const cancelled = new Promise<null>((resolve) => {
       cancelVisit = () => resolve(null);
     });
+    let disposed: BoardBoundary | null = null;
+    const flushDisposed = async () => {
+      const boundary = disposed;
+      disposed = null;
+      if (!boundary) return;
+      try {
+        await rpc.call("markBoardSeen", {
+          thread,
+          board,
+          rev: boundary.rev,
+          event: boundary.event,
+        });
+      } catch {
+        // A failed or lost flush must not block the next panel.
+      }
+    };
     seenRef.current = { rev: 0, event: 0 };
     lastRevRef.current = revRef.current;
     // A visit read and the confirmation of what it displayed form one
     // ordered map operation, so the next panel never reads before it.
     void queued<void>(key, async () => {
-      if (!active || !visible || !mounted.current) return;
+      if (!active || !visible || !mounted.current) {
+        await flushDisposed();
+        return;
+      }
       let visit: BoardVisit | null;
       try {
         visit = await Promise.race([
@@ -189,9 +213,13 @@ export function useBoardVisit({
           cancelled,
         ]);
       } catch {
+        await flushDisposed();
         return;
       }
-      if (!visit || !active || !visible || !mounted.current) return;
+      if (!visit || !active || !visible || !mounted.current) {
+        await flushDisposed();
+        return;
+      }
       const boundaryRev = visit.summary
         ? visit.head.rev
         : Math.max(visit.head.rev, shownMax.current);
@@ -212,17 +240,17 @@ export function useBoardVisit({
           setConfirm(boundary);
         },
       );
-      if (!confirmation) return;
+      if (!confirmation) {
+        await flushDisposed();
+        return;
+      }
       try {
-        await Promise.race([
-          rpc.call("markBoardSeen", {
-            thread,
-            board,
-            rev: confirmation.rev,
-            event: confirmation.event,
-          }),
-          cancelled,
-        ]);
+        await rpc.call("markBoardSeen", {
+          thread,
+          board,
+          rev: confirmation.rev,
+          event: confirmation.event,
+        });
       } catch {
         // A failed or lost confirmation must not block the next panel.
       }
@@ -232,6 +260,11 @@ export function useBoardVisit({
       readyRef.current = false;
       cancelVisit();
       releaseConfirm(null);
+      if (shownMax.current > 0 || shownEventMax.current > 0)
+        disposed = {
+          rev: shownMax.current,
+          event: shownEventMax.current,
+        };
     };
   }, [visible, board, thread, key, rpc, setSummaryState, releaseConfirm]);
   // Confirm only after the shown response has rendered.
@@ -259,6 +292,7 @@ export function useBoardVisit({
   const confirmWorkspace = useCallback(
     (event: number) => {
       if (!visible) return;
+      if (event > shownEventMax.current) shownEventMax.current = event;
       if (!readyRef.current) {
         pendingWorkspaceEvent.current = Math.max(
           pendingWorkspaceEvent.current,
