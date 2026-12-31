@@ -10771,3 +10771,313 @@ test("a first panel that never displays the map creates no visit marker", async 
     await host.harness.lifecycle.dispose();
   }
 });
+
+test("first visit read delayed before the server and markBoardSeen first keeps pre-existing material out of the next summary", async () => {
+  vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
+  const host = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk(),
+  });
+  plugin(host.bb);
+  const rpc = host.harness.behavior.callRpc;
+  const publish = host.bb.realtime.publish.bind(host.bb.realtime);
+  host.bb.realtime.publish = (channel: string, payload: unknown) => {
+    publish(channel, payload);
+    for (const listener of [...(hoisted.realtime.get(channel) ?? [])])
+      listener(payload);
+  };
+  let releaseVisit!: () => void;
+  try {
+    const A = await createMap(host.harness, "t1", "Auth");
+    await rpc("openBoard", { thread: "t1", board: A.id });
+    await rpc("patch", {
+      thread: "t1",
+      board: A.id,
+      edit: {
+        rev: 0,
+        nodes: [
+          {
+            id: "old",
+            kind: "service",
+            title: "Old",
+            color: "ice",
+            x: 0,
+            y: 0,
+          },
+        ],
+      },
+    });
+    await rpc("remember", {
+      thread: "t1",
+      board: A.id,
+      entry: {
+        title: "Old material",
+        body: "Before the first visit",
+        source: "synthetic",
+        targets: [],
+      },
+    });
+    let visitArrived!: () => void;
+    releaseVisit = () => {};
+    const visitGate = new Promise<void>((resolve) => {
+      releaseVisit = resolve;
+    });
+    const visitStarted = new Promise<void>((resolve) => {
+      visitArrived = resolve;
+    });
+    let holdVisit = true;
+    hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
+      const args = input as { thread?: string };
+      if (method === "visitBoard" && args.thread === "t1" && holdVisit) {
+        holdVisit = false;
+        visitArrived();
+        await visitGate;
+      }
+      return rpc(method, input);
+    });
+    const { default: Panel } = await import("../../src/app/panel");
+    const first = await mount(createElement(Panel, { threadId: "t1" }));
+    await visitStarted;
+    await vi.waitFor(() =>
+      expect(first.container.querySelector('[data-node="old"]')).toBeTruthy(),
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    await first.cleanup();
+    const db = host.bb.storage.database();
+    await vi.waitFor(() =>
+      expect(
+        db
+          .prepare("SELECT rev,event FROM board_visits WHERE board=?")
+          .get(A.id),
+      ).toEqual({ rev: 1, event: 1 }),
+    );
+    releaseVisit();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    await rpc("openBoard", { thread: "t2", board: A.id });
+    const second = await mount(createElement(Panel, { threadId: "t2" }));
+    await vi.waitFor(() =>
+      expect(second.container.querySelector('[data-node="old"]')).toBeTruthy(),
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(second.container.querySelector(".flux-visit")).toBeNull();
+    expect(
+      boardVisit.parse(await rpc("visitBoard", { thread: "t2", board: A.id }))
+        .summary,
+    ).toBeNull();
+    await second.cleanup();
+  } finally {
+    releaseVisit();
+    await host.harness.lifecycle.dispose();
+  }
+});
+
+test("first visit read delayed before the server does not confirm a revision added after the shown empty map", async () => {
+  vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
+  const host = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk(),
+  });
+  plugin(host.bb);
+  const rpc = host.harness.behavior.callRpc;
+  const publish = host.bb.realtime.publish.bind(host.bb.realtime);
+  host.bb.realtime.publish = (channel: string, payload: unknown) => {
+    publish(channel, payload);
+    for (const listener of [...(hoisted.realtime.get(channel) ?? [])])
+      listener(payload);
+  };
+  let releaseVisit!: () => void;
+  let releaseMark!: () => void;
+  try {
+    const A = await createMap(host.harness, "t1", "Auth");
+    await rpc("openBoard", { thread: "t1", board: A.id });
+    let visitArrived!: () => void;
+    let markArrived!: () => void;
+    releaseVisit = () => {};
+    releaseMark = () => {};
+    const visitGate = new Promise<void>((resolve) => {
+      releaseVisit = resolve;
+    });
+    const markGate = new Promise<void>((resolve) => {
+      releaseMark = resolve;
+    });
+    const visitStarted = new Promise<void>((resolve) => {
+      visitArrived = resolve;
+    });
+    const markStarted = new Promise<void>((resolve) => {
+      markArrived = resolve;
+    });
+    let holdVisit = true;
+    let holdMark = true;
+    hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
+      const args = input as { thread?: string };
+      if (method === "visitBoard" && args.thread === "t1" && holdVisit) {
+        holdVisit = false;
+        visitArrived();
+        await visitGate;
+      }
+      if (method === "markBoardSeen" && args.thread === "t1" && holdMark) {
+        holdMark = false;
+        markArrived();
+        await markGate;
+      }
+      return rpc(method, input);
+    });
+    const { default: Panel } = await import("../../src/app/panel");
+    const first = await mount(createElement(Panel, { threadId: "t1" }));
+    await visitStarted;
+    await vi.waitFor(() =>
+      expect(first.container.querySelector(".flux-world")).toBeTruthy(),
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    await first.cleanup();
+    await markStarted;
+    await rpc("patch", {
+      thread: "t1",
+      board: A.id,
+      edit: {
+        rev: 0,
+        nodes: [
+          {
+            id: "one",
+            kind: "service",
+            title: "One",
+            color: "ice",
+            x: 0,
+            y: 0,
+          },
+        ],
+      },
+    });
+    releaseVisit();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    releaseMark();
+    const db = host.bb.storage.database();
+    await vi.waitFor(() =>
+      expect(
+        db
+          .prepare("SELECT rev,event FROM board_visits WHERE board=?")
+          .get(A.id),
+      ).toEqual({ rev: 0, event: 0 }),
+    );
+    await rpc("openBoard", { thread: "t2", board: A.id });
+    const second = await mount(createElement(Panel, { threadId: "t2" }));
+    await vi.waitFor(() =>
+      expect(
+        second.container.querySelector(".flux-visit")?.textContent,
+      ).toContain("1 component added"),
+    );
+    await vi.waitFor(async () => {
+      const after = boardVisit.parse(
+        await rpc("visitBoard", { thread: "t2", board: A.id }),
+      );
+      expect(after.summary).toBeNull();
+    });
+    await second.cleanup();
+    await rpc("openBoard", { thread: "t3", board: A.id });
+    const third = await mount(createElement(Panel, { threadId: "t3" }));
+    await vi.waitFor(() =>
+      expect(third.container.querySelector(".flux-world")).toBeTruthy(),
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(third.container.querySelector(".flux-visit")).toBeNull();
+    await third.cleanup();
+  } finally {
+    releaseVisit();
+    releaseMark();
+    await host.harness.lifecycle.dispose();
+  }
+});
+
+test("a panel that cannot restore place releases the visit queue without confirming", async () => {
+  vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
+  const host = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk(),
+  });
+  plugin(host.bb);
+  const rpc = host.harness.behavior.callRpc;
+  const publish = host.bb.realtime.publish.bind(host.bb.realtime);
+  host.bb.realtime.publish = (channel: string, payload: unknown) => {
+    publish(channel, payload);
+    for (const listener of [...(hoisted.realtime.get(channel) ?? [])])
+      listener(payload);
+  };
+  try {
+    const A = await createMap(host.harness, "t1", "Auth");
+    await rpc("openBoard", { thread: "t1", board: A.id });
+    const baseline = boardVisit.parse(
+      await rpc("visitBoard", { thread: "t1", board: A.id }),
+    );
+    await rpc("markBoardSeen", {
+      thread: "t1",
+      board: A.id,
+      rev: baseline.head.rev,
+      event: baseline.head.event,
+    });
+    let placeFailed = false;
+    let t1Marks = 0;
+    hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
+      const args = input as { thread?: string };
+      if (method === "place" && args.thread === "t1") {
+        placeFailed = true;
+        throw Error("Place failed");
+      }
+      if (method === "markBoardSeen" && args.thread === "t1") t1Marks++;
+      return rpc(method, input);
+    });
+    const { default: Panel } = await import("../../src/app/panel");
+    const first = await mount(createElement(Panel, { threadId: "t1" }));
+    await vi.waitFor(() => expect(placeFailed).toBe(true));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(first.container.querySelector(".flux-visit")).toBeNull();
+    await rpc("patch", {
+      thread: "t1",
+      board: A.id,
+      edit: {
+        rev: 0,
+        nodes: [
+          {
+            id: "one",
+            kind: "service",
+            title: "One",
+            color: "ice",
+            x: 0,
+            y: 0,
+          },
+        ],
+      },
+    });
+    await rpc("openBoard", { thread: "t2", board: A.id });
+    const second = await mount(createElement(Panel, { threadId: "t2" }));
+    await vi.waitFor(
+      () =>
+        expect(
+          second.container.querySelector(".flux-visit")?.textContent,
+        ).toContain("1 component added"),
+      { timeout: 1000 },
+    );
+    expect(t1Marks).toBe(0);
+    expect(first.container.querySelector(".flux-visit")).toBeNull();
+    await second.cleanup();
+    await first.cleanup();
+  } finally {
+    await host.harness.lifecycle.dispose();
+  }
+});

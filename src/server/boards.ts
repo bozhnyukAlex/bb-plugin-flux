@@ -1020,15 +1020,20 @@ export function createBoards(
             pending = null;
           }
         }
-        const firstRev = pending
-          ? Math.max(seenRev, Math.min(pending.rev, to.rev))
-          : seenRev;
-        const firstEvent = pending
-          ? Math.max(seenEvent, Math.min(pending.event, to.event))
+        // Tie the birth baseline to what the first panel actually showed even
+        // when the visit read and its confirmation arrive out of order.
+        const anchored =
+          pending && pending.rev <= seenRev
+            ? pending
+            : to.rev <= seenRev
+              ? to
+              : null;
+        const firstEvent = anchored
+          ? Math.max(seenEvent, Math.min(anchored.event, to.event))
           : seenEvent;
         db.prepare(
           "INSERT INTO board_visits(board,rev,event,at) VALUES(?,?,?,?)",
-        ).run(board, firstRev, firstEvent, Date.now());
+        ).run(board, seenRev, firstEvent, Date.now());
         return;
       }
       const nextRev = Math.max(prior.rev, seenRev);

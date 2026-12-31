@@ -133,13 +133,14 @@ function Board({
       },
     });
   }, [call.canvas, board, scene]);
-  const { level, levelRef, ready, setLevel, recordPlace } = useBoardPlace({
-    thread: threadId,
-    board,
-    scene,
-    rpc,
-    report,
-  });
+  const { level, levelRef, ready, blocked, setLevel, recordPlace } =
+    useBoardPlace({
+      thread: threadId,
+      board,
+      scene,
+      rpc,
+      report,
+    });
   const viewKey = board + ":" + (level.id ?? "");
   const onViewReady = useCallback(
     (isReady: boolean) => setViewReadyKey(isReady ? viewKey : undefined),
@@ -152,6 +153,7 @@ function Board({
     visible,
     rev: scene?.rev ?? 0,
     shown: !!scene && ready && !sample && viewReadyKey === viewKey,
+    blocked,
   });
   const base = scene ?? empty;
   const highlighted = useMemo(

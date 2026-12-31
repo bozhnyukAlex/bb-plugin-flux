@@ -34,12 +34,14 @@ export function useBoardVisit({
   visible,
   rev,
   shown,
+  blocked = false,
 }: {
   thread: string;
   board: string;
   visible: boolean;
   rev: number;
   shown: boolean;
+  blocked?: boolean;
 }) {
   const rpc = useRpc<typeof rpcContract>();
   const connection = useRealtimeConnectionState();
@@ -277,11 +279,18 @@ export function useBoardVisit({
   // Confirm only after the shown response has rendered on screen.
   useEffect(() => {
     if (!visible || !confirm) return;
-    if (!summaryRef.current && !shownAny.current) return;
+    if (!summaryRef.current && !shownAny.current) {
+      // A panel that cannot display the state must release the shared queue
+      // without confirming a boundary it never showed.
+      if (!blocked) return;
+      setConfirm(null);
+      releaseConfirm(null);
+      return;
+    }
     const boundary = confirm;
     setConfirm(null);
     releaseConfirm(boundary);
-  }, [visible, confirm, shown, shownMarker, releaseConfirm]);
+  }, [visible, confirm, shown, shownMarker, blocked, releaseConfirm]);
   // A visible panel publishes the scene revision it actually rendered.
   useEffect(() => {
     const previous = lastRevRef.current;
