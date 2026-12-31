@@ -241,7 +241,10 @@ export function createBoards(
   const activePanel = new Map<string, string>();
   const confirmedLease = new Map<string, number>();
   const latest = new Map<string, number>();
-  const latestOwner = new Map<string, { ticket: number; panel?: string }>();
+  const latestOwner = new Map<
+    string,
+    { ticket: number; panel?: string; voice?: boolean; operation?: string }
+  >();
   const generations = new Map<string, Map<string, number>>();
   const confirmed = new Map<string, Map<string, number>>();
   // The server owns the active call ID of each panel. Connections carry their
@@ -332,6 +335,18 @@ export function createBoards(
     if (onlyReserved && operation.status !== "reserved") return;
     operation.status = "failed";
     operation.error = error;
+    // A terminal failure withdraws the right to apply its ticket on the
+    // server boundary; a late Open, New or already running handler cannot use it.
+    if (operation.ticket > 0) {
+      const pending = pendingSwitches.get(operation.ticket);
+      if (
+        pending &&
+        pending.thread === thread &&
+        pending.operation === operation.id
+      )
+        pendingSwitches.delete(operation.ticket);
+      revokeTicket(thread, operation.ticket, operation.panel);
+    }
     notifyOperation(thread, id);
   }
   function panelCompleted(thread: string, panel: string, attempt: number) {
@@ -634,8 +649,9 @@ export function createBoards(
       // duplicate can revive it.
       if (existing && existing.status !== "reserved") return stale();
       if (
-        existing?.opening !== undefined &&
-        existing.opening !== bindingEpoch(thread)
+        existing &&
+        (existing.opening === undefined ||
+          existing.opening !== bindingEpoch(thread))
       )
         return stale("The view changed. Switch again from the current map.");
       if (
@@ -678,8 +694,13 @@ export function createBoards(
     }
     const ticket = ++order;
     latest.set(thread, ticket);
-    latestOwner.set(thread, { ticket, panel });
     const operationId = guard && panel ? guard.id : undefined;
+    latestOwner.set(thread, {
+      ticket,
+      panel,
+      voice: !!guard,
+      ...(operationId === undefined ? {} : { operation: operationId }),
+    });
     pendingSwitches.set(ticket, {
       thread,
       voice: !!guard,
@@ -689,6 +710,7 @@ export function createBoards(
     });
     if (guard && panel) {
       const existing = voiceOperations.get(operationKey(thread, guard.id));
+      const opening = existing?.opening ?? bindingEpoch(thread);
       voiceOperations.set(operationKey(thread, guard.id), {
         thread,
         panel,
@@ -698,9 +720,7 @@ export function createBoards(
         generation: guard.generation,
         ticket,
         status: "reserved",
-        ...(existing?.opening === undefined
-          ? {}
-          : { opening: existing.opening }),
+        ...(opening === undefined ? {} : { opening }),
       });
       notifyOperation(thread, guard.id);
     }
@@ -774,6 +794,7 @@ export function createBoards(
     panel?: string,
     generation?: number,
     reserved?: number,
+    expectation?: { voice: boolean; guardId?: string },
   ) {
     let lease: number | undefined;
     if (panel) {
@@ -789,11 +810,32 @@ export function createBoards(
           owner.panel !== panel
         )
           return { lease, ticket: undefined };
+        if (
+          expectation &&
+          ((owner.voice === true) !== expectation.voice ||
+            (owner.voice && owner.operation !== expectation.guardId) ||
+            (!owner.voice && expectation.guardId !== undefined))
+        )
+          return { lease, ticket: undefined };
+        if (owner.operation) {
+          const operation = voiceOperations.get(
+            operationKey(thread, owner.operation),
+          );
+          if (!operation || operation.status === "failed") {
+            pendingSwitches.delete(reserved);
+            revokeTicket(thread, reserved, owner.panel);
+            return { lease, ticket: undefined };
+          }
+        }
         // The panel may have closed after reserving; the reserved ticket still
         // belongs to that initiated switch and applies only while it is latest.
         // Consume the ticket so a repeated Open or Create cannot apply twice.
         latestOwner.delete(thread);
-        return { lease, ticket: reserved };
+        return {
+          lease,
+          ticket: reserved,
+          operation: owner.operation,
+        };
       }
       if (entry.closed) return { lease, ticket: undefined };
       if (confirmed.get(thread)?.get(panel) !== bindingGeneration(thread))
@@ -1201,7 +1243,8 @@ export function createBoards(
     const current = selected(thread);
     const currentGeneration = bindingGeneration(thread);
     if (
-      (opening !== undefined && opening !== bindingEpoch(thread)) ||
+      opening === undefined ||
+      opening !== bindingEpoch(thread) ||
       current !== source ||
       currentGeneration !== generation
     )
@@ -1265,7 +1308,7 @@ export function createBoards(
     const currentGeneration = bindingGeneration(thread);
     const currentOpening = bindingEpoch(thread);
     const openingCurrent =
-      operation.opening === undefined || operation.opening === currentOpening;
+      operation.opening !== undefined && operation.opening === currentOpening;
     const identity = {
       from: operation.from,
       sourceGeneration: operation.generation,
@@ -1390,6 +1433,7 @@ export function createBoards(
       request?.panel,
       generation,
       request?.ticket,
+      { voice: false },
     );
     beginSwitch(thread, request?.panel);
     let created = false;
@@ -1451,19 +1495,28 @@ export function createBoards(
     request?: PanelRequest,
   ) {
     const guard = request?.guard;
-    const operation =
+    let operation =
       guard && request?.panel
-        ? (voiceOperations.get(operationKey(thread, guard.id)) ?? {
-            thread,
-            panel: request.panel,
-            call: guard.call,
-            id: guard.id,
-            from: guard.from,
-            generation: guard.generation,
-            ticket: request?.ticket ?? 0,
-            status: "reserved" as const,
-          })
+        ? voiceOperations.get(operationKey(thread, guard.id))
         : undefined;
+    if (
+      !operation &&
+      guard &&
+      request?.panel &&
+      request?.ticket === undefined
+    ) {
+      operation = {
+        thread,
+        panel: request.panel,
+        call: guard.call,
+        id: guard.id,
+        from: guard.from,
+        generation: guard.generation,
+        ticket: 0,
+        status: "reserved" as const,
+      };
+      voiceOperations.set(operationKey(thread, guard.id), operation);
+    }
     if (guard && operation && request?.panel) {
       if (
         operation.thread !== thread ||
@@ -1473,30 +1526,46 @@ export function createBoards(
         operation.generation !== guard.generation
       )
         throw Error("The view changed. Switch again from the current map.");
-      voiceOperations.set(operationKey(thread, guard.id), operation);
     }
     let applied = false;
-    const { lease, ticket } = beginAttempt(
-      thread,
-      request?.panel,
-      generation,
-      request?.ticket,
-    );
+    const {
+      lease,
+      ticket,
+      operation: pendingOperation,
+    } = beginAttempt(thread, request?.panel, generation, request?.ticket, {
+      voice: !!guard,
+      ...(guard ? { guardId: guard.id } : {}),
+    });
     beginSwitch(thread, request?.panel);
+    const currentOperation = () =>
+      pendingOperation !== undefined
+        ? voiceOperations.get(operationKey(thread, pendingOperation))
+        : operation;
     try {
       await chain;
       const p = await project(thread);
       const r = row(board);
       if (!r || r.project !== p) throw Error("Map unavailable.");
-      // A terminal failure of this concrete operation forbids applying the
-      // map or changing its status again, even if the ticket is still current.
-      const terminal = operation?.status === "failed";
+      // Resolve the concrete operation again just before the effect: a
+      // terminal failure during the SDK check withdraws the ticket.
+      const linked = currentOperation();
+      const terminal =
+        pendingOperation !== undefined
+          ? !linked || linked.status === "failed"
+          : linked?.status === "failed";
+      if (
+        guard &&
+        request?.panel &&
+        !callActive(thread, request.panel, guard.call)
+      )
+        throw Error("The visible Flux panel is unavailable.");
       if (currentAttempt(thread, ticket) && guard) {
         if (!callActive(thread, request?.panel, guard.call))
           throw Error("The visible Flux panel is unavailable.");
         if (
-          operation?.opening !== undefined &&
-          operation.opening !== bindingEpoch(thread)
+          !linked ||
+          linked.opening === undefined ||
+          linked.opening !== bindingEpoch(thread)
         )
           throw Error("The view changed. Switch again from the current map.");
         if (
@@ -1514,8 +1583,8 @@ export function createBoards(
           if (request?.panel)
             confirmGeneration(thread, request.panel, bindingGeneration(thread));
           publish(p);
-          if (operation) {
-            Object.assign(operation, {
+          if (linked) {
+            Object.assign(linked, {
               status: "applied",
               target: board,
               appliedGeneration: bindingGeneration(thread),
@@ -1526,10 +1595,10 @@ export function createBoards(
           notifyThreadOperations(thread);
         }
       }
-      if (ticket !== undefined && guard && operation && !applied && !terminal)
+      if (ticket !== undefined && guard && linked && !applied && !terminal)
         failOperation(
           thread,
-          operation.id,
+          linked.id,
           "The view changed. Switch again from the current map.",
         );
       return info(
@@ -1539,10 +1608,11 @@ export function createBoards(
         lease ?? activeLease(thread),
       )!;
     } catch (error) {
-      if (ticket !== undefined && guard && operation)
+      const linked = currentOperation();
+      if (ticket !== undefined && guard && linked)
         failOperation(
           thread,
-          operation.id,
+          linked.id,
           error instanceof Error ? error.message : "Map unavailable.",
         );
       throw error;
@@ -1824,7 +1894,7 @@ export function createBoards(
     const task = exclusive(board, async () => {
       await authorizeLocked(thread, board);
       const p = row(board)!.project;
-      db.transaction(() => {
+      const bound = db.transaction(() => {
         if (
           db.prepare("SELECT 1 FROM board_tombstones WHERE board=?").get(board)
         )
@@ -1860,7 +1930,6 @@ export function createBoards(
           )
           .all(board);
         db.prepare("DELETE FROM board_bindings WHERE board=?").run(board);
-        for (const { thread } of bound) bumpEpoch(thread);
         db.prepare(
           "DELETE FROM board_run_access WHERE board=? OR run IN (SELECT id FROM runs WHERE board=?)",
         ).run(board, board);
@@ -1872,7 +1941,11 @@ export function createBoards(
           "visit_pending:" + board + ":%",
         );
         db.prepare("DELETE FROM boards WHERE id=?").run(board);
+        return bound;
       })();
+      // Epochs change only after the transaction committed, before any
+      // publication or waiting-operation notification.
+      for (const { thread: boundThread } of bound) bumpEpoch(boundThread);
       cleanDeletion(board);
       publish(p);
       publishList();

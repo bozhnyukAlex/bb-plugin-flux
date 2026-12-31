@@ -187,7 +187,7 @@ type Utterance = {
 type Delegation = {
   version: number;
   utterance: Utterance;
-  switched?: { board?: string; generation?: number };
+  switched?: { board?: string; generation?: number; opening?: number };
 };
 type Turn = {
   response: string;
@@ -721,14 +721,18 @@ export function canvasBridge(
     // of the same map never upgrades an older utterance.
     if (expected !== viewGeneration)
       return "The view changed. Switch again from the current map.";
-    // Deleting a binding invalidates earlier openings even when the new
-    // binding starts again with the same map and generation.
-    const opening = turn.utterance?.opening;
-    if (
-      opening !== undefined &&
-      (!panelBoard || !mapOpening || mapOpening(panelBoard) !== opening)
-    )
-      return "The view changed. Switch again from the current map.";
+    // A missing epoch at speech onset is not valid, and deleting a binding
+    // invalidates earlier openings even when the new binding starts again with
+    // the same map and generation. Never fill the epoch from a later state.
+    if (mapOpening) {
+      const opening = turn.utterance?.opening;
+      if (
+        opening === undefined ||
+        !panelBoard ||
+        mapOpening(panelBoard) !== opening
+      )
+        return "The view changed. Switch again from the current map.";
+    }
     return undefined;
   }
   function switchError(error: string): Result {
@@ -769,11 +773,11 @@ export function canvasBridge(
     )
       return "The view changed. Switch again from the current map.";
     if (
-      operation.opening !== undefined &&
-      ((turn.utterance?.opening !== undefined &&
-        turn.utterance.opening !== operation.opening) ||
-        (mapOpening !== undefined &&
-          mapOpening(operation.target) !== operation.opening))
+      mapOpening &&
+      (turn.utterance?.opening === undefined ||
+        operation.opening === undefined ||
+        turn.utterance.opening !== operation.opening ||
+        mapOpening(operation.target) !== operation.opening)
     )
       return "The view changed. Switch again from the current map.";
     if (panelBoard !== operation.target || !panelReady)
@@ -818,6 +822,9 @@ export function canvasBridge(
       delegation.switched = {
         board: operation.target,
         generation: appliedGeneration,
+        ...(operation.opening === undefined
+          ? {}
+          : { opening: operation.opening }),
       };
       delegations.set(turn.delegation, delegation);
       if (!parallel) turn.version = version;
@@ -1150,10 +1157,22 @@ export function canvasBridge(
       if (!delegation?.switched) return false;
       const current =
         panelBoard && mapGeneration ? mapGeneration(panelBoard) : panelBinding;
-      return (
+      if (
         delegation.switched.generation !== undefined &&
         current !== delegation.switched.generation
-      );
+      )
+        return true;
+      if (delegation.switched.opening !== undefined) {
+        const opening =
+          panelBoard && mapOpening ? mapOpening(panelBoard) : undefined;
+        if (
+          delegation.switched.board !== panelBoard ||
+          opening === undefined ||
+          opening !== delegation.switched.opening
+        )
+          return true;
+      }
+      return false;
     };
     const blockedByView = (call: Item) =>
       closed ||

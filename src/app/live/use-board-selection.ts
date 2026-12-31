@@ -386,11 +386,19 @@ export function usePanelBoards(
     let intent: number | undefined;
     let consumed = false;
     let staleResponse = false;
+    let aborted = signal?.aborted === true;
     let reservedTicket: number | null | undefined;
     let outcome: BoardSwitchResult = {
       ok: false,
       error: "Map switch failed.",
     };
+    const onAbort = () => {
+      aborted = true;
+      if (staleResponse) return;
+      rememberRevocation(attempt);
+      void flushRevocations();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
     beginSwitch();
     try {
       if (revocations.current.size) void flushRevocations();
@@ -487,9 +495,7 @@ export function usePanelBoards(
         // completion until the server confirms the idempotent revocation.
         if (
           !staleResponse &&
-          !consumed &&
-          !outcome.ok &&
-          reservedTicket !== null
+          ((!consumed && !outcome.ok && reservedTicket !== null) || aborted)
         ) {
           rememberRevocation(attempt);
           void flushRevocations();
@@ -500,6 +506,7 @@ export function usePanelBoards(
           await refreshMaps(intent).catch(report);
         }
       } finally {
+        signal?.removeEventListener("abort", onAbort);
         if (requestRef.current === request) currentKind.current = null;
         endSwitch();
         await reconcile();

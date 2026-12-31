@@ -366,6 +366,14 @@ export class CanvasChannel {
 
   interrupt(source = "provider") {
     if (this.closed || !this.view) return;
+    // Every interruption ends an unfinished switch wait, including a repeated
+    // provider interrupt while audio is still marked as speaking.
+    for (const [operation, waiting] of [...this.switchWaits])
+      this.failWait(
+        operation,
+        waiting,
+        "Map switch interrupted. Check the current view.",
+      );
     if (!this.speaking) {
       this.emit?.("interrupt", {
         source,
@@ -378,14 +386,6 @@ export class CanvasChannel {
       this.finishCommit(false);
       this.speaking = true;
       this.referenced = this.pointing;
-      // A local or provider interruption ends the wait and lets the panel
-      // reconcile the server outcome of this concrete operation.
-      for (const [operation, waiting] of [...this.switchWaits])
-        this.failWait(
-          operation,
-          waiting,
-          "Map switch interrupted. Check the current view.",
-        );
       this.view.pause();
       this.invalidate();
     }
