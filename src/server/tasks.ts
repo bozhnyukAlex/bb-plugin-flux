@@ -111,11 +111,14 @@ export function createTasks(
     disposed = true;
   });
   function update(run: Run, state: string, detail = "") {
+    const prior = get.get(run.id)?.state;
     db.prepare("UPDATE runs SET state=?,detail=? WHERE id=?").run(
       state,
       detail,
       run.id,
     );
+    if (state === "complete" && prior !== "complete")
+      boards.event(run.board, "task", run.id);
     log(
       run.board,
       "bb.status",
@@ -232,95 +235,99 @@ export function createTasks(
     request,
     command: c,
   }: z.infer<typeof taskRequest>) {
-    await boards.authorize(caller, board);
-    const owner = await api.get({ threadId: caller });
-    if ((await boards.row(board))!.project !== owner.projectId)
-      throw Error("Map unavailable.");
-    const prior = repeated.get(board, request);
-    if (prior) return { run: prior.id, state: prior.state };
-    const prev = c.run && get.get(c.run);
-    if (c.action !== "start") {
-      if (
-        !prev ||
-        prev.board !== board ||
-        !prev.worker ||
-        prev.project !== owner.projectId ||
-        latest.get(board, prev.worker)?.id !== prev.id
-      )
-        throw Error("Choose the latest run of a delegated thread on this map.");
-      if (c.action === "stop") {
-        if (prev.state === "stopped")
-          return { run: prev.id, state: prev.state };
+    return boards.exclusive(board, async () => {
+      await boards.authorize(caller, board);
+      const owner = await api.get({ threadId: caller });
+      if ((await boards.row(board))?.project !== owner.projectId)
+        throw Error("Map unavailable.");
+      const prior = repeated.get(board, request);
+      if (prior) return { run: prior.id, state: prior.state };
+      const prev = c.run && get.get(c.run);
+      if (c.action !== "start") {
         if (
-          prev.state === "complete" ||
-          prev.state === "starting" ||
-          prev.state === "stopping"
+          !prev ||
+          prev.board !== board ||
+          !prev.worker ||
+          prev.project !== owner.projectId ||
+          latest.get(board, prev.worker)?.id !== prev.id
         )
-          throw Error("Check this task's current state before stopping.");
-        update(prev, "stopping");
-        try {
-          await api.stop({ threadId: prev.worker });
-        } catch (e) {
-          update(prev, "stop unconfirmed", String(e));
-          throw e;
+          throw Error(
+            "Choose the latest run of a delegated thread on this map.",
+          );
+        if (c.action === "stop") {
+          if (prev.state === "stopped")
+            return { run: prev.id, state: prev.state };
+          if (
+            prev.state === "complete" ||
+            prev.state === "starting" ||
+            prev.state === "stopping"
+          )
+            throw Error("Check this task's current state before stopping.");
+          update(prev, "stopping");
+          try {
+            await api.stop({ threadId: prev.worker });
+          } catch (e) {
+            update(prev, "stop unconfirmed", String(e));
+            throw e;
+          }
+          update(prev, "stopped");
+          return { run: prev.id, state: "stopped" };
         }
-        update(prev, "stopped");
-        return { run: prev.id, state: "stopped" };
+        if (["starting", "stopping"].includes(prev.state))
+          throw Error("Wait for delivery before following up.");
       }
-      if (["starting", "stopping"].includes(prev.state))
-        throw Error("Wait for delivery before following up.");
-    }
-    if (!c.prompt) throw Error("Supply a concrete prompt for this task.");
-    const worker = c.action === "send_message" && prev ? prev.worker : null;
-    const targets = JSON.stringify(
-      c.targets ?? (worker && prev ? JSON.parse(prev.targets) : []),
-    );
-    const id = randomUUID();
-    db.prepare(
-      "INSERT INTO runs(id,board,request,project,worker,title,targets,created,state,initiator) VALUES(?,?,?,?,?,?,?,?,'starting',?)",
-    ).run(
-      id,
-      board,
-      request,
-      owner.projectId,
-      worker,
-      c.title ?? (worker && prev ? prev.title : c.prompt.split("\n")[0]),
-      targets,
-      Date.now(),
-      caller,
-    );
-    if (
-      worker &&
-      prev &&
-      [
-        "running",
-        "queued",
-        "stopping",
-        "unconfirmed",
-        "stop unconfirmed",
-      ].includes(prev.state)
-    ) {
+      if (!c.prompt) throw Error("Supply a concrete prompt for this task.");
+      const worker = c.action === "send_message" && prev ? prev.worker : null;
+      const targets = JSON.stringify(
+        c.targets ?? (worker && prev ? JSON.parse(prev.targets) : []),
+      );
+      const id = randomUUID();
       db.prepare(
-        `INSERT OR IGNORE INTO board_run_access(run,board,at)
+        "INSERT INTO runs(id,board,request,project,worker,title,targets,created,state,initiator) VALUES(?,?,?,?,?,?,?,?,'starting',?)",
+      ).run(
+        id,
+        board,
+        request,
+        owner.projectId,
+        worker,
+        c.title ?? (worker && prev ? prev.title : c.prompt.split("\n")[0]),
+        targets,
+        Date.now(),
+        caller,
+      );
+      if (
+        worker &&
+        prev &&
+        [
+          "running",
+          "queued",
+          "stopping",
+          "unconfirmed",
+          "stop unconfirmed",
+        ].includes(prev.state)
+      ) {
+        db.prepare(
+          `INSERT OR IGNORE INTO board_run_access(run,board,at)
          SELECT ?,board,at FROM board_run_access WHERE run=?`,
-      ).run(id, prev.id);
-      update(prev, "superseded", "Replaced by follow-up");
-    }
-    log(board, "bb.request", {
-      worker,
-      run: id,
-      request,
-      callId: request,
-      action: c.action,
-      title: c.title,
-      targets: JSON.parse(targets),
-      previous: c.run,
-      initiator: caller,
+        ).run(id, prev.id);
+        update(prev, "superseded", "Replaced by follow-up");
+      }
+      log(board, "bb.request", {
+        worker,
+        run: id,
+        request,
+        callId: request,
+        action: c.action,
+        title: c.title,
+        targets: JSON.parse(targets),
+        previous: c.run,
+        initiator: caller,
+      });
+      if (worker) watching.run(board, worker, targets);
+      notify(board);
+      void deliver(get.get(id)!, c.prompt, owner.environmentId);
+      return { run: id, state: "starting" };
     });
-    if (worker) watching.run(board, worker, targets);
-    notify(board);
-    void deliver(get.get(id)!, c.prompt, owner.environmentId);
-    return { run: id, state: "starting" };
   }
   function activeRun(
     run: Run | undefined,
@@ -355,22 +362,24 @@ export function createTasks(
         throw Error("Use the active run ID for this delegated Flux thread.");
       if (!boardId)
         throw Error("Specify the target map ID for this Flux call.");
-      await boards.authorize(worker, boardId, project);
-      // Waiting for a Delete can overlap a follow-up or completion.
-      const current = id ? get.get(id) : bound.get(worker);
-      if (!activeRun(current, worker, project, id))
-        throw Error("Use the active run ID for this delegated Flux thread.");
-      boards.allow(current!.id, boardId);
-      return {
-        board: boardId,
-        run: current!,
-        writer: {
-          actor: "bb:" + worker,
-          worker,
-          project,
-          run: current!.id,
-        },
-      };
+      return boards.exclusive(boardId, async () => {
+        await boards.authorize(worker, boardId, project);
+        // Waiting for a Delete can overlap a follow-up or completion.
+        const current = id ? get.get(id) : bound.get(worker);
+        if (!activeRun(current, worker, project, id))
+          throw Error("Use the active run ID for this delegated Flux thread.");
+        boards.allow(current!.id, boardId);
+        return {
+          board: boardId,
+          run: current!,
+          writer: {
+            actor: "bb:" + worker,
+            worker,
+            project,
+            run: current!.id,
+          },
+        };
+      });
     }
     if (id) throw Error("Only a delegated Flux thread may pass a run ID.");
     if (!boardId) throw Error("Specify the target map ID for this Flux call.");
@@ -437,24 +446,26 @@ export function createTasks(
         throw Error(
           "Publish final results only to the originating map with final=false on another map.",
         );
-      // Share Delete serialization and recheck the run after waiting.
-      await boards.authorize(ctx.threadId, boardId, run!.project);
-      ctx.signal.throwIfAborted();
-      run = get.get(id);
-      if (!isOpen(run))
-        throw Error("This run is not open for publication from this thread.");
-      if (boardId !== run!.board) {
-        if (final)
-          throw Error(
-            "Publish final results only to the originating map with final=false on another map.",
-          );
-        const materialId = save(boardId, ctx.threadId, entry, id, false);
-        boards.allow(run!.id, boardId);
-        return JSON.stringify({ id: materialId, boardId, final: false });
-      }
-      const materialId = save(run!.board, ctx.threadId, entry, id, final);
-      update(run!, final ? "complete" : "running", entry.title);
-      return JSON.stringify({ id: materialId, boardId, final });
+      return boards.exclusive(boardId, async () => {
+        // Share Delete serialization and recheck the run after waiting.
+        await boards.authorize(ctx.threadId, boardId, run!.project);
+        ctx.signal.throwIfAborted();
+        run = get.get(id);
+        if (!isOpen(run))
+          throw Error("This run is not open for publication from this thread.");
+        if (boardId !== run!.board) {
+          if (final)
+            throw Error(
+              "Publish final results only to the originating map with final=false on another map.",
+            );
+          const materialId = save(boardId, ctx.threadId, entry, id, false);
+          boards.allow(run!.id, boardId);
+          return JSON.stringify({ id: materialId, boardId, final: false });
+        }
+        const materialId = save(run!.board, ctx.threadId, entry, id, final);
+        update(run!, final ? "complete" : "running", entry.title);
+        return JSON.stringify({ id: materialId, boardId, final });
+      });
     },
   });
   return {

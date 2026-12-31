@@ -7,12 +7,14 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, test, vi } from "vitest";
 
 import plugin from "../../src/server";
+import { board } from "../../src/server/history";
 import { installDom } from "../dom";
 import { createMap, threadSdk } from "../maps";
 
 const hoisted = vi.hoisted(() => ({
   rpc: { call: vi.fn() },
   connection: "connected",
+  visible: true,
   pluginId: "flux",
   sdk: { system: { transcribeVoice: vi.fn() }, threads: { send: vi.fn() } },
   preferences: undefined as unknown,
@@ -52,7 +54,7 @@ vi.mock("@get-bb/plugin-sdk/app", async () => {
     },
     useBbNavigate: () => ({ experimental_toSettings: vi.fn() }),
     useSdk: () => hoisted.sdk,
-    experimental_useTabVisible: () => true,
+    experimental_useTabVisible: () => hoisted.visible,
     experimental_useRpcQuery: () => ({ data: undefined }),
   };
 });
@@ -147,6 +149,7 @@ afterEach(() => {
   hoisted.audio.offers = 0;
   hoisted.audio.mutes = [];
   hoisted.connection = "connected";
+  hoisted.visible = true;
   hoisted.preferences = undefined;
   hoisted.recordResolve = undefined;
   hoisted.transcribe = undefined;
@@ -6285,6 +6288,314 @@ test("a refused panel switch or creation is visible on the open map, not only in
       view.container.querySelector('[aria-label="Choose map"]'),
     ).toBeTruthy();
     await view.cleanup();
+  } finally {
+    await host.harness.lifecycle.dispose();
+  }
+});
+
+test("map list shows safe thumbnails and archive, restore and confirmed delete through real RPCs", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const host = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk(),
+  });
+  plugin(host.bb);
+  const rpc = host.harness.behavior.callRpc;
+  const publish = host.bb.realtime.publish.bind(host.bb.realtime);
+  host.bb.realtime.publish = (channel: string, payload: unknown) => {
+    publish(channel, payload);
+    for (const listener of [...(hoisted.realtime.get(channel) ?? [])])
+      listener(payload);
+  };
+  const click = async (
+    container: import("../dom").DomElement,
+    label: string,
+  ) => {
+    const button = container.querySelector(`[aria-label="${label}"]`);
+    expect(button).toBeTruthy();
+    await act(async () => {
+      button!.dispatchEvent(new dom.Event("click"));
+    });
+  };
+  try {
+    const A = await createMap(host.harness, "t1", "Auth");
+    await rpc("patch", {
+      thread: "t1",
+      board: A.id,
+      edit: {
+        rev: 0,
+        nodes: [
+          {
+            id: "api",
+            kind: "service",
+            title: "API",
+            color: "ice",
+            x: 0,
+            y: 0,
+          },
+        ],
+      },
+    });
+    const B = await createMap(host.harness, "t1", "Other");
+    await rpc("openBoard", { thread: "t1", board: A.id });
+    hoisted.rpc.call = vi.fn(async (method: string, input: unknown) =>
+      rpc(method, input),
+    );
+    const { default: Panel } = await import("../../src/app/panel");
+    const view = await mount(createElement(Panel, { threadId: "t1" }));
+    await vi.waitFor(() =>
+      expect(
+        view.container.querySelector('[aria-label="Choose map"]'),
+      ).toBeTruthy(),
+    );
+    await vi.waitFor(() =>
+      expect(
+        view.container.querySelector(`[data-thumbnail="${A.id}"]`),
+      ).toBeTruthy(),
+    );
+    expect(
+      view.container
+        .querySelector(`[data-thumbnail="${A.id}"]`)!
+        .querySelectorAll("rect"),
+    ).toHaveLength(1);
+    // A background edit refreshes the list thumbnail without opening another map.
+    await rpc("patch", {
+      thread: "t1",
+      board: A.id,
+      edit: {
+        rev: 1,
+        nodes: [
+          {
+            id: "db",
+            kind: "database",
+            title: "DB",
+            color: "gold",
+            x: 300,
+            y: 0,
+          },
+        ],
+      },
+    });
+    await vi.waitFor(() =>
+      expect(
+        view.container
+          .querySelector(`[data-thumbnail="${A.id}"]`)!
+          .querySelectorAll("rect"),
+      ).toHaveLength(2),
+    );
+    // Archive removes it from the main list, Restore brings it back.
+    await click(view.container, "Archive map Auth");
+    await vi.waitFor(async () => {
+      const listed = await rpc("boards", "t1");
+      expect(listed).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: A.id, archived: true }),
+        ]),
+      );
+    });
+    await click(view.container, "Archived maps");
+    await click(view.container, "Restore map Auth");
+    await vi.waitFor(async () => {
+      const listed = (await rpc("boards", "t1")) as {
+        id: string;
+        archived: boolean;
+      }[];
+      expect(listed.find((b) => b.id === A.id)?.archived).toBe(false);
+    });
+    // Delete needs confirmation; Cancel keeps the map, confirm removes it.
+    await click(view.container, "Delete map Auth");
+    expect(
+      view.container.querySelector('[role="alertdialog"]')?.textContent,
+    ).toContain("Delete");
+    await click(view.container, "Cancel delete map Auth");
+    expect(view.container.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(
+      ((await rpc("boards", "t1")) as { id: string }[]).some(
+        (b) => b.id === A.id,
+      ),
+    ).toBe(true);
+    await click(view.container, "Delete map Auth");
+    await click(view.container, "Confirm delete map Auth");
+    await vi.waitFor(async () => {
+      const listed = (await rpc("boards", "t1")) as { id: string }[];
+      expect(listed.map((b) => b.id)).toEqual([B.id]);
+    });
+    await vi.waitFor(() =>
+      expect(view.container.textContent).toContain(
+        "Choose or create a map in Flux",
+      ),
+    );
+    await view.cleanup();
+  } finally {
+    await host.harness.lifecycle.dispose();
+  }
+});
+
+test("return summary highlights only its shown range without camera or history changes and hidden panels do not advance the visit", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const host = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk(),
+  });
+  plugin(host.bb);
+  const rpc = host.harness.behavior.callRpc;
+  const publish = host.bb.realtime.publish.bind(host.bb.realtime);
+  host.bb.realtime.publish = (channel: string, payload: unknown) => {
+    publish(channel, payload);
+    for (const listener of [...(hoisted.realtime.get(channel) ?? [])])
+      listener(payload);
+  };
+  try {
+    const A = await createMap(host.harness, "t1", "Auth");
+    await rpc("visitBoard", { thread: "t1", board: A.id });
+    await rpc("patch", {
+      thread: "t1",
+      board: A.id,
+      edit: {
+        rev: 0,
+        nodes: [
+          {
+            id: "api",
+            kind: "service",
+            title: "API",
+            color: "ice",
+            x: 0,
+            y: 0,
+          },
+        ],
+      },
+    });
+    hoisted.rpc.call = vi.fn(async (method: string, input: unknown) =>
+      rpc(method, input),
+    );
+    const { default: Panel } = await import("../../src/app/panel");
+    const view = await mount(createElement(Panel, { threadId: "t1" }));
+    await vi.waitFor(() =>
+      expect(
+        view.container.querySelector(".flux-visit")?.textContent,
+      ).toContain("1 component added"),
+    );
+    const world = view.container.querySelector(".flux-world")!;
+    const layer = world.childNodes.find(
+      (node) => (node as { nodeType?: number }).nodeType === 1,
+    ) as import("../dom").DomElement;
+    const cameraBefore = layer.getAttribute("transform");
+    const before = board.parse(
+      await rpc("read", { thread: "t1", board: A.id }),
+    );
+    await act(async () => {
+      const button = [...view.container.querySelectorAll("button")].find(
+        (b) => b.textContent?.trim() === "Show changes",
+      );
+      button!.dispatchEvent(new dom.Event("click"));
+    });
+    await vi.waitFor(() =>
+      expect(
+        view.container
+          .querySelector('[data-node="api"]')
+          ?.getAttribute("data-changes"),
+      ).toBe("true"),
+    );
+    expect(view.container.querySelector(".flux-visit")).toBeNull();
+    expect(layer.getAttribute("transform")).toBe(cameraBefore);
+    expect(
+      board.parse(await rpc("read", { thread: "t1", board: A.id })),
+    ).toMatchObject({ rev: before.rev, canUndo: before.canUndo });
+    // A later background change is not added to the temporary highlight.
+    await rpc("patch", {
+      thread: "t1",
+      board: A.id,
+      edit: {
+        rev: 1,
+        nodes: [
+          {
+            id: "later",
+            kind: "service",
+            title: "Later",
+            color: "mint",
+            x: 260,
+            y: 0,
+          },
+        ],
+      },
+    });
+    await vi.waitFor(() =>
+      expect(view.container.querySelector('[data-node="later"]')).toBeTruthy(),
+    );
+    expect(
+      view.container
+        .querySelector('[data-node="later"]')
+        ?.getAttribute("data-changes"),
+    ).toBeNull();
+    await view.cleanup();
+
+    // A hidden panel does not visit or advance the marker; showing it later
+    // reports changes that happened while it was hidden.
+    const B = await createMap(host.harness, "t1", "Hidden");
+    await rpc("openBoard", { thread: "t1", board: B.id });
+    await rpc("visitBoard", { thread: "t1", board: B.id });
+    await rpc("patch", {
+      thread: "t1",
+      board: B.id,
+      edit: {
+        rev: 0,
+        nodes: [
+          {
+            id: "before",
+            kind: "service",
+            title: "Before",
+            color: "ice",
+            x: 0,
+            y: 0,
+          },
+        ],
+      },
+    });
+    hoisted.visible = false;
+    const hiddenView = await mount(createElement(Panel, { threadId: "t1" }));
+    await rpc("patch", {
+      thread: "t1",
+      board: B.id,
+      edit: {
+        rev: 1,
+        nodes: [
+          {
+            id: "during",
+            kind: "service",
+            title: "During",
+            color: "gold",
+            x: 260,
+            y: 0,
+          },
+        ],
+      },
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(hiddenView.container.querySelector(".flux-visit")).toBeNull();
+    hoisted.visible = true;
+    await hiddenView.rerender(createElement(Panel, { threadId: "t1" }));
+    await vi.waitFor(() =>
+      expect(
+        hiddenView.container.querySelector(".flux-visit")?.textContent,
+      ).toContain("component"),
+    );
+    await hiddenView.cleanup();
   } finally {
     await host.harness.lifecycle.dispose();
   }

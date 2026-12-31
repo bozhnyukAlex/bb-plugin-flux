@@ -111,6 +111,8 @@ export default function plugin(
     work?: ReturnType<typeof createWork>;
   } = {};
   const boards = createBoards(bb, {
+    read,
+    at: store.at,
     scene: remove,
     trace: (b) => owners.trace?.eraseBoard(b),
     work: (b) => owners.work?.eraseBoard(b),
@@ -124,6 +126,7 @@ export default function plugin(
   boards.setPanelClosed((thread, panel) => trace.stopPanel(thread, panel));
   const work = createWork(bb, trace.log, boards);
   owners.work = work;
+  boards.recoverDeletions();
   registerBrowser(
     bb,
     read,
@@ -278,6 +281,11 @@ export default function plugin(
       boards.assertAlive(boardId);
       const next = applyEdit(boardId, edit, writer);
       if (next.rev !== edit.rev || "layout" in edit) boards.touch(boardId);
+      if (next.rev !== edit.rev)
+        bb.realtime.publish("change:" + boardId, {
+          rev: next.rev,
+          speak: "say" in edit && Boolean(edit.say),
+        });
       if (emit)
         emit(next.rev === edit.rev ? "map.unchanged" : "map.saved", {
           ...meta,
@@ -312,13 +320,7 @@ export default function plugin(
           )
             throw Error("Quote does not match the saved material.");
         }
-    const next = commit(boardId, edit, writer);
-    if (next.rev === edit.rev) return next;
-    bb.realtime.publish("change:" + boardId, {
-      rev: next.rev,
-      speak: "say" in edit && Boolean(edit.say),
-    });
-    return next;
+    return commit(boardId, edit, writer);
   }
 
   registerAgentTools(
@@ -399,6 +401,10 @@ export default function plugin(
     },
     history: async ({ thread: caller, board: boardId, edit, operation }) => {
       await boards.authorize(caller, boardId);
+      if (work.jobs.role(caller))
+        throw Error(
+          "Delegated Flux threads use native tools with an active run ID.",
+        );
       return write(
         boardId,
         edit,
@@ -415,6 +421,10 @@ export default function plugin(
       operation,
     }) => {
       await boards.authorize(caller, boardId);
+      if (work.jobs.role(caller))
+        throw Error(
+          "Delegated Flux threads use native tools with an active run ID.",
+        );
       // Only a rebased voice edit needs the missing baseline on the panel.
       // Keep it outside the saved scene, broadcasts and diagnostic recording.
       const prior =

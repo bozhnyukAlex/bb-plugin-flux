@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
-import { boardInfo } from "../shared/boards";
+import { boardInfo, boardVisit } from "../shared/boards";
 import { placeInput, placeState } from "../shared/place";
 import {
   type Activity,
@@ -96,6 +96,27 @@ export const workContract = {
     }),
     output: z.null(),
   },
+  archiveBoard: {
+    input: z.strictObject({
+      thread,
+      board: thread,
+      archived: z.boolean(),
+    }),
+    output: z.null(),
+  },
+  visitBoard: {
+    input: z.strictObject({ thread, board: thread }),
+    output: boardVisit,
+  },
+  markBoardSeen: {
+    input: z.strictObject({
+      thread,
+      board: thread,
+      rev: z.number().int().nonnegative(),
+      event: z.number().int().nonnegative(),
+    }),
+    output: z.null(),
+  },
   deleteBoard: {
     input: z.strictObject({ thread, board: thread }),
     output: z.null(),
@@ -153,7 +174,10 @@ export function createWork(
 ) {
   const db = bb.storage.database();
   const api = bb.sdk.threads;
-  const notify = (board: string) => bb.realtime.publish("work:" + board, null);
+  const notify = (board: string) =>
+    bb.realtime.publish("work:" + board, {
+      event: boards.latestEvent(board),
+    });
   const watchers = db.prepare<[string], { board: string }>(
     "SELECT board FROM watching WHERE worker=?",
   );
@@ -308,20 +332,24 @@ export function createWork(
     final?: boolean,
   ) {
     const { body, ...info } = entry;
-    if (entry.previous) current(board, entry.previous);
-    validateTargets(board, entry.targets);
-    const id = randomUUID(),
-      h: Heading = {
-        ...info,
-        author,
-        origin,
-        id,
-        time: Date.now(),
-        ...(run ? { run, final } : {}),
-      };
-    db.prepare(
-      "INSERT INTO materials(board,id,header,body,previous) VALUES (?,?,?,?,?)",
-    ).run(board, id, JSON.stringify(h), body, entry.previous ?? null);
+    const id = randomUUID();
+    const h: Heading = {
+      ...info,
+      author,
+      origin,
+      id,
+      time: Date.now(),
+      ...(run ? { run, final } : {}),
+    };
+    db.transaction(() => {
+      boards.assertAlive(board);
+      if (entry.previous) current(board, entry.previous);
+      validateTargets(board, entry.targets);
+      db.prepare(
+        "INSERT INTO materials(board,id,header,body,previous) VALUES (?,?,?,?,?)",
+      ).run(board, id, JSON.stringify(h), body, entry.previous ?? null);
+      boards.event(board, "material", id, h.time);
+    })();
     // The run transition publishes after both the material and status are durable.
     log(board, run ? "bb.published" : "memory.saved", {
       materialId: id,
@@ -568,6 +596,24 @@ export function createWork(
         name,
       }: z.infer<typeof workContract.renameBoard.input>) =>
         boards.rename(thread, board, name),
+      archiveBoard: ({
+        thread,
+        board,
+        archived,
+      }: z.infer<typeof workContract.archiveBoard.input>) =>
+        boards.archive(thread, board, archived),
+      visitBoard: ({
+        thread,
+        board,
+      }: z.infer<typeof workContract.visitBoard.input>) =>
+        boards.visit(thread, board),
+      markBoardSeen: ({
+        thread,
+        board,
+        rev,
+        event,
+      }: z.infer<typeof workContract.markBoardSeen.input>) =>
+        boards.markSeen(thread, board, rev, event),
       deleteBoard: ({
         thread,
         board,
@@ -643,7 +689,7 @@ export function createWork(
         });
         return null;
       },
-      remember: async ({
+      remember: ({
         thread,
         board,
         entry,
@@ -651,11 +697,16 @@ export function createWork(
         thread: string;
         board: string;
         entry: Material;
-      }) => {
-        await boards.authorize(thread, board);
-        const id = publish(board, thread, "user", entry);
-        return { boardId: board, id };
-      },
+      }) =>
+        boards.exclusive(board, async () => {
+          if (boards.role(thread))
+            throw Error(
+              "Delegated Flux threads use native tools with an active run ID.",
+            );
+          await boards.authorize(thread, board);
+          const id = publish(board, thread, "user", entry);
+          return { boardId: board, id };
+        }),
       forget: async ({
         thread,
         board,
@@ -665,6 +716,10 @@ export function createWork(
         board: string;
         id: string;
       }) => {
+        if (boards.role(thread))
+          throw Error(
+            "Delegated Flux threads use native tools with an active run ID.",
+          );
         await boards.authorize(thread, board);
         current(board, id);
         db.prepare(
@@ -696,6 +751,10 @@ export function createWork(
         board: string;
         command: MemoryCommand;
       }) => {
+        if (command.action === "remember" && boards.role(thread))
+          throw Error(
+            "Delegated Flux threads use native tools with an active run ID.",
+          );
         await boards.authorize(thread, board);
         return { boardId: board, ...memory(board, thread, command) };
       },

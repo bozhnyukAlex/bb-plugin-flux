@@ -40,12 +40,17 @@ type Presentation = {
 export function validate(
   data: MapData,
   { action, targets }: Pick<Command, "action" | "targets">,
+  drawings: ReadonlySet<string> = new Set(),
 ) {
   const edges = targets.map((id) => data.links.get(id));
   const allNodes = targets.every((id) => data.nodes.has(id));
+  const drawing =
+    action === "point" &&
+    targets.length === 1 &&
+    drawings.has(targets[0] ?? "");
   if (
     !targets.length ||
-    targets.some((id, i) => !data.nodes.has(id) && !edges[i])
+    (!drawing && targets.some((id, i) => !data.nodes.has(id) && !edges[i]))
   )
     throw Error("Use visible IDs from this level.");
   if (
@@ -60,8 +65,8 @@ export function validate(
     (targets.length !== 2 || targets[0] === targets[1] || !allNodes)
   )
     throw Error("Choose two distinct nodes.");
-  if (action === "point" && (targets.length !== 1 || !allNodes))
-    throw Error("Point to one node.");
+  if (action === "point" && (targets.length !== 1 || (!allNodes && !drawing)))
+    throw Error("Point to one node or visible saved drawing.");
   return new Set(
     targets.flatMap((id, i) => {
       const link = edges[i];
@@ -110,7 +115,8 @@ export function useGuide({
   const guide =
     last && last.owner === channel && last.key === data?.key ? last : undefined;
   if (last && !guide) show(undefined);
-  const active = guide && data ? validate(data, guide) : undefined;
+  const drawings = new Set(ink.visible.map((a) => a.id));
+  const active = guide && data ? validate(data, guide, drawings) : undefined;
   const trace = guide?.action === "trace";
   const dim =
     trace || guide?.action === "spotlight" || guide?.action === "compare";
@@ -366,7 +372,7 @@ export function useGuide({
           case "compare":
           case "trace":
           case "highlight": {
-            const ids = validate(data, command);
+            const ids = validate(data, command, drawings);
             const group = [...nodes.values()].filter((n) => ids.has(n.id));
             const inFrame = data.inFrame(camera.cam, camera.size);
             if (

@@ -104,6 +104,13 @@ export function usePanelBoards(
     needsRefresh.current = true;
     void reconcile();
   });
+  useRealtime("boards", () => {
+    if (switchingRef.current) {
+      needsRefresh.current = true;
+      return;
+    }
+    void refreshMaps().catch(() => {});
+  });
   function nextGeneration() {
     const next = ++attemptRef.current;
     setGeneration((current) => Math.max(current, next));
@@ -244,6 +251,14 @@ export function usePanelBoards(
     });
     await refreshMaps();
   }
+  async function archiveBoard(board: string, archived: boolean) {
+    await rpc.call("archiveBoard", { thread: threadId, board, archived });
+    await refreshMaps();
+  }
+  async function deleteBoard(board: string) {
+    await rpc.call("deleteBoard", { thread: threadId, board });
+    await refreshMaps();
+  }
   return {
     panel,
     generation,
@@ -255,5 +270,7 @@ export function usePanelBoards(
     switchBoard,
     newBoard,
     renameBoard,
+    archiveBoard,
+    deleteBoard,
   };
 }

@@ -22,6 +22,8 @@ import { NodeGallery } from "./gallery";
 import { ConversationDock } from "./live/dock";
 import { usePanelBoards } from "./live/use-board-selection";
 import { useConversation } from "./live/use-conversation";
+import { useBoardVisit } from "./live/use-visit";
+import { MapList, MapPicker } from "./maps";
 import { Sessions } from "./trace/sessions";
 import { useTrace } from "./trace/use-trace";
 import { useScene } from "./use-scene";
@@ -44,6 +46,8 @@ type BoardProps = {
   switchBoard: (board: string) => Promise<void>;
   newBoard: () => Promise<void>;
   renameBoard: (name: string) => Promise<void>;
+  archiveBoard: (board: string, archived: boolean) => Promise<void>;
+  deleteBoard: (board: string) => Promise<void>;
 };
 
 function Board({
@@ -60,6 +64,8 @@ function Board({
   switchBoard,
   newBoard,
   renameBoard,
+  archiveBoard,
+  deleteBoard,
 }: BoardProps) {
   const isMac = navigator.platform.startsWith("Mac");
   const [error, setError] = useState("");
@@ -105,6 +111,12 @@ function Board({
     report,
   });
   const widgets = useWidgets(scene?.nodes ?? [], trace.emit);
+  const visit = useBoardVisit({
+    thread: threadId,
+    board,
+    visible,
+    rev: scene?.rev ?? 0,
+  });
   useLayoutEffect(() => {
     const channel = call.canvas;
     if (!channel || scene) return;
@@ -309,22 +321,19 @@ function Board({
           </small>
         </div>
         {!sample && (
-          <select
-            className="flux-maps"
-            aria-label="Choose map"
-            value={board}
-            onChange={(e) => {
-              const next = e.currentTarget.value;
-              if (next && next !== board) void switchBoard(next).catch(report);
+          <MapPicker
+            maps={maps}
+            board={board}
+            current={board}
+            actions={{
+              open: async (next) => {
+                if (next !== board) await switchBoard(next);
+              },
+              archive: archiveBoard,
+              remove: deleteBoard,
             }}
-          >
-            {maps.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.name}
-                {m.archived ? " (archived)" : ""}
-              </option>
-            ))}
-          </select>
+            create={newBoard}
+          />
         )}
         {!sample && (
           <>
@@ -395,6 +404,70 @@ function Board({
         />
       </div>
       <div className="flux-stage">
+        {visit.summary && (
+          <div
+            className="flux-visit"
+            role="status"
+            aria-label="Since your last visit"
+          >
+            <div>
+              <strong>Since your last visit</strong>
+              <span>
+                {[
+                  visit.summary.tasksCompleted
+                    ? visit.summary.tasksCompleted +
+                      (visit.summary.tasksCompleted === 1
+                        ? " task completed"
+                        : " tasks completed")
+                    : "",
+                  visit.summary.nodesAdded
+                    ? visit.summary.nodesAdded +
+                      (visit.summary.nodesAdded === 1
+                        ? " component added"
+                        : " components added")
+                    : "",
+                  visit.summary.nodesUpdated
+                    ? visit.summary.nodesUpdated +
+                      (visit.summary.nodesUpdated === 1
+                        ? " component updated"
+                        : " components updated")
+                    : "",
+                  visit.summary.linksAdded
+                    ? visit.summary.linksAdded +
+                      (visit.summary.linksAdded === 1
+                        ? " connection added"
+                        : " connections added")
+                    : "",
+                  visit.summary.linksUpdated
+                    ? visit.summary.linksUpdated +
+                      (visit.summary.linksUpdated === 1
+                        ? " connection updated"
+                        : " connections updated")
+                    : "",
+                  visit.summary.materialsAdded
+                    ? visit.summary.materialsAdded +
+                      (visit.summary.materialsAdded === 1
+                        ? " new material"
+                        : " new materials")
+                    : "",
+                ]
+                  .filter(Boolean)
+                  .join(" · ") || "Changes on this map"}
+              </span>
+            </div>
+            <button onClick={visit.showChanges}>Show changes</button>
+            <button onClick={visit.dismiss}>Dismiss</button>
+          </div>
+        )}
+        {visit.highlight && (
+          <button
+            className="flux-highlight-clear"
+            aria-label="Clear highlights"
+            onClick={visit.dismiss}
+          >
+            Clear highlights
+          </button>
+        )}
         {scene && ready && (
           <MapView
             workers={work.workers}
@@ -409,6 +482,7 @@ function Board({
             threadId={threadId}
             boardId={board}
             visibleTab={visible}
+            highlight={visit.highlight}
             key={level.id ?? ""}
             level={level}
             navigate={navigate}
@@ -543,11 +617,15 @@ function Chooser({
   maps,
   error,
   open,
+  archive,
+  remove,
   create,
 }: {
   maps: BoardInfo[];
   error: string;
   open: (board: string) => Promise<void>;
+  archive: (board: string, archived: boolean) => Promise<void>;
+  remove: (board: string) => Promise<void>;
   create: () => Promise<void>;
 }) {
   return (
@@ -560,20 +638,12 @@ function Chooser({
             ? "Select a map from this project to see its content and start writing."
             : "This project has no maps yet. Create the first one to start."}
         </span>
-        {maps.map((m) => (
-          <Button
-            key={m.id}
-            variant="outline"
-            aria-label={"Open map " + m.name}
-            onClick={() => void open(m.id).catch(() => {})}
-          >
-            {m.name}
-            {m.archived ? " (archived)" : ""} · {m.id}
-          </Button>
-        ))}
-        <Button variant="outline" onClick={() => void create().catch(() => {})}>
-          New map
-        </Button>
+        <MapList
+          maps={maps}
+          actions={{ open, archive, remove }}
+          showNew
+          create={create}
+        />
         {error && <span role="alert">{error}</span>}
       </div>
     </div>
@@ -601,6 +671,8 @@ function Source({ threadId }: { threadId: string }) {
     switchBoard,
     newBoard,
     renameBoard,
+    archiveBoard,
+    deleteBoard,
   } = usePanelBoards(threadId, rpc, report, stopOwnRef);
   const trace = useTrace(threadId, board ?? "", report, panel, switchingRef);
   stopOwnRef.current = trace.stopOwn;
@@ -608,7 +680,14 @@ function Source({ threadId }: { threadId: string }) {
   if (board === undefined) return null;
   if (board === null)
     return (
-      <Chooser maps={maps} error={error} open={switchBoard} create={newBoard} />
+      <Chooser
+        maps={maps}
+        error={error}
+        open={switchBoard}
+        archive={archiveBoard}
+        remove={deleteBoard}
+        create={newBoard}
+      />
     );
   return (
     <Board
@@ -626,6 +705,8 @@ function Source({ threadId }: { threadId: string }) {
       switchBoard={switchBoard}
       newBoard={newBoard}
       renameBoard={renameBoard}
+      archiveBoard={archiveBoard}
+      deleteBoard={deleteBoard}
     />
   );
 }

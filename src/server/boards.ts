@@ -2,8 +2,15 @@ import { randomUUID } from "node:crypto";
 
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
-import { type BoardInfo, boardName } from "../shared/boards";
+import {
+  type BoardInfo,
+  boardName,
+  type BoardThumbnail,
+  type BoardVisit,
+} from "../shared/boards";
+import { halfHeight, halfWidth } from "../shared/layout/geometry";
 import { type PlaceInput, placeInput, type PlaceState } from "../shared/place";
+import type { Scene } from "../shared/scene";
 
 export const boardMigrations = [
   `CREATE TABLE boards (
@@ -37,6 +44,16 @@ export const boardMigrations = [
   "ALTER TABLE runs ADD COLUMN dismissed INTEGER NOT NULL DEFAULT 0",
   "ALTER TABLE board_bindings ADD COLUMN generation INTEGER NOT NULL DEFAULT 0",
   "CREATE TABLE board_places (board TEXT PRIMARY KEY, place TEXT NOT NULL)",
+  `CREATE TABLE board_visits (
+     board TEXT PRIMARY KEY, rev INTEGER NOT NULL, event INTEGER NOT NULL,
+     at INTEGER NOT NULL
+   )`,
+  `CREATE TABLE board_events (
+     seq INTEGER PRIMARY KEY AUTOINCREMENT, board TEXT NOT NULL,
+     kind TEXT NOT NULL, ref TEXT NOT NULL, at INTEGER NOT NULL
+   )`,
+  "CREATE INDEX board_events_board ON board_events(board, seq)",
+  "ALTER TABLE board_tombstones ADD COLUMN cleaned INTEGER NOT NULL DEFAULT 1",
 ];
 
 type Db = ReturnType<BbPluginApi["storage"]["database"]>;
@@ -98,7 +115,9 @@ const activeSql = liveStates.map((s) => "'" + s + "'").join(",");
 
 export function createBoards(
   bb: BbPluginApi,
-  erase: {
+  deps: {
+    read(board: string): Scene;
+    at(board: string, rev: number, current?: Scene): Scene;
     scene(board: string): void;
     work(board: string): void;
     trace(board: string): void;
@@ -106,8 +125,23 @@ export function createBoards(
 ) {
   const db = bb.storage.database();
   const api = bb.sdk.threads;
+  const { read, at, ...erase } = deps;
   initializeLegacySnapshot(db);
   let chain = Promise.resolve();
+  const locks = new Map<string, Promise<void>>();
+  function exclusive<T>(board: string, fn: () => T | Promise<T>): Promise<T> {
+    const previous = locks.get(board) ?? Promise.resolve();
+    const next = previous.catch(() => {}).then(fn);
+    const tail = next.then(
+      () => {},
+      () => {},
+    );
+    locks.set(board, tail);
+    void tail.then(() => {
+      if (locks.get(board) === tail) locks.delete(board);
+    });
+    return next;
+  }
 
   function schedule(key?: string) {
     const next = chain.then(() => migrateLegacy(bb, db, key));
@@ -175,6 +209,7 @@ export function createBoards(
   const publish = (project?: string) => {
     if (project) bb.realtime.publish("boards:" + project, null);
   };
+  const publishList = () => bb.realtime.publish("boards", null);
   let recordingPanel: (
     board: string,
     thread?: string,
@@ -477,6 +512,25 @@ export function createBoards(
         .get(thread)?.generation ?? 0
     );
   }
+  function thumbnail(id: string): BoardThumbnail {
+    const scene = read(id);
+    const visible = scene.nodes.filter((n) => !n.parent && !n.hidden);
+    const ids = new Set(visible.map((n) => n.id));
+    return {
+      nodes: visible.map((n) => ({
+        id: n.id,
+        kind: n.kind,
+        x: n.x,
+        y: n.y,
+        width: 2 * halfWidth(n),
+        height: 2 * halfHeight(n),
+        ...(n.color ? { color: n.color } : {}),
+      })),
+      links: scene.links
+        .filter((l) => !l.hidden && ids.has(l.from) && ids.has(l.to))
+        .map(({ id, from, to }) => ({ id, from, to })),
+    };
+  }
   function info(
     id: string,
     selected: string | null,
@@ -494,6 +548,7 @@ export function createBoards(
       lease,
       createdAt: r.created,
       lastActivity: r.last_activity,
+      thumbnail: thumbnail(r.id),
     };
   }
   function selected(thread: string): string | null {
@@ -676,6 +731,7 @@ export function createBoards(
       if (request?.panel)
         confirmGeneration(thread, request.panel, bindingGeneration(thread));
       publish(p);
+      publishList();
       return info(
         id,
         id,
@@ -730,6 +786,17 @@ export function createBoards(
     const title = boardName.parse(name);
     db.prepare("UPDATE boards SET name=? WHERE id=?").run(title, board);
     publish(row(board)?.project);
+    publishList();
+    return null;
+  }
+  async function archive(thread: string, board: string, archived: boolean) {
+    await authorize(thread, board);
+    db.prepare("UPDATE boards SET archived=? WHERE id=?").run(
+      archived ? 1 : 0,
+      board,
+    );
+    publish(row(board)?.project);
+    publishList();
     return null;
   }
   function touch(board: string) {
@@ -739,9 +806,191 @@ export function createBoards(
       Date.now(),
       board,
     );
+    publish(r.project);
+    publishList();
+  }
+  function event(board: string, kind: string, ref: string, at = Date.now()) {
+    db.prepare(
+      `INSERT INTO board_events(board,kind,ref,at)
+       SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM boards WHERE id=?)`,
+    ).run(board, kind, ref, at, board);
+  }
+  function head(board: string): BoardBoundaryLike {
+    const rev = read(board).rev;
+    const event =
+      db
+        .prepare<[string], { seq: number }>(
+          "SELECT coalesce(max(seq),0) AS seq FROM board_events WHERE board=?",
+        )
+        .get(board)?.seq ?? 0;
+    return { rev, event };
+  }
+  type BoardBoundaryLike = { rev: number; event: number };
+  const changePage = db.prepare<
+    [string, number, number, number],
+    { rev: number; actor: string; at: number; ids: string; operation: string }
+  >(
+    `SELECT rev,actor,at,ids,operation FROM changes
+     WHERE thread=? AND rev>? AND rev<? AND ids!='[]'
+     ORDER BY rev DESC LIMIT ?`,
+  );
+  function changesSince(board: string, from: number, to: number) {
+    const rows: {
+      rev: number;
+      actor: string;
+      at: number;
+      ids: string[];
+      operation: string;
+    }[] = [];
+    let before = to + 1;
+    for (;;) {
+      const page = changePage.all(board, from, before, 50);
+      for (const row of page)
+        rows.push({
+          ...row,
+          ids: JSON.parse(row.ids) as string[],
+        });
+      if (page.length < 50) break;
+      before = page[page.length - 1]!.rev;
+    }
+    return rows.sort((a, b) => a.rev - b.rev);
+  }
+  async function visit(thread: string, board: string): Promise<BoardVisit> {
+    await authorize(thread, board);
+    return db.transaction(() => {
+      assertAlive(board);
+      const to = head(board);
+      const prior = db
+        .prepare<[string], { rev: number; event: number }>(
+          "SELECT rev,event FROM board_visits WHERE board=?",
+        )
+        .get(board);
+      if (!prior) {
+        // The first open establishes a baseline, never the history from birth.
+        db.prepare(
+          "INSERT INTO board_visits(board,rev,event,at) VALUES(?,?,?,?)",
+        ).run(board, to.rev, to.event, Date.now());
+        return { boardId: board, seen: to, head: to, summary: null };
+      }
+      const from = { rev: prior.rev, event: prior.event };
+      const fromRev = Math.min(prior.rev, to.rev);
+      const rows = fromRev < to.rev ? changesSince(board, fromRev, to.rev) : [];
+      const counts = db
+        .prepare<[string, number, number], { kind: string; n: number }>(
+          `SELECT kind, count(*) AS n FROM board_events
+           WHERE board=? AND seq>? AND seq<=? GROUP BY kind`,
+        )
+        .all(board, prior.event, to.event);
+      const tasksCompleted = counts.find((c) => c.kind === "task")?.n ?? 0;
+      const materialsAdded = counts.find((c) => c.kind === "material")?.n ?? 0;
+      let nodesAdded = 0,
+        nodesUpdated = 0,
+        linksAdded = 0,
+        linksUpdated = 0;
+      const changed = new Set<string>();
+      for (const row of rows) for (const id of row.ids) changed.add(id);
+      if (rows.length) {
+        const current = at(board, to.rev, read(board));
+        const previous = at(board, fromRev, read(board));
+        const oldNodes = new Set(previous.nodes.map((n) => n.id));
+        const oldLinks = new Set(previous.links.map((l) => l.id));
+        for (const n of current.nodes) {
+          if (!oldNodes.has(n.id)) nodesAdded++;
+          else if (changed.has(n.id)) nodesUpdated++;
+        }
+        for (const l of current.links) {
+          if (!oldLinks.has(l.id)) linksAdded++;
+          else if (changed.has(l.id)) linksUpdated++;
+        }
+      }
+      const summary =
+        rows.length || tasksCompleted || materialsAdded
+          ? {
+              from,
+              to,
+              changes: rows,
+              ids: [...changed],
+              nodesAdded,
+              nodesUpdated,
+              linksAdded,
+              linksUpdated,
+              tasksCompleted,
+              materialsAdded,
+            }
+          : null;
+      db.prepare(
+        "UPDATE board_visits SET rev=?,event=?,at=? WHERE board=?",
+      ).run(to.rev, to.event, Date.now(), board);
+      return { boardId: board, seen: to, head: to, summary };
+    })();
+  }
+  async function markSeen(
+    thread: string,
+    board: string,
+    rev: number,
+    event: number,
+  ) {
+    await authorize(thread, board);
+    db.transaction(() => {
+      assertAlive(board);
+      const to = head(board);
+      const prior = db
+        .prepare<[string], { rev: number; event: number }>(
+          "SELECT rev,event FROM board_visits WHERE board=?",
+        )
+        .get(board);
+      const seenRev = Math.min(rev, to.rev);
+      const seenEvent = Math.min(event, to.event);
+      if (!prior) {
+        db.prepare(
+          "INSERT INTO board_visits(board,rev,event,at) VALUES(?,?,?,?)",
+        ).run(board, seenRev, seenEvent, Date.now());
+        return;
+      }
+      const nextRev = Math.max(prior.rev, seenRev);
+      const nextEvent = Math.max(prior.event, seenEvent);
+      db.prepare(
+        "UPDATE board_visits SET rev=?,event=?,at=? WHERE board=?",
+      ).run(nextRev, nextEvent, Date.now(), board);
+    })();
+    return null;
+  }
+  function latestEvent(board: string) {
+    return (
+      db
+        .prepare<[string], { seq: number }>(
+          "SELECT coalesce(max(seq),0) AS seq FROM board_events WHERE board=?",
+        )
+        .get(board)?.seq ?? 0
+    );
+  }
+  function cleanDeletion(board: string) {
+    erase.trace(board);
+    erase.work(board);
+    erase.scene(board);
+    db.prepare("UPDATE board_tombstones SET cleaned=1 WHERE board=?").run(
+      board,
+    );
+  }
+  function recoverDeletions() {
+    const pendingCleanup = db
+      .prepare<[], { board: string }>(
+        "SELECT board FROM board_tombstones WHERE cleaned=0",
+      )
+      .all();
+    for (const { board } of pendingCleanup) {
+      try {
+        cleanDeletion(board);
+      } catch (error) {
+        bb.log.error(
+          "Flux could not finish cleaning a deleted map: " +
+            (error instanceof Error ? error.name : "unknown error"),
+        );
+      }
+    }
   }
   async function remove(thread: string, board: string) {
-    const task = (async () => {
+    const task = exclusive(board, async () => {
       await authorize(thread, board, undefined, true);
       const p = row(board)!.project;
       db.transaction(() => {
@@ -771,23 +1020,23 @@ export function createBoards(
           .get(board) as { run: string } | undefined;
         if (active || pair)
           throw Error("Stop active tasks on this map before deleting it.");
-        db.prepare("INSERT INTO board_tombstones(board,at) VALUES(?,?)").run(
-          board,
-          Date.now(),
-        );
+        db.prepare(
+          "INSERT INTO board_tombstones(board,at,cleaned) VALUES(?,?,0)",
+        ).run(board, Date.now());
         db.prepare("DELETE FROM board_bindings WHERE board=?").run(board);
         db.prepare(
           "DELETE FROM board_run_access WHERE board=? OR run IN (SELECT id FROM runs WHERE board=?)",
         ).run(board, board);
         db.prepare("DELETE FROM runs WHERE board=?").run(board);
         db.prepare("DELETE FROM board_places WHERE board=?").run(board);
+        db.prepare("DELETE FROM board_visits WHERE board=?").run(board);
+        db.prepare("DELETE FROM board_events WHERE board=?").run(board);
         db.prepare("DELETE FROM boards WHERE id=?").run(board);
       })();
-      erase.trace(board);
-      erase.work(board);
-      erase.scene(board);
+      cleanDeletion(board);
       publish(p);
-    })();
+      publishList();
+    });
     const running = task.catch(() => {});
     deletions.set(board, running);
     try {
@@ -815,6 +1064,9 @@ export function createBoards(
       .map((r) => r.board);
   }
   function allow(run: string, board: string) {
+    assertAlive(board);
+    if (!db.prepare("SELECT 1 FROM runs WHERE id=?").get(run))
+      throw Error("Use the active run ID for this delegated Flux thread.");
     db.prepare(
       "INSERT OR IGNORE INTO board_run_access(run,board,at) VALUES(?,?,?)",
     ).run(run, board, Date.now());
@@ -876,7 +1128,14 @@ export function createBoards(
     create,
     open,
     rename,
+    archive,
     touch,
+    exclusive,
+    event,
+    visit,
+    markSeen,
+    latestEvent,
+    recoverDeletions,
     remove,
     row,
     runBoard,

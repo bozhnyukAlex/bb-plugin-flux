@@ -22,6 +22,7 @@ bb plugin install https://github.com/bozhnyukAlex/bb-plugin-flux.git
 
 ## Explore the canvas
 
+- **Maps and returning.** The map name in the top bar opens the project's map list with recent maps, small saved-schema thumbnails and an **Archived maps** section. Each map can be opened, archived, restored or deleted after confirmation; Delete erases the map's results, tasks and sessions while other maps and global settings stay. A hidden panel never marks the map as seen. On return, **Since your last visit** counts completed tasks, added or updated components and connections, and new materials; **Show changes** temporarily highlights only the shown range without moving the camera, changing revisions or adding history, and **Dismiss** hides the summary. A concurrent change after the shown range remains for the next visit.
 - **Nested diagrams.** Zoom in over a node with a numbered badge to explore its contents. Zoom out to return to the original layout.
 - **Charts.** Plot metrics next to a service and hover over the line to inspect individual samples.
 - **Animated drawings.** Pick a design from the **Node gallery** or ask the agent to draw one from scratch and animate individual layers.
@@ -81,6 +82,8 @@ Open **Tasks and memory → Layers** and select nodes on the current level. Name
 **Add linked view** gives a component another position and local caption. Select the anchor view first and the other one second to merge their groups. The anchor stays in place. For independently drawn duplicates, choose **Same component** only when you have verified their identity. A merge keeps the first representation and redirects links and drawings. Undo restores both groups.
 
 ### Draw during a call
+
+Pointing at a saved question note tells the assistant its drawing ID and part; `inspect` with that ID returns the full saved note text without a snapshot and without moving the camera. You can still move to the question yourself.
 
 With map sharing on, try “Draw a thick red outline around the gateway and put Redis in a blue box”. Point to a mark and ask “Make just this one dotted”. Interrupting stops pending steps. Shared drawings remain on the map. Temporary drawings disappear when the call ends.
 

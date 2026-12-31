@@ -167,6 +167,7 @@ type LayerProps = {
   nodes: Map<string, Item>;
   cam: Camera;
   size: Size;
+  highlight?: Set<string>;
 };
 type Drag = { part: Part; start: Point; delta: Point; resize: boolean };
 export function AnnotationLayer({
@@ -176,6 +177,7 @@ export function AnnotationLayer({
   size,
   play,
   routes,
+  highlight,
 }: LayerProps) {
   const key = useId();
   const [drag, setDrag] = useState<Drag>();
@@ -527,6 +529,7 @@ export function AnnotationLayer({
     <g
       key={a.id}
       data-drawing={a.id}
+      data-changes={highlight?.has(a.id) || undefined}
       data-selected={ink.panel?.focus === a.id || undefined}
       data-temporary={ink.temporary.includes(a) || undefined}
       style={{ cursor: "pointer" }}

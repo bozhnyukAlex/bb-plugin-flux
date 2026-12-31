@@ -34,6 +34,7 @@ type Props = {
   threadId: string;
   boardId: string;
   visibleTab: boolean;
+  highlight?: string[] | null;
   s: Scene;
   level: Level;
   navigate: (to: Level, explicit?: boolean) => void;
@@ -59,6 +60,7 @@ export function MapView({
   threadId,
   boardId,
   visibleTab,
+  highlight,
   s,
   level,
   navigate,
@@ -72,6 +74,7 @@ export function MapView({
 }: Props) {
   const grid = useId(),
     glow = useId();
+  const changed = new Set(highlight ?? []);
   const [transition] = useState(play ? level.direction : undefined);
   const counts = new Map<string, number>();
   for (const n of s.nodes)
@@ -227,6 +230,7 @@ export function MapView({
       return (
         <g
           data-link={l.id}
+          data-changes={changed.has(l.id) || undefined}
           data-private={
             a.kind === "browser" || b.kind === "browser" || undefined
           }
@@ -408,6 +412,7 @@ export function MapView({
                 <g
                   key={n.id}
                   data-node={n.id}
+                  data-changes={changed.has(n.id) || undefined}
                   data-component={n.component}
                   opacity={guide.opacity(n.id)}
                   data-private={n.kind === "browser" || undefined}
@@ -498,6 +503,7 @@ export function MapView({
           size={camera.size}
           routes={network.routes}
           nodes={byId}
+          highlight={changed}
         />
       </svg>
       <AnnotationControls ink={ink} />
