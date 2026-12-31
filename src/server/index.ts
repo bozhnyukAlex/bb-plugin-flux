@@ -121,6 +121,7 @@ export default function plugin(
   boards.setRecordingPanel((board, thread) =>
     trace.recordingPanel(board, thread),
   );
+  boards.setPanelClosed((thread, panel) => trace.stopPanel(thread, panel));
   const work = createWork(bb, trace.log, boards);
   owners.work = work;
   registerBrowser(

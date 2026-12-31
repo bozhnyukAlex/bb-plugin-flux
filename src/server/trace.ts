@@ -367,6 +367,11 @@ export function createTrace(
         ? undefined
         : current.panel;
     },
+    stopPanel(thread: string, panel: string) {
+      for (const [board, current] of [...active])
+        if (current.thread === thread && current.panel === panel)
+          stop({ board, session: current.session }, "Panel closed");
+    },
     eraseBoard,
     rpc: {
       traceRun: async ({
@@ -395,6 +400,7 @@ export function createTrace(
         board: string;
         panel: string;
       }) => {
+        if (boards.panelClosed(caller, panel)) throw Error("Panel is closed.");
         await boards.bound(caller, board);
         if (boards.switching(caller)) throw Error("Map is switching.");
         if (active.has(board)) throw Error("Already recording this map.");

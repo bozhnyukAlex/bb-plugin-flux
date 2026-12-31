@@ -179,6 +179,7 @@ export function createBoards(
     board: string,
     thread?: string,
   ) => string | undefined = () => undefined;
+  let panelClosedListener: (thread: string, panel: string) => void = () => {};
   const deletions = new Map<string, Promise<void>>();
   // A panel lease is issued at registration start before any SDK lookup. Only
   // a live panel confirms it after the response; newer confirmations win.
@@ -267,6 +268,7 @@ export function createBoards(
   function closePanel(thread: string, panel: string) {
     const entry = registerPanel(thread, panel);
     entry.closed = true;
+    panelClosedListener(thread, panel);
     if (activePanel.get(thread) !== panel) return null;
     let nextPanel: string | undefined;
     let nextLease = 0;
@@ -859,6 +861,12 @@ export function createBoards(
     panelState,
     confirmPanel,
     closePanel,
+    panelClosed(thread: string, panel: string) {
+      return panelEntry(thread, panel)?.closed === true;
+    },
+    setPanelClosed(fn: (thread: string, panel: string) => void) {
+      panelClosedListener = fn;
+    },
     reserveBoardSwitch,
     setRecordingPanel(
       fn: (board: string, thread?: string) => string | undefined,

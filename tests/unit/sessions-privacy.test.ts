@@ -634,3 +634,52 @@ test("startTraceResult confirms only the matching active owner without leaking o
     await h.lifecycle.dispose();
   }
 });
+
+test("closing a panel stops only the recordings owned by that panel on the shared thread", async () => {
+  const projects = { t1: "p1", t2: "p1" };
+  const { bb, h } = setup(projects);
+  const call = h.behavior.callRpc;
+  try {
+    const A = await createMap(h, "t1", "A");
+    const B = await createMap(h, "t2", "B");
+    await call("openBoard", { thread: "t1", board: A.id });
+    const panel1 = crypto.randomUUID();
+    const panel2 = crypto.randomUUID();
+    const first = recording.parse(
+      await call("startTrace", { thread: "t1", board: A.id, panel: panel1 }),
+    );
+    const snapshot = (await call("boardState", {
+      thread: "t1",
+      panel: panel2,
+    })) as { lease: number };
+    await call("confirmPanel", {
+      thread: "t1",
+      panel: panel2,
+      lease: snapshot.lease,
+    });
+    await call("openBoard", {
+      thread: "t1",
+      board: B.id,
+      generation: 1,
+      panel: panel2,
+    });
+    expect(await call("boardFor", "t1")).toBe(B.id);
+    const second = recording.parse(
+      await call("startTrace", { thread: "t1", board: B.id, panel: panel2 }),
+    );
+    const ended = (id: string) =>
+      (
+        bb.storage
+          .database()
+          .prepare("SELECT ended FROM recordings WHERE id=?")
+          .get(id) as { ended: number | null }
+      ).ended;
+    await call("closePanel", { thread: "t1", panel: panel1 });
+    expect(ended(first.session)).toEqual(expect.any(Number));
+    expect(ended(second.session)).toBeNull();
+    await call("closePanel", { thread: "t1", panel: panel2 });
+    expect(ended(second.session)).toEqual(expect.any(Number));
+  } finally {
+    await h.lifecycle.dispose();
+  }
+});

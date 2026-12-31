@@ -70,7 +70,13 @@ export function useTrace(
     boardRef.current = board;
     viewRef.current++;
   }
-  const claim = useRef<StartClaim | null>(null);
+  const claims = useRef<StartClaim[]>([]);
+  const addClaim = useCallback((pending: StartClaim) => {
+    claims.current = [...claims.current, pending];
+  }, []);
+  const removeClaim = useCallback((pending: StartClaim) => {
+    claims.current = claims.current.filter((item) => item !== pending);
+  }, []);
   const refresh = useCallback(async () => {
     if (!board) return;
     const request = ++id.current;
@@ -136,43 +142,6 @@ export function useTrace(
         .catch(report);
     };
   }, [recording, rpc, report, thread]);
-  useEffect(() => {
-    const stop = () => {
-      for (const item of ownedRef.current)
-        void rpc
-          .call("stopTrace", {
-            thread,
-            board: item.board,
-            session: item.session,
-            panel: item.panel,
-          })
-          .catch(report);
-      const pending = claim.current;
-      if (pending?.uncertain)
-        void rpc
-          .call("startTraceResult", {
-            thread,
-            board: pending.board,
-            panel,
-          })
-          .then((started) =>
-            started
-              ? rpc.call("stopTrace", {
-                  thread,
-                  board: started.board,
-                  session: started.session,
-                  panel,
-                })
-              : null,
-          )
-          .catch(report);
-    };
-    window.addEventListener("pagehide", stop);
-    return () => {
-      window.removeEventListener("pagehide", stop);
-      stop();
-    };
-  }, [panel, rpc, report, thread]);
   const stopSession = useCallback(
     async (owned: Recording) => {
       try {
@@ -264,16 +233,17 @@ export function useTrace(
     [panel, rpc, thread],
   );
   const stopOwn = useCallback(async () => {
-    const pending = claim.current;
-    if (pending) {
+    let failed: unknown;
+    for (const pending of [...claims.current]) {
       pending.cancelled = true;
       const started = await settle(pending);
       if (started) addOwned(started);
-      if (pending.uncertain)
-        throw pending.error ?? Error("Recording update failed.");
-      if (claim.current === pending) claim.current = null;
+      if (pending.uncertain) {
+        failed ??= pending.error ?? Error("Recording update failed.");
+        continue;
+      }
+      removeClaim(pending);
     }
-    let failed: unknown;
     for (const item of [...ownedRef.current]) {
       try {
         // Keep ownership until the server confirms this recording ended.
@@ -284,7 +254,41 @@ export function useTrace(
       }
     }
     if (failed) throw failed;
-  }, [addOwned, removeOwned, settle, stopSession]);
+  }, [addOwned, removeClaim, removeOwned, settle, stopSession]);
+  useEffect(() => {
+    const stop = () => {
+      for (const item of ownedRef.current)
+        void rpc
+          .call("stopTrace", {
+            thread,
+            board: item.board,
+            session: item.session,
+            panel: item.panel,
+          })
+          .catch(report);
+      for (const pending of [...claims.current]) {
+        pending.cancelled = true;
+        void settle(pending)
+          .then((started) => {
+            if (pending.uncertain) return null;
+            removeClaim(pending);
+            if (!started) return null;
+            return rpc.call("stopTrace", {
+              thread,
+              board: started.board,
+              session: started.session,
+              panel,
+            });
+          })
+          .catch(report);
+      }
+    };
+    window.addEventListener("pagehide", stop);
+    return () => {
+      window.removeEventListener("pagehide", stop);
+      stop();
+    };
+  }, [panel, removeClaim, report, rpc, settle, thread]);
   async function control(
     action: "start" | "stop" | "delete",
     session?: string,
@@ -308,11 +312,10 @@ export function useTrace(
             panel,
           }),
         };
-        claim.current = pending;
+        addClaim(pending);
         const started = await settle(pending);
         if (!started) {
-          if (claim.current === pending && !pending.uncertain)
-            claim.current = null;
+          if (!pending.uncertain) removeClaim(pending);
           throw pending.error ?? Error("Recording update failed.");
         }
         pending.session = started.session;
@@ -321,15 +324,16 @@ export function useTrace(
           // The panel moved to another map while the request was in flight.
           try {
             await stopSession(started);
-            if (claim.current === pending) claim.current = null;
+            removeClaim(pending);
           } catch {
             // Keep ownership so a later switch retries stopping A.
             addOwned(started);
-            if (claim.current === pending) claim.current = null;
+            removeClaim(pending);
           }
           return;
         }
         addOwned(started);
+        removeClaim(pending);
       } else if (session) {
         const owner = ownedRef.current.find((item) => item.session === session);
         await rpc.call(action === "stop" ? "stopTrace" : "deleteTrace", {
@@ -338,7 +342,9 @@ export function useTrace(
           session,
           ...(action === "stop" && owner ? { panel: owner.panel } : {}),
         });
-        if (claim.current?.session === session) claim.current = null;
+        claims.current = claims.current.filter(
+          (pending) => pending.session !== session,
+        );
         removeOwned(session);
       }
       await refresh();
