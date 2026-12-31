@@ -36,6 +36,7 @@ type Props = {
   nodes: string[];
   select: (id: string) => void;
   ink: ReturnType<typeof useAnnotations>;
+  workspaceShown: boolean;
   onWorkspaceShown?: (event: number) => void;
 };
 function statusOf(t: Activity) {
@@ -61,6 +62,7 @@ export function useWork({
   nodes,
   select,
   ink,
+  workspaceShown,
   onWorkspaceShown,
 }: Props) {
   const rpc = useRpc<typeof rpcContract>();
@@ -92,9 +94,9 @@ export function useWork({
   }, [channel, data, board]);
   // Confirm the event boundary only for a workspace state actually displayed.
   useEffect(() => {
-    if (!visible || !open || !onWorkspaceShown) return;
+    if (!visible || !open || !workspaceShown || !onWorkspaceShown) return;
     onWorkspaceShown(data.event);
-  }, [visible, open, data, onWorkspaceShown]);
+  }, [visible, open, workspaceShown, data, onWorkspaceShown]);
   const pending = data.tasks.filter((t) => t.status === "needs input").length;
   const workers = data.tasks.filter((t) =>
     [
@@ -164,7 +166,7 @@ export function useWork({
   };
 }
 
-type TrayProps = Omit<Props, "visible" | "channel"> & {
+type TrayProps = Omit<Props, "visible" | "channel" | "workspaceShown"> & {
   data: Workspace;
   error: string;
   close: () => void;

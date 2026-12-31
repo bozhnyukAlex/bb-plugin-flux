@@ -260,6 +260,8 @@ export class DomElement extends DomNode {
   }
   focus() {}
   blur() {}
+  pauseAnimations() {}
+  unpauseAnimations() {}
   showModal() {
     this.setAttribute("open", "");
   }

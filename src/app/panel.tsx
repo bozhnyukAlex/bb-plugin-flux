@@ -155,10 +155,10 @@ function Board({
   const base = scene ?? empty;
   const highlighted = useMemo(
     () =>
-      visit.highlight
+      visit.highlight && visit.highlightReady
         ? boardHighlightIds(base, visit.highlight, visit.changedAfter)
         : null,
-    [base, visit.highlight, visit.changedAfter],
+    [base, visit.highlight, visit.highlightReady, visit.changedAfter],
   );
   const view = useMemo(
     () => mapView(base, level.id, widgets),
@@ -197,6 +197,7 @@ function Board({
     nodes: children.map((n) => n.id),
     select,
     ink,
+    workspaceShown: !sample,
     onWorkspaceShown: visit.confirmWorkspace,
   });
   async function insert() {

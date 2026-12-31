@@ -38,6 +38,7 @@ export function useBoardVisit({
   const rpc = useRpc<typeof rpcContract>();
   const [summary, setSummary] = useState<BoardSummary | null>(null);
   const [highlight, setHighlight] = useState<BoardHighlight[] | null>(null);
+  const [highlightReady, setHighlightReady] = useState(false);
   const [confirm, setConfirm] = useState<BoardBoundary | null>(null);
   const [changedAfter, setChangedAfter] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -56,8 +57,9 @@ export function useBoardVisit({
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   // The server visit marker is shared by the map across threads and panels.
   const key = board;
-  const boundaryRef = useRef<{ rev: number; token: number } | null>(null);
-  const boundaryToken = useRef(0);
+  const highlightBoundary = useRef<{ rev: number; token: number } | null>(null);
+  const highlightToken = useRef(0);
+  const validationSeq = useRef(0);
   const invalidatedRef = useRef<Set<string>>(new Set());
   const setSummaryState = useCallback((next: BoardSummary | null) => {
     summaryRef.current = next;
@@ -99,27 +101,44 @@ export function useBoardVisit({
           if (lowest === undefined || lowest <= fromRev) break;
           before = lowest;
         }
-        if (boundaryRef.current?.token !== token) return;
+        if (highlightBoundary.current?.token !== token) return false;
         if (ids.size) {
           for (const id of ids) invalidatedRef.current.add(id);
           setChangedAfter(new Set(invalidatedRef.current));
         }
+        return true;
       } catch {
-        // Keep the previous invalidation set; later changes are checked again.
+        // Until the changes check succeeds the highlight is not applied.
+        return false;
       }
     },
     [rpc, thread, board],
   );
-  const armBoundary = useCallback(
-    (fromRev: number) => {
-      const token = ++boundaryToken.current;
-      boundaryRef.current = { rev: fromRev, token };
-      invalidatedRef.current = new Set();
-      setChangedAfter(new Set());
-      void collectChangesAfter(fromRev, token);
+  const validateHighlight = useCallback(
+    async (fromRev: number, token: number) => {
+      const seq = ++validationSeq.current;
+      setHighlightReady(false);
+      const valid = await collectChangesAfter(fromRev, token);
+      if (highlightBoundary.current?.token !== token) return;
+      if (seq !== validationSeq.current) return;
+      if (valid) setHighlightReady(true);
     },
     [collectChangesAfter],
   );
+  const resetHighlight = useCallback(() => {
+    clearTimeout(timer.current);
+    setHighlight(null);
+    setHighlightReady(false);
+    highlightBoundary.current = null;
+    highlightToken.current++;
+    validationSeq.current++;
+    invalidatedRef.current = new Set();
+    setChangedAfter(new Set());
+  }, []);
+  const clearHighlight = useCallback(() => {
+    resetHighlight();
+    setSummaryState(null);
+  }, [resetHighlight, setSummaryState]);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -129,10 +148,6 @@ export function useBoardVisit({
   useEffect(() => {
     readyRef.current = false;
     pendingWorkspaceEvent.current = 0;
-    boundaryRef.current = null;
-    boundaryToken.current++;
-    invalidatedRef.current = new Set();
-    setChangedAfter(new Set());
     if (!visible) {
       setConfirm(null);
       return;
@@ -143,37 +158,28 @@ export function useBoardVisit({
     queued<BoardVisit>(key, () => rpc.call("visitBoard", { thread, board }))
       .then((visit) => {
         if (!active || !visible || !mounted.current) return;
-        seenRef.current = { ...visit.head };
-        lastRevRef.current = revRef.current;
-        ignoredRevRef.current = visit.head.rev;
-        readyRef.current = true;
+        const shownRev = visit.summary
+          ? visit.head.rev
+          : Math.max(visit.head.rev, revRef.current);
         const displayed = pendingWorkspaceEvent.current;
         pendingWorkspaceEvent.current = 0;
+        const boundary = {
+          rev: shownRev,
+          event: Math.max(visit.head.event, displayed),
+        };
+        seenRef.current = { ...boundary };
+        lastRevRef.current = revRef.current;
+        ignoredRevRef.current = visit.summary ? visit.head.rev : shownRev;
+        readyRef.current = true;
         setSummaryState(visit.summary);
-        if (visit.summary) armBoundary(visit.summary.to.rev);
-        setConfirm(visit.head);
-        if (displayed > seenRef.current.event) {
-          seenRef.current.event = displayed;
-          void markSeen({ rev: seenRef.current.rev, event: displayed }).catch(
-            () => {},
-          );
-        }
+        setConfirm(boundary);
       })
       .catch(() => {});
     return () => {
       active = false;
       readyRef.current = false;
     };
-  }, [
-    visible,
-    board,
-    thread,
-    key,
-    rpc,
-    setSummaryState,
-    armBoundary,
-    markSeen,
-  ]);
+  }, [visible, board, thread, key, rpc, setSummaryState]);
   // Confirm only after the shown response has rendered.
   useEffect(() => {
     if (!visible || !confirm) return;
@@ -214,38 +220,39 @@ export function useBoardVisit({
   );
   // Realtime notifications only wake the workspace; they never confirm events.
   useRealtime("change:" + board, () => {
-    const boundary = boundaryRef.current;
+    const boundary = highlightBoundary.current;
     if (!visible || !boundary) return;
-    void collectChangesAfter(boundary.rev, boundary.token);
+    void validateHighlight(boundary.rev, boundary.token);
   });
+  // Revalidate a retained highlight after the panel becomes visible again.
+  useEffect(() => {
+    if (!visible) return;
+    const boundary = highlightBoundary.current;
+    if (!boundary) return;
+    void validateHighlight(boundary.rev, boundary.token);
+  }, [visible, validateHighlight]);
   const showChanges = useCallback(() => {
     const current = summaryRef.current;
     if (!current) return;
-    setHighlight(current.highlight);
-    setSummaryState(null);
-    const boundary = boundaryRef.current;
-    if (boundary) void collectChangesAfter(boundary.rev, boundary.token);
-    clearTimeout(timer.current);
-    timer.current = setTimeout(() => {
-      setHighlight(null);
-      boundaryRef.current = null;
-      invalidatedRef.current = new Set();
-      setChangedAfter(new Set());
-    }, 20000);
-  }, [setSummaryState, collectChangesAfter]);
-  const dismiss = useCallback(() => {
-    clearTimeout(timer.current);
-    setHighlight(null);
-    setSummaryState(null);
-    boundaryRef.current = null;
-    boundaryToken.current++;
+    const token = ++highlightToken.current;
+    highlightBoundary.current = { rev: current.to.rev, token };
     invalidatedRef.current = new Set();
     setChangedAfter(new Set());
-  }, [setSummaryState]);
+    setHighlightReady(false);
+    setHighlight(current.highlight);
+    setSummaryState(null);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(resetHighlight, 20000);
+    void validateHighlight(current.to.rev, token);
+  }, [resetHighlight, setSummaryState, validateHighlight]);
+  const dismiss = useCallback(() => {
+    clearHighlight();
+  }, [clearHighlight]);
   useEffect(() => () => clearTimeout(timer.current), []);
   return {
     summary,
     highlight,
+    highlightReady,
     changedAfter,
     showChanges,
     dismiss,

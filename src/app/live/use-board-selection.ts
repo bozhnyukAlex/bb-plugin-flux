@@ -32,6 +32,11 @@ export function usePanelBoards(
   const switches = useRef(0);
   const alive = useRef(true);
   const needsRefresh = useRef(false);
+  const addKnownBoard = useCallback((id: string) => {
+    setKnownBoards((current) =>
+      !current || current.includes(id) ? current : [...current, id],
+    );
+  }, []);
   const syncGeneration = useCallback((value: number | undefined) => {
     if (typeof value !== "number") return;
     if (value > generationRef.current) generationRef.current = value;
@@ -168,6 +173,7 @@ export function usePanelBoards(
             reconciled = reconcileBoard(request);
             return;
           }
+          addKnownBoard(selected.id);
           setBoard(selected.id);
         },
       });
@@ -224,6 +230,7 @@ export function usePanelBoards(
         apply: (created) => {
           if (requestRef.current !== request) return;
           syncGeneration(created.generation);
+          addKnownBoard(created.id);
           setBoard(created.id);
         },
       });

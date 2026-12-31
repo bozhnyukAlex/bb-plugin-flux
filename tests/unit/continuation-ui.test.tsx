@@ -235,6 +235,7 @@ test("workspace UI exposes history selective undo, material versions and task ac
           setRev(next.rev);
         },
         visible: true,
+        workspaceShown: true,
         channel: undefined,
         focus: undefined,
         nodes: ["api"],
