@@ -21,6 +21,7 @@ type StartClaim = {
   session?: string;
   request?: Promise<Recording>;
   settling?: Promise<Recording | undefined>;
+  uncertain?: boolean;
   error?: unknown;
 };
 
@@ -146,13 +147,32 @@ export function useTrace(
             panel: item.panel,
           })
           .catch(report);
+      const pending = claim.current;
+      if (pending?.uncertain)
+        void rpc
+          .call("startTraceResult", {
+            thread,
+            board: pending.board,
+            panel,
+          })
+          .then((started) =>
+            started
+              ? rpc.call("stopTrace", {
+                  thread,
+                  board: started.board,
+                  session: started.session,
+                  panel,
+                })
+              : null,
+          )
+          .catch(report);
     };
     window.addEventListener("pagehide", stop);
     return () => {
       window.removeEventListener("pagehide", stop);
       stop();
     };
-  }, [rpc, report, thread]);
+  }, [panel, rpc, report, thread]);
   const stopSession = useCallback(
     async (owned: Recording) => {
       try {
@@ -196,46 +216,44 @@ export function useTrace(
         return { board: pending.board, panel, session: pending.session };
       if (pending.settling) return pending.settling;
       const request = pending.request;
-      if (!request) return undefined;
-      const task = (async () => {
+      if (!request && !pending.uncertain) return undefined;
+      const reconcile = async (): Promise<Recording | undefined> => {
         try {
-          const started = await request;
-          pending.request = undefined;
+          const started = await rpc.call("startTraceResult", {
+            thread,
+            board: pending.board,
+            panel,
+          });
+          if (!started) {
+            pending.uncertain = false;
+            return undefined;
+          }
           pending.session = started.session;
+          pending.uncertain = false;
           pending.error = undefined;
           return started;
         } catch (error) {
-          pending.request = undefined;
+          pending.uncertain = true;
           pending.error = error;
-          if (boardRef.current !== pending.board) {
-            // An unbound panel cannot read the old map's Sessions; confirm an
-            // uncertain Start by the recording owner identity instead.
+          return undefined;
+        }
+      };
+      const task = (async () => {
+        try {
+          if (request) {
             try {
-              const started = await rpc.call("startTrace", {
-                thread,
-                board: pending.board,
-                panel,
-              });
+              const started = await request;
+              pending.request = undefined;
               pending.session = started.session;
+              pending.uncertain = false;
               pending.error = undefined;
               return started;
-            } catch {
-              return undefined;
+            } catch (error) {
+              pending.request = undefined;
+              pending.error = error;
             }
           }
-          // An accepted start may lose its reply; check the board before
-          // allowing a switch away from it.
-          const list = await rpc.call("sessions", {
-            thread,
-            board: pending.board,
-          });
-          const active = list.find(
-            (session) => session.ended === null && session.panel === panel,
-          );
-          if (!active) return undefined;
-          pending.session = active.id;
-          pending.error = undefined;
-          return { board: pending.board, panel, session: active.id };
+          return await reconcile();
         } finally {
           pending.settling = undefined;
         }
@@ -251,6 +269,8 @@ export function useTrace(
       pending.cancelled = true;
       const started = await settle(pending);
       if (started) addOwned(started);
+      if (pending.uncertain)
+        throw pending.error ?? Error("Recording update failed.");
       if (claim.current === pending) claim.current = null;
     }
     let failed: unknown;
@@ -291,7 +311,8 @@ export function useTrace(
         claim.current = pending;
         const started = await settle(pending);
         if (!started) {
-          if (claim.current === pending) claim.current = null;
+          if (claim.current === pending && !pending.uncertain)
+            claim.current = null;
           throw pending.error ?? Error("Recording update failed.");
         }
         pending.session = started.session;

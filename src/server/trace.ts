@@ -39,6 +39,10 @@ export const traceContract = {
     input: z.strictObject({ thread, board: thread, panel: z.uuid() }),
     output: recording,
   },
+  startTraceResult: {
+    input: z.strictObject({ thread, board: thread, panel: z.uuid() }),
+    output: recording.nullable(),
+  },
   stopTrace: { input: stopKey, output: z.null() },
   deleteTrace: { input: boundKey, output: z.null() },
   record: { input: panelEvent.extend({ thread }), output: z.null() },
@@ -391,17 +395,6 @@ export function createTrace(
         board: string;
         panel: string;
       }) => {
-        const existing = active.get(board);
-        if (
-          existing &&
-          existing.thread === caller &&
-          existing.panel === panel &&
-          boards.selected(caller) !== board
-        ) {
-          // The owning panel may confirm an uncertain Start without reading the
-          // Sessions of a map the thread has already left.
-          return { board, panel, session: existing.session };
-        }
         await boards.bound(caller, board);
         if (boards.switching(caller)) throw Error("Map is switching.");
         if (active.has(board)) throw Error("Already recording this map.");
@@ -422,6 +415,20 @@ export function createTrace(
         log(board, "map.initial", { rev: scene.rev, scene: snapshot(scene) });
         changed(board);
         return key;
+      },
+      startTraceResult: async ({
+        thread: caller,
+        board,
+        panel,
+      }: {
+        thread: string;
+        board: string;
+        panel: string;
+      }) => {
+        const current = active.get(board);
+        if (!current || current.thread !== caller || current.panel !== panel)
+          return null;
+        return { board, panel, session: current.session };
       },
       stopTrace: async ({
         thread: caller,

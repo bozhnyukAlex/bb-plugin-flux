@@ -549,3 +549,88 @@ test("repeated owner stop is idempotent while unbound and foreign threads cannot
     await h.lifecycle.dispose();
   }
 });
+
+test("startTraceResult confirms only the matching active owner without leaking or creating recordings", async () => {
+  const projects = { t1: "p1", t2: "p1", free: "p1", foreign: "p2" };
+  const { bb, h } = setup(projects);
+  const call = h.behavior.callRpc;
+  try {
+    const A = await createMap(h, "t1", "A");
+    const panel = crypto.randomUUID();
+    const rec = recording.parse(
+      await call("startTrace", { thread: "t1", board: A.id, panel }),
+    );
+    const count = () =>
+      bb.storage
+        .database()
+        .prepare("SELECT count(*) AS n FROM recordings")
+        .get();
+    await expect(
+      call("startTraceResult", {
+        thread: "t1",
+        board: A.id,
+        panel,
+      }),
+    ).resolves.toEqual(rec);
+    for (const [thread, board, probe] of [
+      ["t1", A.id, crypto.randomUUID()],
+      ["t2", A.id, panel],
+      ["free", A.id, panel],
+      ["foreign", A.id, panel],
+      ["t1", crypto.randomUUID(), panel],
+    ] as const) {
+      await expect(
+        call("startTraceResult", { thread, board, panel: probe }),
+      ).resolves.toBeNull();
+    }
+    expect(count()).toEqual({ n: 1 });
+    // The owner still confirms its recording after a neighbour moves the thread.
+    const B = await createMap(h, "t2", "B");
+    const panel2 = crypto.randomUUID();
+    const snapshot = (await call("boardState", {
+      thread: "t1",
+      panel: panel2,
+    })) as { lease: number };
+    await call("confirmPanel", {
+      thread: "t1",
+      panel: panel2,
+      lease: snapshot.lease,
+    });
+    await call("openBoard", {
+      thread: "t1",
+      board: B.id,
+      generation: 1,
+      panel: panel2,
+    });
+    expect(await call("boardFor", "t1")).toBe(B.id);
+    await expect(
+      call("startTraceResult", {
+        thread: "t1",
+        board: A.id,
+        panel,
+      }),
+    ).resolves.toEqual(rec);
+    await call("stopTrace", {
+      thread: "t1",
+      board: A.id,
+      session: rec.session,
+      panel,
+    });
+    await expect(
+      call("startTraceResult", {
+        thread: "t1",
+        board: A.id,
+        panel,
+      }),
+    ).resolves.toBeNull();
+    expect(count()).toEqual({ n: 1 });
+    expect(
+      bb.storage
+        .database()
+        .prepare("SELECT ended FROM recordings WHERE id=?")
+        .get(rec.session),
+    ).toEqual({ ended: expect.any(Number) });
+  } finally {
+    await h.lifecycle.dispose();
+  }
+});

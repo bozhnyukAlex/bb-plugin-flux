@@ -64,6 +64,7 @@ async function openFlux(
     "renameBoard",
     "deleteBoard",
     "startTrace",
+    "startTraceResult",
     "sessions",
     "stopTrace",
     "record",

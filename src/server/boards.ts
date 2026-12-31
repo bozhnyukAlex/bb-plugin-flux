@@ -289,6 +289,7 @@ export function createBoards(
     const entry = panelEntry(thread, panel);
     if (!entry || entry.closed || !entry.confirmed || generation === undefined)
       return;
+    if (confirmed.get(thread)?.get(panel) !== bindingGeneration(thread)) return;
     let byThread = generations.get(thread);
     if (!byThread) {
       byThread = new Map();

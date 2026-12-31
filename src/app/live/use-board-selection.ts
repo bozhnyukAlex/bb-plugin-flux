@@ -31,11 +31,9 @@ export function usePanelBoards(
   const needsRefresh = useRef(false);
   const syncGeneration = useCallback((value: number | undefined) => {
     if (typeof value !== "number") return;
-    if (value > generationRef.current) {
-      generationRef.current = value;
-      setGeneration(value);
-    }
+    if (value > generationRef.current) generationRef.current = value;
     if (value > attemptRef.current) attemptRef.current = value;
+    setGeneration((current) => Math.max(current, value));
   }, []);
   const refreshMaps = useCallback(
     async (intent?: number) => {
@@ -107,7 +105,9 @@ export function usePanelBoards(
     void reconcile();
   });
   function nextGeneration() {
-    return ++attemptRef.current;
+    const next = ++attemptRef.current;
+    setGeneration((current) => Math.max(current, next));
+    return next;
   }
   async function reconcileBoard(request: number) {
     try {
@@ -135,10 +135,7 @@ export function usePanelBoards(
       if (!alive.current) return;
       syncGeneration(reservation.generation);
       if (reservation.ticket === null) {
-        if (requestRef.current === request) {
-          intent = attempt;
-          await reconcileBoard(request);
-        }
+        if (requestRef.current === request) await reconcileBoard(request);
         return;
       }
       const ticket = reservation.ticket;
@@ -199,10 +196,7 @@ export function usePanelBoards(
       if (!alive.current) return;
       syncGeneration(reservation.generation);
       if (reservation.ticket === null) {
-        if (requestRef.current === request) {
-          intent = attempt;
-          await reconcileBoard(request);
-        }
+        if (requestRef.current === request) await reconcileBoard(request);
         return;
       }
       const ticket = reservation.ticket;
