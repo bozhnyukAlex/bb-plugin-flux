@@ -34,14 +34,14 @@ export function useBoardVisit({
   visible,
   rev,
   shown,
-  blocked = false,
+  unavailable = false,
 }: {
   thread: string;
   board: string;
   visible: boolean;
   rev: number;
   shown: boolean;
-  blocked?: boolean;
+  unavailable?: boolean;
 }) {
   const rpc = useRpc<typeof rpcContract>();
   const connection = useRealtimeConnectionState();
@@ -229,14 +229,14 @@ export function useBoardVisit({
         await flushDisposed();
         return;
       }
-      const boundaryRev = visit.summary
-        ? visit.head.rev
-        : Math.max(visit.head.rev, shownMax.current);
+      const boundaryRev = visit.summary ? visit.head.rev : shownMax.current;
       const displayed = pendingWorkspaceEvent.current;
       pendingWorkspaceEvent.current = 0;
       const boundary = {
         rev: boundaryRev,
-        event: Math.max(visit.head.event, displayed),
+        event: visit.summary
+          ? visit.head.event
+          : Math.max(shownEventMax.current, displayed),
       };
       seenRef.current = { ...boundary };
       lastRevRef.current = revRef.current;
@@ -282,7 +282,7 @@ export function useBoardVisit({
     if (!summaryRef.current && !shownAny.current) {
       // A panel that cannot display the state must release the shared queue
       // without confirming a boundary it never showed.
-      if (!blocked) return;
+      if (!unavailable) return;
       setConfirm(null);
       releaseConfirm(null);
       return;
@@ -290,7 +290,7 @@ export function useBoardVisit({
     const boundary = confirm;
     setConfirm(null);
     releaseConfirm(boundary);
-  }, [visible, confirm, shown, shownMarker, blocked, releaseConfirm]);
+  }, [visible, confirm, shown, shownMarker, unavailable, releaseConfirm]);
   // A visible panel publishes the scene revision it actually rendered.
   useEffect(() => {
     const previous = lastRevRef.current;

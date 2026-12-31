@@ -66,6 +66,7 @@ export function useScene({
   const rpc = useRpc<typeof rpcContract>();
   const connection = useRealtimeConnectionState();
   const [scene, setScene] = useState<BoardState>();
+  const [readFailed, setReadFailed] = useState(false);
   const [enqueue] = useState(createEditQueue);
   const activeBoard = useRef(boardId);
   activeBoard.current = boardId;
@@ -86,14 +87,21 @@ export function useScene({
   );
   const read = useCallback(async () => {
     const requested = boardId;
-    const result = await rpc.call("read", {
-      thread: threadId,
-      board: requested,
-    });
-    accept(result, requested);
-    return result;
+    try {
+      const result = await rpc.call("read", {
+        thread: threadId,
+        board: requested,
+      });
+      if (activeBoard.current === requested) setReadFailed(false);
+      accept(result, requested);
+      return result;
+    } catch (error) {
+      if (activeBoard.current === requested) setReadFailed(true);
+      throw error;
+    }
   }, [accept, rpc, threadId, boardId]);
   useEffect(() => {
+    setReadFailed(false);
     setScene((old) => (old && old.boardId !== boardId ? undefined : old));
     if (visible) void read().catch(report);
   }, [read, visible, connection, report, boardId]);
@@ -270,5 +278,10 @@ export function useScene({
     }
   }
 
-  return { scene, send, connected: connection === "connected" };
+  return {
+    scene,
+    send,
+    connected: connection === "connected",
+    readFailed,
+  };
 }

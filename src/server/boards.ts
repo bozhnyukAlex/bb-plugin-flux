@@ -464,7 +464,25 @@ export function createBoards(
   }
   async function place(thread: string, board: string) {
     await authorize(thread, board);
-    return readPlace(board);
+    return db.transaction(() => {
+      assertAlive(board);
+      const prior = db
+        .prepare<[string], { rev: number; event: number }>(
+          "SELECT rev,event FROM board_visits WHERE board=?",
+        )
+        .get(board);
+      if (!prior) {
+        // Capture the first panel's opening head before later changes; the
+        // first confirmation combines it with what was actually displayed.
+        db.prepare(
+          "INSERT OR REPLACE INTO board_meta(key,value) VALUES(?,?)",
+        ).run(
+          "visit_pending:" + board + ":" + thread,
+          JSON.stringify(head(board)),
+        );
+      }
+      return readPlace(board);
+    })();
   }
   async function savePlace(thread: string, board: string, input: PlaceInput) {
     await authorize(thread, board);
@@ -912,7 +930,7 @@ export function createBoards(
         // Keep the initial head so a first panel that closes before its own
         // response still establishes the baseline without later changes.
         db.prepare(
-          "INSERT OR REPLACE INTO board_meta(key,value) VALUES(?,?)",
+          "INSERT OR IGNORE INTO board_meta(key,value) VALUES(?,?)",
         ).run("visit_pending:" + board + ":" + thread, JSON.stringify(to));
         // The first open reports no history from birth, and nothing advances
         // until the panel confirms that the state was actually shown.
@@ -1020,20 +1038,19 @@ export function createBoards(
             pending = null;
           }
         }
-        // Tie the birth baseline to what the first panel actually showed even
-        // when the visit read and its confirmation arrive out of order.
-        const anchored =
-          pending && pending.rev <= seenRev
-            ? pending
-            : to.rev <= seenRev
-              ? to
-              : null;
-        const firstEvent = anchored
-          ? Math.max(seenEvent, Math.min(anchored.event, to.event))
-          : seenEvent;
+        // Combine the opening head snapshot with what the first panel actually
+        // displayed, regardless of whether visit or markSeen arrived first.
+        const firstRev = Math.max(
+          seenRev,
+          pending ? Math.min(pending.rev, to.rev) : 0,
+        );
+        const firstEvent = Math.max(
+          seenEvent,
+          pending ? Math.min(pending.event, to.event) : 0,
+        );
         db.prepare(
           "INSERT INTO board_visits(board,rev,event,at) VALUES(?,?,?,?)",
-        ).run(board, seenRev, firstEvent, Date.now());
+        ).run(board, firstRev, firstEvent, Date.now());
         return;
       }
       const nextRev = Math.max(prior.rev, seenRev);

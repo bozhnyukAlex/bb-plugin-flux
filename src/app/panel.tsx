@@ -102,7 +102,7 @@ function Board({
     trace.emit,
   );
   const captureGate = useRef(false);
-  const { scene, connected, send } = useScene({
+  const { scene, connected, send, readFailed } = useScene({
     threadId,
     board,
     panel,
@@ -153,7 +153,7 @@ function Board({
     visible,
     rev: scene?.rev ?? 0,
     shown: !!scene && ready && !sample && viewReadyKey === viewKey,
-    blocked,
+    unavailable: blocked || readFailed,
   });
   const base = scene ?? empty;
   const highlighted = useMemo(
