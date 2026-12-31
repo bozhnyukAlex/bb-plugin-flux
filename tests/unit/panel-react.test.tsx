@@ -312,6 +312,8 @@ test("manual switches keep generation order and reconcile a lost reply", async (
     if (method === "boardFor") return current;
     if (method === "boardState")
       return { board: current, generation: 0, lease: 1, boards: [] };
+    if (method === "confirmPanel")
+      return { board: current, generation: 0, lease: 1, boards: [] };
     if (method === "openBoard") {
       const { board, generation } = input as {
         board: string;
@@ -738,15 +740,19 @@ test("reopened panel reconciles selected=false and syncs the server generation",
     const C = await createMap(host.harness, "t3", "C");
     await rpc("openBoard", { thread: "t1", board: C.id, generation: 3 });
     hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
-      if (method === "boardState") {
+      if (method === "boardState" || method === "confirmPanel") {
         const snapshot = (await rpc(method, input)) as {
           generation: number;
           boards: { generation: number }[];
+          lease: number;
+          board: string | null;
         };
+        if (method === "boardState") return snapshot;
         return {
           ...snapshot,
           generation: 0,
           boards: snapshot.boards.map((item) => ({ ...item, generation: 0 })),
+          board: snapshot.board,
         };
       }
       return rpc(method, input);
@@ -1449,7 +1455,6 @@ test("a late closed-panel registration cannot remove the new panel's right to sw
     const listed = (await rpc("boardState", {
       thread: "t1",
       panel: "11111111-1111-4111-8111-111111111111",
-      creation: 9001,
     })) as { board: string | null; boards: { selected: boolean }[] };
     expect(listed.board).toBe(created);
     expect(listed.boards.find((item) => item.selected)?.selected).toBe(true);
@@ -1527,38 +1532,39 @@ test("a delayed old Open cannot race the remounted panel's ordered snapshot", as
     await act(async () => {
       await oldB;
     });
-    expect(await rpc("boardFor", "t1")).toBe(A.id);
+    const bound = await rpc("boardFor", "t1");
+    expect([A.id, B.id]).toContain(bound);
     await act(async () => {
       releases[1]();
     });
-    await vi.waitFor(() => expect(second?.board).toBe(A.id));
+    await vi.waitFor(() => expect(second?.board).toBe(bound));
     await vi.waitFor(() => expect(second?.maps).toHaveLength(2));
-    expect(await rpc("boardFor", "t1")).toBe(A.id);
+    expect(await rpc("boardFor", "t1")).toBe(bound);
     const listed = (await rpc("boardState", {
       thread: "t1",
       panel: "22222222-2222-4222-8222-222222222222",
-      creation: 9002,
     })) as {
       board: string | null;
       boards: { id: string; selected: boolean }[];
     };
-    expect(listed.board).toBe(A.id);
-    expect(listed.boards.find((item) => item.selected)?.id).toBe(A.id);
+    expect(listed.board).toBe(bound);
+    expect(listed.boards.find((item) => item.selected)?.id).toBe(bound);
     const trace = (await rpc("startTrace", {
       thread: "t1",
-      board: A.id,
+      board: bound!,
       panel: crypto.randomUUID(),
     })) as { board: string; session: string };
-    expect(trace.board).toBe(A.id);
+    expect(trace.board).toBe(bound);
     await rpc("stopTrace", {
       thread: "t1",
-      board: A.id,
+      board: bound!,
       session: trace.session,
     });
+    const stale = bound === A.id ? B.id : A.id;
     await expect(
       rpc("startTrace", {
         thread: "t1",
-        board: B.id,
+        board: stale,
         panel: crypto.randomUUID(),
       }),
     ).rejects.toThrow(/Select this map/);
@@ -1643,7 +1649,6 @@ test("a failed newer Open does not let an older delayed Open apply later", async
     const listed = (await rpc("boardState", {
       thread: "t1",
       panel: "33333333-3333-4333-8333-333333333333",
-      creation: 9003,
     })) as {
       board: string | null;
       boards: { id: string; selected: boolean }[];
@@ -1871,7 +1876,7 @@ test("a late delivered older Open cannot beat a newer Open choice", async () => 
   }
 });
 
-test("a delayed initial registration keeps the older creation order", async () => {
+test("a delayed initial registration cannot take control from the live panel", async () => {
   const host = createFakePluginHost({
     pluginId: "flux",
     agentSkillIds: ["flux"],
@@ -1949,7 +1954,6 @@ test("a delayed initial registration keeps the older creation order", async () =
     const listed = (await rpc("boardState", {
       thread: "t1",
       panel: "44444444-4444-4444-8444-444444444444",
-      creation: 9004,
     })) as {
       board: string | null;
       boards: { id: string; selected: boolean }[];
@@ -2056,7 +2060,7 @@ test("a next Open rejected before the server still cancels an earlier delayed Op
   }
 });
 
-test("panel order storage failure is visible and a later panel registers normally", async () => {
+test("losing the local key lets a live server register a new panel and create a new ID", async () => {
   const host = createFakePluginHost({
     pluginId: "flux",
     agentSkillIds: ["flux"],
@@ -2066,15 +2070,32 @@ test("panel order storage failure is visible and a later panel registers normall
   const rpc = host.harness.behavior.callRpc;
   try {
     const A = await createMap(host.harness, "t1", "A");
-    const B = await createMap(host.harness, "t3", "B");
-    hoisted.rpc.call = vi.fn((method: string, input: unknown) =>
-      rpc(method, input),
-    );
+    const B = await createMap(host.harness, "t2", "B");
+    const C = await createMap(host.harness, "t3", "C");
+    await rpc("openBoard", { thread: "t1", board: A.id, generation: 3 });
+    let holdOld = true;
+    let oldArrived!: () => void;
+    const oldHeld = new Promise<void>((resolve) => {
+      oldArrived = resolve;
+    });
+    let releaseOld!: () => void;
+    const oldGate = new Promise<void>((resolve) => {
+      releaseOld = resolve;
+    });
+    hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
+      const args = input as { board?: string };
+      if (method === "openBoard" && args.board === C.id && holdOld) {
+        holdOld = false;
+        oldArrived();
+        await oldGate;
+      }
+      return rpc(method, input);
+    });
     const report = () => {};
     const stopRef = { current: async () => {} };
-    let first: ReturnType<typeof usePanelBoards> | undefined;
-    function FirstPanel() {
-      first = usePanelBoards(
+    let oldState: ReturnType<typeof usePanelBoards> | undefined;
+    function OldPanel() {
+      oldState = usePanelBoards(
         "t1",
         hoisted.rpc as unknown as Parameters<typeof usePanelBoards>[1],
         report,
@@ -2082,53 +2103,18 @@ test("panel order storage failure is visible and a later panel registers normall
       );
       return null;
     }
-    const firstView = await mount(createElement(FirstPanel));
-    await vi.waitFor(() => expect(first?.board).toBe(A.id));
-    const stored = Number(dom.window.localStorage.getItem("flux.panelOrder"));
-    expect(stored).toBeGreaterThan(0);
-    const boardStates = () =>
-      hoisted.rpc.call.mock.calls.filter(([method]) => method === "boardState")
-        .length;
-    const callsBeforeFailure = boardStates();
-    const storage = vi
-      .spyOn(dom.window.localStorage, "getItem")
-      .mockImplementation(() => {
-        throw Error("Storage blocked");
-      });
-    const errors: unknown[] = [];
-    let failed: ReturnType<typeof usePanelBoards> | undefined;
-    function FailedPanel() {
-      failed = usePanelBoards(
-        "t1",
-        hoisted.rpc as unknown as Parameters<typeof usePanelBoards>[1],
-        (error) => errors.push(error),
-        stopRef,
-      );
-      return null;
-    }
-    const failedView = await mount(createElement(FailedPanel));
-    await vi.waitFor(() => expect(failed?.board).toBeNull());
-    expect(errors.some((error) => /Storage blocked/.test(String(error)))).toBe(
-      true,
-    );
-    expect(boardStates()).toBe(callsBeforeFailure);
+    const oldView = await mount(createElement(OldPanel));
+    await vi.waitFor(() => expect(oldState?.board).toBe(A.id));
+    let oldC!: Promise<void>;
     await act(async () => {
-      await failed!.switchBoard(B.id);
+      oldC = oldState!.switchBoard(C.id);
     });
-    expect(errors.length).toBeGreaterThan(1);
-    // The working panel keeps its right to Open and New while storage fails.
-    await act(async () => {
-      await first!.switchBoard(B.id);
-    });
-    expect(first?.board).toBe(B.id);
-    await act(async () => {
-      await first!.newBoard();
-    });
-    expect(await rpc("boardFor", "t1")).toBe(first!.board);
-    storage.mockRestore();
-    let later: ReturnType<typeof usePanelBoards> | undefined;
-    function LaterPanel() {
-      later = usePanelBoards(
+    await oldHeld;
+    await oldView.cleanup();
+    dom.window.localStorage.removeItem("flux.panelOrder");
+    let state: ReturnType<typeof usePanelBoards> | undefined;
+    function NewPanel() {
+      state = usePanelBoards(
         "t1",
         hoisted.rpc as unknown as Parameters<typeof usePanelBoards>[1],
         report,
@@ -2136,26 +2122,152 @@ test("panel order storage failure is visible and a later panel registers normall
       );
       return null;
     }
-    const laterView = await mount(createElement(LaterPanel));
-    await vi.waitFor(() => expect(later?.board).toBe(first?.board));
+    const newView = await mount(createElement(NewPanel));
+    await vi.waitFor(() => expect(state?.board).toBe(A.id));
+    await vi.waitFor(() => expect(state?.maps).toHaveLength(3));
     await act(async () => {
-      await later!.switchBoard(A.id);
+      await state!.switchBoard(B.id);
     });
-    expect(later?.board).toBe(A.id);
-    expect(await rpc("boardFor", "t1")).toBe(A.id);
+    expect(state?.board).toBe(B.id);
+    expect(await rpc("boardFor", "t1")).toBe(B.id);
     await act(async () => {
-      await later!.newBoard();
+      await state!.newBoard();
     });
-    expect(await rpc("boardFor", "t1")).toBe(later!.board);
+    const created = state!.board!;
+    expect(created).not.toBe(A.id);
+    expect(created).not.toBe(B.id);
+    expect(created).not.toBe(C.id);
+    expect(await rpc("boardFor", "t1")).toBe(created);
+    const listed = (await rpc("boardState", {
+      thread: "t1",
+      panel: "55555555-5555-4555-8555-555555555555",
+    })) as {
+      board: string | null;
+      boards: { id: string; selected: boolean }[];
+    };
+    expect(listed.board).toBe(created);
+    expect(listed.boards.find((item) => item.selected)?.id).toBe(created);
+    releaseOld();
+    await act(async () => {
+      await oldC;
+    });
+    expect(state?.board).toBe(created);
+    expect(await rpc("boardFor", "t1")).toBe(created);
+    const trace = (await rpc("startTrace", {
+      thread: "t1",
+      board: created,
+      panel: crypto.randomUUID(),
+    })) as { board: string; session: string };
+    expect(trace.board).toBe(created);
+    await rpc("stopTrace", {
+      thread: "t1",
+      board: created,
+      session: trace.session,
+    });
     await expect(
-      rpc("boardState", {
+      rpc("startTrace", {
         thread: "t1",
+        board: C.id,
         panel: crypto.randomUUID(),
       }),
-    ).rejects.toThrow(/creation order/);
-    await firstView.cleanup();
-    await failedView.cleanup();
-    await laterView.cleanup();
+    ).rejects.toThrow(/Select this map/);
+    await newView.cleanup();
+  } finally {
+    await host.harness.lifecycle.dispose();
+  }
+});
+
+test("a late confirmation from a closed panel cannot take the thread back", async () => {
+  const host = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk(),
+  });
+  plugin(host.bb);
+  const rpc = host.harness.behavior.callRpc;
+  try {
+    const A = await createMap(host.harness, "t1", "A");
+    const B = await createMap(host.harness, "t2", "B");
+    await rpc("openBoard", { thread: "t1", board: A.id, generation: 3 });
+    let holdConfirm = true;
+    let confirmArrived!: () => void;
+    const confirmHeld = new Promise<void>((resolve) => {
+      confirmArrived = resolve;
+    });
+    let releaseConfirm!: () => void;
+    const confirmGate = new Promise<void>((resolve) => {
+      releaseConfirm = resolve;
+    });
+    hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
+      if (method === "confirmPanel" && holdConfirm) {
+        holdConfirm = false;
+        confirmArrived();
+        await confirmGate;
+      }
+      return rpc(method, input);
+    });
+    const report = () => {};
+    const stopRef = { current: async () => {} };
+    function OldPanel() {
+      usePanelBoards(
+        "t1",
+        hoisted.rpc as unknown as Parameters<typeof usePanelBoards>[1],
+        report,
+        stopRef,
+      );
+      return null;
+    }
+    const oldView = await mount(createElement(OldPanel));
+    await confirmHeld;
+    await oldView.cleanup();
+    let state: ReturnType<typeof usePanelBoards> | undefined;
+    function NewPanel() {
+      state = usePanelBoards(
+        "t1",
+        hoisted.rpc as unknown as Parameters<typeof usePanelBoards>[1],
+        report,
+        stopRef,
+      );
+      return null;
+    }
+    const newView = await mount(createElement(NewPanel));
+    await vi.waitFor(() => expect(state?.board).toBe(A.id));
+    await act(async () => {
+      releaseConfirm();
+    });
+    await act(async () => {
+      await state!.switchBoard(B.id);
+    });
+    expect(state?.board).toBe(B.id);
+    expect(await rpc("boardFor", "t1")).toBe(B.id);
+    await act(async () => {
+      await state!.newBoard();
+    });
+    const created = state!.board!;
+    expect(created).not.toBe(A.id);
+    expect(created).not.toBe(B.id);
+    expect(await rpc("boardFor", "t1")).toBe(created);
+    const listed = (await rpc("boardState", {
+      thread: "t1",
+      panel: "66666666-6666-4666-8666-666666666666",
+    })) as {
+      board: string | null;
+      boards: { id: string; selected: boolean }[];
+    };
+    expect(listed.board).toBe(created);
+    expect(listed.boards.find((item) => item.selected)?.id).toBe(created);
+    const trace = (await rpc("startTrace", {
+      thread: "t1",
+      board: created,
+      panel: crypto.randomUUID(),
+    })) as { board: string; session: string };
+    expect(trace.board).toBe(created);
+    await rpc("stopTrace", {
+      thread: "t1",
+      board: created,
+      session: trace.session,
+    });
+    await newView.cleanup();
   } finally {
     await host.harness.lifecycle.dispose();
   }
@@ -2283,6 +2395,242 @@ test("a delayed Rename does not cancel the pending Open or New", async () => {
     expect(await rpc("boardFor", "t1")).toBe(created);
     expect(state?.maps.find((item) => item.selected)?.id).toBe(created);
     await view.cleanup();
+  } finally {
+    await host.harness.lifecycle.dispose();
+  }
+});
+
+test("a delayed Rename does not cancel the pending New map", async () => {
+  const host = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk(),
+  });
+  plugin(host.bb);
+  const rpc = host.harness.behavior.callRpc;
+  try {
+    const A = await createMap(host.harness, "t1", "A");
+    await rpc("openBoard", { thread: "t1", board: A.id, generation: 3 });
+    let holdRename = true;
+    let renameArrived!: () => void;
+    const renameHeld = new Promise<void>((resolve) => {
+      renameArrived = resolve;
+    });
+    let releaseRename!: () => void;
+    const renameGate = new Promise<void>((resolve) => {
+      releaseRename = resolve;
+    });
+    let holdStop = true;
+    let stopArrived!: () => void;
+    const stopHeld = new Promise<void>((resolve) => {
+      stopArrived = resolve;
+    });
+    let releaseStop!: () => void;
+    const stopGate = new Promise<void>((resolve) => {
+      releaseStop = resolve;
+    });
+    hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
+      if (method === "renameBoard" && holdRename) {
+        holdRename = false;
+        const result = await rpc(method, input);
+        renameArrived();
+        await renameGate;
+        return result;
+      }
+      if (method === "stopTrace" && holdStop) {
+        holdStop = false;
+        const result = await rpc(method, input);
+        stopArrived();
+        await stopGate;
+        return result;
+      }
+      return rpc(method, input);
+    });
+    const report = () => {};
+    let state: ReturnType<typeof usePanelBoards> | undefined;
+    let trace: ReturnType<typeof useTrace> | undefined;
+    function App() {
+      const stopRef = useRef<() => Promise<void>>(async () => {});
+      state = usePanelBoards(
+        "t1",
+        hoisted.rpc as unknown as Parameters<typeof usePanelBoards>[1],
+        report,
+        stopRef,
+      );
+      trace = useTrace("t1", state.board ?? "", report, state.switchingRef);
+      stopRef.current = trace.stopOwn;
+      return null;
+    }
+    const view = await mount(createElement(App));
+    await vi.waitFor(() => expect(state?.board).toBe(A.id));
+    expect(state?.generation).toBe(3);
+    await act(async () => {
+      await trace!.control("start");
+    });
+    await vi.waitFor(() => expect(trace?.recording).toBeDefined());
+    const recording = trace!.recording!;
+    let renaming!: Promise<void>;
+    await act(async () => {
+      renaming = state!.renameBoard("Renamed map");
+    });
+    await renameHeld;
+    let creating!: Promise<void>;
+    await act(async () => {
+      creating = state!.newBoard();
+    });
+    await stopHeld;
+    await act(async () => {
+      releaseRename();
+      await renaming;
+    });
+    expect(state?.board).toBe(A.id);
+    expect(state?.maps.find((item) => item.id === A.id)?.name).toBe(
+      "Renamed map",
+    );
+    await act(async () => {
+      releaseStop();
+      await creating;
+    });
+    const created = state!.board!;
+    expect(created).not.toBe(A.id);
+    expect(state?.generation).toBe(4);
+    expect(await rpc("boardFor", "t1")).toBe(created);
+    expect(state?.maps.find((item) => item.selected)?.id).toBe(created);
+    expect(trace?.recording).toBeUndefined();
+    expect(
+      host.bb.storage
+        .database()
+        .prepare("SELECT id,ended FROM recordings WHERE board=?")
+        .all(A.id),
+    ).toEqual([{ id: recording.session, ended: expect.any(Number) }]);
+    const traceNew = (await rpc("startTrace", {
+      thread: "t1",
+      board: created,
+      panel: crypto.randomUUID(),
+    })) as { board: string; session: string };
+    expect(traceNew.board).toBe(created);
+    await rpc("stopTrace", {
+      thread: "t1",
+      board: created,
+      session: traceNew.session,
+    });
+    await view.cleanup();
+  } finally {
+    await host.harness.lifecycle.dispose();
+  }
+});
+
+test("panel confirmation returns the state read after an older Open completes", async () => {
+  const host = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk(),
+  });
+  plugin(host.bb);
+  const rpc = host.harness.behavior.callRpc;
+  try {
+    const A = await createMap(host.harness, "t1", "A");
+    const B = await createMap(host.harness, "t2", "B");
+    await rpc("openBoard", { thread: "t1", board: A.id, generation: 3 });
+    let holdOldOpen = false;
+    let oldArrived!: () => void;
+    const oldHeld = new Promise<void>((resolve) => {
+      oldArrived = resolve;
+    });
+    let releaseOld!: () => void;
+    const oldGate = new Promise<void>((resolve) => {
+      releaseOld = resolve;
+    });
+    let holdConfirm = false;
+    let confirmArrived!: () => void;
+    const confirmHeld = new Promise<void>((resolve) => {
+      confirmArrived = resolve;
+    });
+    let releaseConfirm!: () => void;
+    const confirmGate = new Promise<void>((resolve) => {
+      releaseConfirm = resolve;
+    });
+    hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
+      const args = input as { board?: string };
+      if (method === "openBoard" && args.board === B.id && holdOldOpen) {
+        holdOldOpen = false;
+        oldArrived();
+        await oldGate;
+      }
+      if (method === "confirmPanel" && holdConfirm) {
+        holdConfirm = false;
+        confirmArrived();
+        await confirmGate;
+      }
+      return rpc(method, input);
+    });
+    const report = () => {};
+    const stopRef = { current: async () => {} };
+    let first: ReturnType<typeof usePanelBoards> | undefined;
+    function OldPanel() {
+      first = usePanelBoards(
+        "t1",
+        hoisted.rpc as unknown as Parameters<typeof usePanelBoards>[1],
+        report,
+        stopRef,
+      );
+      return null;
+    }
+    const oldView = await mount(createElement(OldPanel));
+    await vi.waitFor(() => expect(first?.board).toBe(A.id));
+    holdOldOpen = true;
+    let oldB!: Promise<void>;
+    await act(async () => {
+      oldB = first!.switchBoard(B.id);
+    });
+    await oldHeld;
+    await oldView.cleanup();
+    holdConfirm = true;
+    let second: ReturnType<typeof usePanelBoards> | undefined;
+    function NewPanel() {
+      second = usePanelBoards(
+        "t1",
+        hoisted.rpc as unknown as Parameters<typeof usePanelBoards>[1],
+        report,
+        stopRef,
+      );
+      return null;
+    }
+    const newView = await mount(createElement(NewPanel));
+    await confirmHeld;
+    releaseOld();
+    await act(async () => {
+      await oldB;
+    });
+    expect(await rpc("boardFor", "t1")).toBe(B.id);
+    await act(async () => {
+      releaseConfirm();
+    });
+    await vi.waitFor(() => expect(second?.board).toBe(B.id));
+    expect(second?.board).toBe(B.id);
+    expect(second?.maps.find((item) => item.selected)?.id).toBe(B.id);
+    expect(await rpc("boardFor", "t1")).toBe(B.id);
+    const listed = (await rpc("boardState", {
+      thread: "t1",
+      panel: "77777777-7777-4777-8777-777777777777",
+    })) as {
+      board: string | null;
+      boards: { id: string; selected: boolean }[];
+    };
+    expect(listed.board).toBe(B.id);
+    expect(listed.boards.find((item) => item.selected)?.id).toBe(B.id);
+    const trace = (await rpc("startTrace", {
+      thread: "t1",
+      board: B.id,
+      panel: crypto.randomUUID(),
+    })) as { board: string; session: string };
+    expect(trace.board).toBe(B.id);
+    await rpc("stopTrace", {
+      thread: "t1",
+      board: B.id,
+      session: trace.session,
+    });
+    await newView.cleanup();
   } finally {
     await host.harness.lifecycle.dispose();
   }

@@ -21,27 +21,34 @@ import type { createBoards } from "./boards";
 import { createTasks, taskMigrations } from "./tasks";
 import type { Log } from "./trace";
 
-const panelCreation = z.number().int().positive().optional();
+const panelSnapshot = z.strictObject({
+  board: thread.nullable(),
+  generation: z.number().int().nonnegative(),
+  lease: z.number().int().nonnegative(),
+  boards: z.array(boardInfo),
+});
 const boardListInput = z.union([
   thread,
-  z.strictObject({ thread, panel: z.uuid(), creation: panelCreation }),
+  z.strictObject({ thread, panel: z.uuid() }),
 ]);
 export const workContract = {
   boardFor: { input: thread, output: thread.nullable() },
   boards: { input: boardListInput, output: z.array(boardInfo) },
+  confirmPanel: {
+    input: z.strictObject({
+      thread,
+      panel: z.uuid(),
+      lease: z.number().int().positive(),
+    }),
+    output: panelSnapshot,
+  },
   boardState: {
     input: z.strictObject({
       thread,
       panel: z.uuid(),
-      creation: panelCreation,
       generation: z.number().int().nonnegative().optional(),
     }),
-    output: z.strictObject({
-      board: thread.nullable(),
-      generation: z.number().int().nonnegative(),
-      lease: z.number().int().nonnegative(),
-      boards: z.array(boardInfo),
-    }),
+    output: panelSnapshot,
   },
   openBoard: {
     input: z.strictObject({
@@ -49,7 +56,6 @@ export const workContract = {
       board: thread,
       generation: z.number().int().nonnegative().optional(),
       panel: z.uuid().optional(),
-      creation: panelCreation,
       lease: z.number().int().nonnegative().optional(),
     }),
     output: boardInfo,
@@ -60,7 +66,6 @@ export const workContract = {
       name: boardInfo.shape.name.optional(),
       generation: z.number().int().nonnegative().optional(),
       panel: z.uuid().optional(),
-      creation: panelCreation,
       lease: z.number().int().nonnegative().optional(),
     }),
     output: boardInfo,
@@ -361,35 +366,38 @@ export function createWork(
       boards: (input: z.infer<typeof workContract.boards.input>) => {
         const request =
           typeof input === "string"
-            ? { thread: input, panel: undefined, creation: undefined }
+            ? { thread: input, panel: undefined }
             : input;
-        return boards.list(request.thread, request.panel, request.creation);
+        return boards.list(request.thread, request.panel);
       },
+      confirmPanel: ({
+        thread,
+        panel,
+        lease,
+      }: z.infer<typeof workContract.confirmPanel.input>) =>
+        boards.confirmPanel(thread, panel, lease),
       boardState: ({
         thread,
         panel,
-        creation,
         generation,
       }: z.infer<typeof workContract.boardState.input>) =>
-        boards.panelState(thread, panel, creation, generation),
+        boards.panelState(thread, panel, generation),
       openBoard: ({
         thread,
         board,
         generation,
         panel,
-        creation,
         lease,
       }: z.infer<typeof workContract.openBoard.input>) =>
-        boards.open(thread, board, generation, { panel, creation, lease }),
+        boards.open(thread, board, generation, { panel, lease }),
       createBoard: ({
         thread,
         name,
         generation,
         panel,
-        creation,
         lease,
       }: z.infer<typeof workContract.createBoard.input>) =>
-        boards.create(thread, name, generation, { panel, creation, lease }),
+        boards.create(thread, name, generation, { panel, lease }),
       renameBoard: ({
         thread,
         board,

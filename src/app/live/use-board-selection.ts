@@ -7,56 +7,15 @@ import { switchPanelBoard } from "./board-switch";
 
 type Rpc = ReturnType<typeof useRpc<typeof rpcContract>>;
 
-const panelOrderKey = "flux.panelOrder";
-function nextPanelOrder() {
-  const storage =
-    typeof window === "undefined" ? undefined : window.localStorage;
-  if (!storage) throw Error("Map panel order storage is unavailable.");
-  const stored = storage.getItem(panelOrderKey);
-  const current =
-    stored === null
-      ? 0
-      : /^(0|[1-9][0-9]*)$/.test(stored)
-        ? Number(stored)
-        : NaN;
-  if (!Number.isSafeInteger(current) || current < 0)
-    throw Error("Map panel order storage is invalid.");
-  const next = current + 1;
-  if (!Number.isSafeInteger(next))
-    throw Error("Map panel order storage is invalid.");
-  storage.setItem(panelOrderKey, String(next));
-  if (Number(storage.getItem(panelOrderKey)) !== next)
-    throw Error("Map panel order storage could not be saved.");
-  return next;
-}
-
 export function usePanelBoards(
   threadId: string,
   rpc: Rpc,
   report: (error: unknown) => void,
   stopOwnRef: { current: () => Promise<void> },
 ) {
-  const [identity] = useState(() => {
-    const panel = crypto.randomUUID();
-    try {
-      return { panel, creation: nextPanelOrder() };
-    } catch (error) {
-      return {
-        panel,
-        creation: undefined,
-        creationError:
-          error instanceof Error
-            ? error
-            : Error("Map panel order storage is unavailable."),
-      };
-    }
-  });
-  const panel = identity.panel;
-  const creation = identity.creation;
-  const creationError = identity.creationError;
+  const [panel] = useState(() => crypto.randomUUID());
   const [generation, setGeneration] = useState(0);
   const generationRef = useRef(0);
-  const leaseRef = useRef<number | undefined>(undefined);
   const requestRef = useRef(0);
   const stateRequest = useRef(0);
   const [board, setBoard] = useState<string | null>();
@@ -76,14 +35,11 @@ export function usePanelBoards(
   }, []);
   const refreshMaps = useCallback(
     async (intent?: number) => {
-      if (creation === undefined)
-        throw creationError ?? Error("Map panel order storage is unavailable.");
       const request = requestRef.current;
       const state = ++stateRequest.current;
       const snapshot = await rpc.call("boardState", {
         thread: threadId,
         panel,
-        creation,
         ...(intent === undefined ? {} : { generation: intent }),
       });
       if (
@@ -92,13 +48,23 @@ export function usePanelBoards(
         request !== requestRef.current
       )
         return snapshot.boards;
-      syncGeneration(snapshot.generation);
-      leaseRef.current = snapshot.lease;
-      setMaps(snapshot.boards);
-      setBoard(snapshot.board);
-      return snapshot.boards;
+      const confirmed = await rpc.call("confirmPanel", {
+        thread: threadId,
+        panel,
+        lease: snapshot.lease,
+      });
+      if (
+        !alive.current ||
+        state !== stateRequest.current ||
+        request !== requestRef.current
+      )
+        return confirmed.boards;
+      syncGeneration(confirmed.generation);
+      setMaps(confirmed.boards);
+      setBoard(confirmed.board);
+      return confirmed.boards;
     },
-    [creation, creationError, panel, rpc, threadId, syncGeneration],
+    [panel, rpc, threadId, syncGeneration],
   );
   function beginSwitch() {
     switches.current++;
@@ -112,19 +78,18 @@ export function usePanelBoards(
       setSwitching(false);
     }
   }
-  function leasePart() {
-    return leaseRef.current === undefined ? {} : { lease: leaseRef.current };
-  }
   useEffect(() => {
     alive.current = true;
-    if (creation === undefined) {
-      setBoard(null);
-      report(creationError ?? Error("Map panel order storage is unavailable."));
-    } else void refreshMaps().catch(report);
+    void refreshMaps().catch((error) => {
+      if (alive.current) {
+        setBoard(null);
+        report(error);
+      }
+    });
     return () => {
       alive.current = false;
     };
-  }, [creation, creationError, refreshMaps, report]);
+  }, [refreshMaps, report]);
   function nextGeneration() {
     const next = ++generationRef.current;
     setGeneration(next);
@@ -139,10 +104,6 @@ export function usePanelBoards(
     }
   }
   async function switchBoard(next: string) {
-    if (creation === undefined) {
-      report(creationError ?? Error("Map panel order storage is unavailable."));
-      return;
-    }
     if (next === boardRef.current && pending.current === null) return;
     report("");
     const request = ++requestRef.current;
@@ -160,14 +121,10 @@ export function usePanelBoards(
             board: next,
             generation: attempt,
             panel,
-            creation,
-            ...leasePart(),
           }),
         apply: (selected) => {
           if (requestRef.current !== request) return;
           syncGeneration(selected.generation);
-          if (typeof selected.lease === "number")
-            leaseRef.current = selected.lease;
           if (!selected.selected) {
             reconciled = reconcileBoard(request);
             return;
@@ -195,10 +152,6 @@ export function usePanelBoards(
     }
   }
   async function newBoard() {
-    if (creation === undefined) {
-      report(creationError ?? Error("Map panel order storage is unavailable."));
-      return;
-    }
     report("");
     const request = ++requestRef.current;
     const attempt = nextGeneration();
@@ -213,14 +166,10 @@ export function usePanelBoards(
             thread: threadId,
             generation: attempt,
             panel,
-            creation,
-            ...leasePart(),
           }),
         apply: (created) => {
           if (requestRef.current !== request) return;
           syncGeneration(created.generation);
-          if (typeof created.lease === "number")
-            leaseRef.current = created.lease;
           setBoard(created.id);
         },
       });

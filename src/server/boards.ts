@@ -38,7 +38,7 @@ export const boardMigrations = [
 ];
 
 type Db = ReturnType<BbPluginApi["storage"]["database"]>;
-type PanelRequest = { panel?: string; creation?: number; lease?: number };
+type PanelRequest = { panel?: string; lease?: number };
 
 const legacyTables = [
   ["scenes", "thread"],
@@ -174,42 +174,50 @@ export function createBoards(
     if (project) bb.realtime.publish("boards:" + project, null);
   };
   const deletions = new Map<string, Promise<void>>();
-  // Panels are ordered by their client creation sequence; switches share the
-  // same synchronous order before any SDK lookup.
-  type PanelRecord = { lease: number; creation: number };
-  const panels = new Map<string, Map<string, PanelRecord>>();
+  // A panel lease is issued at registration start before any SDK lookup. Only
+  // a live panel confirms it after the response; newer confirmations win.
+  const panels = new Map<string, Map<string, number>>();
   const activePanel = new Map<string, string>();
+  const confirmedLease = new Map<string, number>();
   const latest = new Map<string, number>();
   const generations = new Map<string, Map<string, number>>();
   let order = 0;
-  function registerPanel(thread: string, panel: string, creation?: number) {
-    if (
-      creation === undefined ||
-      !Number.isSafeInteger(creation) ||
-      creation < 1
-    )
-      throw Error("Panel creation order is required.");
+  let leaseSeq = 0;
+  function registerPanel(thread: string, panel: string) {
     let byThread = panels.get(thread);
     if (!byThread) {
       byThread = new Map();
       panels.set(thread, byThread);
     }
-    const existing = byThread.get(panel);
-    if (existing) return existing.lease;
-    const currentPanel = activePanel.get(thread);
-    const current = currentPanel ? byThread.get(currentPanel) : undefined;
-    const value = creation;
-    const record = { lease: value, creation: value };
-    byThread.set(panel, record);
-    if (!current || value > current.creation) {
-      activePanel.set(thread, panel);
-      latest.set(thread, ++order);
+    let lease = byThread.get(panel);
+    if (lease === undefined) {
+      lease = ++leaseSeq;
+      byThread.set(panel, lease);
     }
-    return record.lease;
+    return lease;
   }
   function activeLease(thread: string) {
-    const panel = activePanel.get(thread);
-    return panel ? (panels.get(thread)?.get(panel)?.lease ?? 0) : 0;
+    return confirmedLease.get(thread) ?? 0;
+  }
+  async function confirmPanel(thread: string, panel: string, lease: number) {
+    const assigned = panels.get(thread)?.get(panel);
+    if (assigned === undefined || assigned !== lease)
+      throw Error("Panel registration is stale.");
+    await chain;
+    const p = await project(thread);
+    if (lease > activeLease(thread)) {
+      activePanel.set(thread, panel);
+      confirmedLease.set(thread, lease);
+      latest.set(thread, ++order);
+    }
+    // Return the state read together with confirmation so activation and the
+    // snapshot cannot be separated by an older in-flight selection.
+    return {
+      board: selected(thread),
+      generation: bindingGeneration(thread),
+      lease,
+      boards: projectRows(p, thread, lease),
+    };
   }
   function noteGeneration(thread: string, panel: string, generation?: number) {
     if (activePanel.get(thread) !== panel || generation === undefined) return;
@@ -223,15 +231,10 @@ export function createBoards(
     byThread.set(panel, generation);
     latest.set(thread, ++order);
   }
-  function beginAttempt(
-    thread: string,
-    panel?: string,
-    generation?: number,
-    creation?: number,
-  ) {
+  function beginAttempt(thread: string, panel?: string, generation?: number) {
     let lease: number | undefined;
     if (panel) {
-      lease = registerPanel(thread, panel, creation);
+      lease = registerPanel(thread, panel);
       if (activePanel.get(thread) !== panel)
         return { lease, ticket: undefined };
     }
@@ -435,8 +438,8 @@ export function createBoards(
     await chain;
     return projectRows(p, selectedThread, lease);
   }
-  async function list(thread: string, panel?: string, creation?: number) {
-    const lease = panel ? registerPanel(thread, panel, creation) : undefined;
+  async function list(thread: string, panel?: string) {
+    const lease = panel ? registerPanel(thread, panel) : undefined;
     await chain;
     const p = await project(thread);
     return projectRows(p, thread, lease ?? activeLease(thread));
@@ -444,10 +447,9 @@ export function createBoards(
   async function panelState(
     thread: string,
     panel: string,
-    creation?: number,
     generation?: number,
   ) {
-    const lease = registerPanel(thread, panel, creation);
+    const lease = registerPanel(thread, panel);
     noteGeneration(thread, panel, generation);
     await chain;
     const p = await project(thread);
@@ -465,12 +467,7 @@ export function createBoards(
     generation?: number,
     request?: PanelRequest,
   ) {
-    const { lease, ticket } = beginAttempt(
-      thread,
-      request?.panel,
-      generation,
-      request?.creation,
-    );
+    const { lease, ticket } = beginAttempt(thread, request?.panel, generation);
     beginSwitch(thread, request?.panel);
     try {
       await chain;
@@ -512,12 +509,7 @@ export function createBoards(
     generation?: number,
     request?: PanelRequest,
   ) {
-    const { lease, ticket } = beginAttempt(
-      thread,
-      request?.panel,
-      generation,
-      request?.creation,
-    );
+    const { lease, ticket } = beginAttempt(thread, request?.panel, generation);
     beginSwitch(thread, request?.panel);
     try {
       await chain;
@@ -668,6 +660,7 @@ export function createBoards(
     list,
     listProject,
     panelState,
+    confirmPanel,
     create,
     open,
     rename,

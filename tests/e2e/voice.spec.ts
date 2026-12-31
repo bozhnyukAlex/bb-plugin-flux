@@ -54,6 +54,7 @@ async function openFlux(
     "boardFor",
     "boards",
     "boardState",
+    "confirmPanel",
     "openBoard",
     "createBoard",
     "renameBoard",
