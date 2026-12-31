@@ -128,7 +128,10 @@ export function usePanelBoards(
   async function reconcileBoard(request: number) {
     try {
       const actual = await rpc.call("boardFor", threadId);
-      if (requestRef.current === request) setBoard(actual);
+      if (requestRef.current === request) {
+        if (actual) addKnownBoard(actual);
+        setBoard(actual);
+      }
     } catch {
       // Keep the last confirmed selection when reconciliation is unavailable.
     }

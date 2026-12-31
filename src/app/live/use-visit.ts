@@ -1,4 +1,8 @@
-import { useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
+import {
+  useRealtime,
+  useRealtimeConnectionState,
+  useRpc,
+} from "@get-bb/plugin-sdk/app";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { rpcContract } from "../../server";
@@ -29,13 +33,16 @@ export function useBoardVisit({
   board,
   visible,
   rev,
+  shown,
 }: {
   thread: string;
   board: string;
   visible: boolean;
   rev: number;
+  shown: boolean;
 }) {
   const rpc = useRpc<typeof rpcContract>();
+  const connection = useRealtimeConnectionState();
   const [summary, setSummary] = useState<BoardSummary | null>(null);
   const [highlight, setHighlight] = useState<BoardHighlight[] | null>(null);
   const [highlightReady, setHighlightReady] = useState(false);
@@ -47,8 +54,9 @@ export function useBoardVisit({
   const ignoredRevRef = useRef(0);
   summaryRef.current = summary;
   if (summary) ignoredRevRef.current = Math.max(ignoredRevRef.current, rev);
-  const revRef = useRef(rev);
-  revRef.current = rev;
+  const shownRev = shown ? rev : 0;
+  const revRef = useRef(shownRev);
+  revRef.current = shownRev;
   const seenRef = useRef({ rev: 0, event: 0 });
   const lastRevRef = useRef(rev);
   const readyRef = useRef(false);
@@ -158,18 +166,18 @@ export function useBoardVisit({
     queued<BoardVisit>(key, () => rpc.call("visitBoard", { thread, board }))
       .then((visit) => {
         if (!active || !visible || !mounted.current) return;
-        const shownRev = visit.summary
+        const boundaryRev = visit.summary
           ? visit.head.rev
           : Math.max(visit.head.rev, revRef.current);
         const displayed = pendingWorkspaceEvent.current;
         pendingWorkspaceEvent.current = 0;
         const boundary = {
-          rev: shownRev,
+          rev: boundaryRev,
           event: Math.max(visit.head.event, displayed),
         };
         seenRef.current = { ...boundary };
         lastRevRef.current = revRef.current;
-        ignoredRevRef.current = visit.summary ? visit.head.rev : shownRev;
+        ignoredRevRef.current = visit.summary ? visit.head.rev : boundaryRev;
         readyRef.current = true;
         setSummaryState(visit.summary);
         setConfirm(boundary);
@@ -190,14 +198,17 @@ export function useBoardVisit({
   // A visible panel publishes the scene revision it actually rendered.
   useEffect(() => {
     const previous = lastRevRef.current;
-    lastRevRef.current = rev;
-    if (!visible || !readyRef.current || rev === previous) return;
-    if (summaryRef.current || rev <= ignoredRevRef.current) return;
-    if (rev > seenRef.current.rev) {
-      seenRef.current.rev = rev;
-      void markSeen({ rev, event: seenRef.current.event }).catch(() => {});
+    lastRevRef.current = shownRev;
+    if (!visible || !readyRef.current || shownRev === previous) return;
+    if (summaryRef.current || shownRev <= ignoredRevRef.current) return;
+    if (shownRev > seenRef.current.rev) {
+      seenRef.current.rev = shownRev;
+      void markSeen({
+        rev: shownRev,
+        event: seenRef.current.event,
+      }).catch(() => {});
     }
-  }, [rev, visible, markSeen]);
+  }, [shownRev, visible, markSeen]);
   // A workspace response confirms only the event boundary it actually showed.
   const confirmWorkspace = useCallback(
     (event: number) => {
@@ -224,13 +235,14 @@ export function useBoardVisit({
     if (!visible || !boundary) return;
     void validateHighlight(boundary.rev, boundary.token);
   });
-  // Revalidate a retained highlight after the panel becomes visible again.
+  // Revalidate a retained highlight after visibility, reconnect or a new
+  // displayed scene revision, since notifications can be missed while away.
   useEffect(() => {
     if (!visible) return;
     const boundary = highlightBoundary.current;
     if (!boundary) return;
     void validateHighlight(boundary.rev, boundary.token);
-  }, [visible, validateHighlight]);
+  }, [visible, connection, shownRev, validateHighlight]);
   const showChanges = useCallback(() => {
     const current = summaryRef.current;
     if (!current) return;

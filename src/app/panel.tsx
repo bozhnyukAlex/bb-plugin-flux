@@ -118,12 +118,6 @@ function Board({
     report,
   });
   const widgets = useWidgets(scene?.nodes ?? [], trace.emit);
-  const visit = useBoardVisit({
-    thread: threadId,
-    board,
-    visible,
-    rev: scene?.rev ?? 0,
-  });
   useLayoutEffect(() => {
     const channel = call.canvas;
     if (!channel || scene) return;
@@ -152,6 +146,13 @@ function Board({
     [viewKey],
   );
   captureGate.current = ready && viewReadyKey === viewKey;
+  const visit = useBoardVisit({
+    thread: threadId,
+    board,
+    visible,
+    rev: scene?.rev ?? 0,
+    shown: !!scene && ready && !sample,
+  });
   const base = scene ?? empty;
   const highlighted = useMemo(
     () =>

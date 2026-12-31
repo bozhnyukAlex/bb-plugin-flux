@@ -9036,7 +9036,156 @@ test("Show changes does not highlight before changes succeeds and revalidates af
   }
 });
 
-test("New keeps confirmed creation through a lost list update and delayed reconcile so recording writes own events and PNG", async () => {
+test.each(["reply", "lost create reply"] as const)(
+  "New keeps confirmed creation through a lost list update and delayed reconcile (%s) so recording writes own events and PNG",
+  async (createCase) => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const host = createFakePluginHost({
+      pluginId: "flux",
+      agentSkillIds: ["flux"],
+      sdk: threadSdk(),
+    });
+    plugin(host.bb);
+    const rpc = host.harness.behavior.callRpc;
+    const publish = host.bb.realtime.publish.bind(host.bb.realtime);
+    host.bb.realtime.publish = (channel: string, payload: unknown) => {
+      publish(channel, payload);
+      for (const listener of [...(hoisted.realtime.get(channel) ?? [])])
+        listener(payload);
+    };
+    try {
+      const A = await createMap(host.harness, "t1", "A");
+      await rpc("openBoard", { thread: "t1", board: A.id });
+      let listStateCalls = 0;
+      let releaseList!: () => void;
+      let listDelayed!: () => void;
+      const listGate = new Promise<void>((resolve) => {
+        releaseList = resolve;
+      });
+      const listStarted = new Promise<void>((resolve) => {
+        listDelayed = resolve;
+      });
+      let sabotageList = false;
+      let createCalls = 0;
+      let loseCreate = createCase === "lost create reply";
+      hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
+        if (method === "createBoard") createCalls++;
+        if (loseCreate && method === "createBoard") {
+          loseCreate = false;
+          await rpc(method, input);
+          throw Error("Create reply lost");
+        }
+        if (sabotageList && method === "boardState") {
+          listStateCalls++;
+          if (listStateCalls === 1) throw Error("List reply lost");
+          if (listStateCalls === 2) {
+            listDelayed();
+            await listGate;
+          }
+        }
+        return rpc(method, input);
+      });
+      const report = vi.fn();
+      let state: ReturnType<typeof usePanelBoards> | undefined;
+      let trace: ReturnType<typeof useTrace> | undefined;
+      function App() {
+        const stopRef = useRef<() => Promise<void>>(async () => {});
+        state = usePanelBoards(
+          "t1",
+          hoisted.rpc as unknown as Parameters<typeof usePanelBoards>[1],
+          report,
+          stopRef,
+        );
+        trace = useTrace(
+          "t1",
+          state.board ?? "",
+          report,
+          state.panel,
+          state.switchingRef,
+          state.knownBoards,
+        );
+        stopRef.current = trace.stopOwn;
+        return null;
+      }
+      const view = await mount(createElement(App));
+      await vi.waitFor(() => expect(state?.board).toBe(A.id));
+      sabotageList = true;
+      let creating!: Promise<void>;
+      await act(async () => {
+        creating = state!.newBoard();
+      });
+      await vi.waitFor(() => expect(state?.board).toEqual(expect.any(String)));
+      const B = state!.board!;
+      expect(B).not.toBe(A.id);
+      await listStarted;
+      // The panel already switched to B while the list reconcile is delayed.
+      await act(async () => {
+        await trace!.control("start");
+      });
+      await vi.waitFor(() => expect(trace?.recording).toBeDefined());
+      const recording = trace!.recording!;
+      expect(recording.board).toBe(B);
+      expect(recording.panel).toBe(state!.panel);
+      await act(async () => {
+        trace!.emit?.(
+          "frame",
+          { marker: "from-panel" },
+          "info",
+          "iVBORw0KGgo=",
+        );
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      });
+      const rows = (await rpc("trace", {
+        thread: "t1",
+        board: B,
+        session: recording.session,
+      })) as { seq: number; name: string; image: boolean }[];
+      const frame = rows.find((row) => row.name === "panel.frame");
+      expect(frame).toMatchObject({ name: "panel.frame", image: true });
+      await expect(
+        rpc("traceImage", {
+          thread: "t1",
+          board: B,
+          session: recording.session,
+          seq: frame!.seq,
+        }),
+      ).resolves.toBe("iVBORw0KGgo=");
+      releaseList();
+      await act(async () => {
+        await creating;
+      });
+      expect(trace?.owned).toEqual([expect.objectContaining({ board: B })]);
+      expect(createCalls).toBe(1);
+      expect(
+        ((await rpc("boards", "t1")) as { id: string }[]).map(
+          (item) => item.id,
+        ),
+      ).toEqual([A.id, B]);
+      await act(async () => {
+        await state!.switchBoard(A.id);
+      });
+      expect(state?.board).toBe(A.id);
+      expect(
+        host.bb.storage
+          .database()
+          .prepare("SELECT id,ended FROM recordings WHERE board=?")
+          .all(B),
+      ).toEqual([{ id: recording.session, ended: expect.any(Number) }]);
+      expect(trace?.owned).toEqual([]);
+      await view.cleanup();
+    } finally {
+      await host.harness.lifecycle.dispose();
+    }
+  },
+);
+
+test("a revision loaded before place is delivered is not confirmed until the map is shown", async () => {
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -9058,105 +9207,408 @@ test("New keeps confirmed creation through a lost list update and delayed reconc
       listener(payload);
   };
   try {
-    const A = await createMap(host.harness, "t1", "A");
+    const A = await createMap(host.harness, "t1", "Auth");
     await rpc("openBoard", { thread: "t1", board: A.id });
-    let listStateCalls = 0;
-    let releaseList!: () => void;
-    let listDelayed!: () => void;
-    const listGate = new Promise<void>((resolve) => {
-      releaseList = resolve;
+    const baseline = boardVisit.parse(
+      await rpc("visitBoard", { thread: "t1", board: A.id }),
+    );
+    await rpc("markBoardSeen", {
+      thread: "t1",
+      board: A.id,
+      rev: baseline.head.rev,
+      event: baseline.head.event,
     });
-    const listStarted = new Promise<void>((resolve) => {
-      listDelayed = resolve;
+    let releasePlace!: () => void;
+    let placeArrived!: () => void;
+    const placeGate = new Promise<void>((resolve) => {
+      releasePlace = resolve;
     });
-    let sabotageList = false;
+    const placeStarted = new Promise<void>((resolve) => {
+      placeArrived = resolve;
+    });
+    let releaseVisit!: () => void;
+    let visitArrived!: () => void;
+    const visitGate = new Promise<void>((resolve) => {
+      releaseVisit = resolve;
+    });
+    const visitStarted = new Promise<void>((resolve) => {
+      visitArrived = resolve;
+    });
+    let holdPlace = true;
+    let holdVisit = true;
     hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
-      if (sabotageList && method === "boardState") {
-        listStateCalls++;
-        if (listStateCalls === 1) throw Error("List reply lost");
-        if (listStateCalls === 2) {
-          listDelayed();
-          await listGate;
-        }
+      if (method === "place" && holdPlace) {
+        holdPlace = false;
+        const result = await rpc(method, input);
+        placeArrived();
+        await placeGate;
+        return result;
+      }
+      if (method === "visitBoard" && holdVisit) {
+        holdVisit = false;
+        const result = await rpc(method, input);
+        visitArrived();
+        await visitGate;
+        return result;
       }
       return rpc(method, input);
     });
-    const report = vi.fn();
-    let state: ReturnType<typeof usePanelBoards> | undefined;
-    let trace: ReturnType<typeof useTrace> | undefined;
-    function App() {
-      const stopRef = useRef<() => Promise<void>>(async () => {});
-      state = usePanelBoards(
-        "t1",
-        hoisted.rpc as unknown as Parameters<typeof usePanelBoards>[1],
-        report,
-        stopRef,
-      );
-      trace = useTrace(
-        "t1",
-        state.board ?? "",
-        report,
-        state.panel,
-        state.switchingRef,
-        state.knownBoards,
-      );
-      stopRef.current = trace.stopOwn;
-      return null;
-    }
-    const view = await mount(createElement(App));
-    await vi.waitFor(() => expect(state?.board).toBe(A.id));
-    sabotageList = true;
-    let creating!: Promise<void>;
-    await act(async () => {
-      creating = state!.newBoard();
+    const { default: Panel } = await import("../../src/app/panel");
+    const view = await mount(createElement(Panel, { threadId: "t1" }));
+    await Promise.all([placeStarted, visitStarted]);
+    await rpc("patch", {
+      thread: "t1",
+      board: A.id,
+      edit: {
+        rev: 0,
+        nodes: [
+          {
+            id: "early",
+            kind: "service",
+            title: "Early",
+            color: "ice",
+            x: 0,
+            y: 0,
+          },
+        ],
+      },
     });
-    await vi.waitFor(() => expect(state?.board).toEqual(expect.any(String)));
-    const B = state!.board!;
-    expect(B).not.toBe(A.id);
-    await listStarted;
-    // The panel already switched to B while the list reconcile is delayed.
+    await vi.waitFor(async () =>
+      expect(
+        board.parse(await rpc("read", { thread: "t1", board: A.id })).rev,
+      ).toBe(1),
+    );
+    releaseVisit();
     await act(async () => {
-      await trace!.control("start");
+      await new Promise((resolve) => setTimeout(resolve, 20));
     });
-    await vi.waitFor(() => expect(trace?.recording).toBeDefined());
-    const recording = trace!.recording!;
-    expect(recording.board).toBe(B);
-    expect(recording.panel).toBe(state!.panel);
+    expect(view.container.querySelector('[data-node="early"]')).toBeNull();
+    const pending = boardVisit.parse(
+      await rpc("visitBoard", { thread: "t1", board: A.id }),
+    );
+    expect(pending.summary!.ids).toEqual(["early"]);
+    // Closing before place arrives must leave revision 1 unconfirmed.
+    await view.cleanup();
+    releasePlace();
     await act(async () => {
-      trace!.emit?.("frame", { marker: "from-panel" }, "info", "iVBORw0KGgo=");
       await new Promise((resolve) => setTimeout(resolve, 10));
     });
-    const rows = (await rpc("trace", {
+    const next = await mount(createElement(Panel, { threadId: "t1" }));
+    await vi.waitFor(() =>
+      expect(
+        next.container.querySelector(".flux-visit")?.textContent,
+      ).toContain("1 component added"),
+    );
+    await vi.waitFor(async () => {
+      const after = boardVisit.parse(
+        await rpc("visitBoard", { thread: "t1", board: A.id }),
+      );
+      expect(after.summary).toBeNull();
+    });
+    await next.cleanup();
+  } finally {
+    await host.harness.lifecycle.dispose();
+  }
+});
+
+test("a revision behind Node gallery is not confirmed until the map is visible again", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const host = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk(),
+  });
+  plugin(host.bb);
+  const rpc = host.harness.behavior.callRpc;
+  const publish = host.bb.realtime.publish.bind(host.bb.realtime);
+  host.bb.realtime.publish = (channel: string, payload: unknown) => {
+    publish(channel, payload);
+    for (const listener of [...(hoisted.realtime.get(channel) ?? [])])
+      listener(payload);
+  };
+  try {
+    const A = await createMap(host.harness, "t1", "Auth");
+    await rpc("openBoard", { thread: "t1", board: A.id });
+    const baseline = boardVisit.parse(
+      await rpc("visitBoard", { thread: "t1", board: A.id }),
+    );
+    await rpc("markBoardSeen", {
       thread: "t1",
-      board: B,
-      session: recording.session,
-    })) as { seq: number; name: string; image: boolean }[];
-    const frame = rows.find((row) => row.name === "panel.frame");
-    expect(frame).toMatchObject({ name: "panel.frame", image: true });
-    await expect(
-      rpc("traceImage", {
-        thread: "t1",
-        board: B,
-        session: recording.session,
-        seq: frame!.seq,
-      }),
-    ).resolves.toBe("iVBORw0KGgo=");
-    releaseList();
-    await act(async () => {
-      await creating;
+      board: A.id,
+      rev: baseline.head.rev,
+      event: baseline.head.event,
     });
-    expect(trace?.owned).toEqual([expect.objectContaining({ board: B })]);
-    await act(async () => {
-      await state!.switchBoard(A.id);
+    hoisted.rpc.call = vi.fn(async (method: string, input: unknown) =>
+      rpc(method, input),
+    );
+    const { default: Panel } = await import("../../src/app/panel");
+    const view = await mount(createElement(Panel, { threadId: "t1" }));
+    await vi.waitFor(() =>
+      expect(
+        view.container.querySelector('[aria-label="Choose map"]'),
+      ).toBeTruthy(),
+    );
+    await clickLabel(view.container, "Node gallery");
+    await vi.waitFor(() =>
+      expect(
+        view.container.querySelector('[aria-label="Back to map"]'),
+      ).toBeTruthy(),
+    );
+    await rpc("patch", {
+      thread: "t1",
+      board: A.id,
+      edit: {
+        rev: 0,
+        nodes: [
+          {
+            id: "hidden",
+            kind: "service",
+            title: "Hidden",
+            color: "gold",
+            x: 0,
+            y: 0,
+          },
+        ],
+      },
     });
-    expect(state?.board).toBe(A.id);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    const pending = boardVisit.parse(
+      await rpc("visitBoard", { thread: "t1", board: A.id }),
+    );
+    expect(pending.summary!.ids).toEqual(["hidden"]);
+    await clickLabel(view.container, "Back to map");
+    await vi.waitFor(() =>
+      expect(view.container.querySelector('[data-node="hidden"]')).toBeTruthy(),
+    );
+    await vi.waitFor(async () => {
+      const after = boardVisit.parse(
+        await rpc("visitBoard", { thread: "t1", board: A.id }),
+      );
+      expect(after.summary).toBeNull();
+    });
+    await view.cleanup();
+  } finally {
+    await host.harness.lifecycle.dispose();
+  }
+});
+
+test("delayed place still confirms a displayed revision once without repeating on another thread", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const host = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk(),
+  });
+  plugin(host.bb);
+  const rpc = host.harness.behavior.callRpc;
+  const publish = host.bb.realtime.publish.bind(host.bb.realtime);
+  host.bb.realtime.publish = (channel: string, payload: unknown) => {
+    publish(channel, payload);
+    for (const listener of [...(hoisted.realtime.get(channel) ?? [])])
+      listener(payload);
+  };
+  try {
+    const A = await createMap(host.harness, "t1", "Auth");
+    await rpc("openBoard", { thread: "t1", board: A.id });
+    const baseline = boardVisit.parse(
+      await rpc("visitBoard", { thread: "t1", board: A.id }),
+    );
+    await rpc("markBoardSeen", {
+      thread: "t1",
+      board: A.id,
+      rev: baseline.head.rev,
+      event: baseline.head.event,
+    });
+    let releasePlace!: () => void;
+    let placeArrived!: () => void;
+    const placeGate = new Promise<void>((resolve) => {
+      releasePlace = resolve;
+    });
+    const placeStarted = new Promise<void>((resolve) => {
+      placeArrived = resolve;
+    });
+    let holdPlace = true;
+    hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
+      if (method === "place" && holdPlace) {
+        holdPlace = false;
+        const result = await rpc(method, input);
+        placeArrived();
+        await placeGate;
+        return result;
+      }
+      return rpc(method, input);
+    });
+    const { default: Panel } = await import("../../src/app/panel");
+    const first = await mount(createElement(Panel, { threadId: "t1" }));
+    await placeStarted;
+    await rpc("patch", {
+      thread: "t1",
+      board: A.id,
+      edit: {
+        rev: 0,
+        nodes: [
+          {
+            id: "shown",
+            kind: "service",
+            title: "Shown",
+            color: "mint",
+            x: 0,
+            y: 0,
+          },
+        ],
+      },
+    });
+    releasePlace();
+    await vi.waitFor(() =>
+      expect(first.container.querySelector('[data-node="shown"]')).toBeTruthy(),
+    );
+    await vi.waitFor(async () => {
+      const after = boardVisit.parse(
+        await rpc("visitBoard", { thread: "t1", board: A.id }),
+      );
+      expect(after.summary).toBeNull();
+    });
+    await rpc("openBoard", { thread: "t2", board: A.id });
+    const second = await mount(createElement(Panel, { threadId: "t2" }));
+    await vi.waitFor(() =>
+      expect(
+        second.container.querySelector('[data-node="shown"]'),
+      ).toBeTruthy(),
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(second.container.querySelector(".flux-visit")).toBeNull();
+    await second.cleanup();
+    await first.cleanup();
+  } finally {
+    await host.harness.lifecycle.dispose();
+  }
+});
+
+test("reconnect revalidates Show changes exclusions after missed notifications", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const host = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk(),
+  });
+  plugin(host.bb);
+  const rpc = host.harness.behavior.callRpc;
+  const publish = host.bb.realtime.publish.bind(host.bb.realtime);
+  let deliver = true;
+  host.bb.realtime.publish = (channel: string, payload: unknown) => {
+    publish(channel, payload);
+    if (!deliver) return;
+    for (const listener of [...(hoisted.realtime.get(channel) ?? [])])
+      listener(payload);
+  };
+  try {
+    const A = await createMap(host.harness, "t1", "Auth");
+    await rpc("openBoard", { thread: "t1", board: A.id });
+    const base = boardVisit.parse(
+      await rpc("visitBoard", { thread: "t1", board: A.id }),
+    );
+    await rpc("markBoardSeen", {
+      thread: "t1",
+      board: A.id,
+      rev: base.head.rev,
+      event: base.head.event,
+    });
+    const api = {
+      id: "api",
+      kind: "service",
+      title: "API",
+      color: "ice",
+      x: 0,
+      y: 0,
+    };
+    const stay = {
+      id: "stay",
+      kind: "service",
+      title: "Stay",
+      color: "gold",
+      x: 200,
+      y: 0,
+    };
+    await rpc("patch", {
+      thread: "t1",
+      board: A.id,
+      edit: { rev: 0, nodes: [api, stay] },
+    });
+    hoisted.rpc.call = vi.fn(async (method: string, input: unknown) =>
+      rpc(method, input),
+    );
+    const { default: Panel } = await import("../../src/app/panel");
+    const view = await mount(createElement(Panel, { threadId: "t1" }));
+    await vi.waitFor(() =>
+      expect(view.container.querySelector(".flux-visit")).toBeTruthy(),
+    );
+    await clickText(view.container, "Show changes");
+    await vi.waitFor(() =>
+      expect(
+        view.container
+          .querySelector('[data-node="api"]')
+          ?.getAttribute("data-changes"),
+      ).toBe("true"),
+    );
     expect(
-      host.bb.storage
-        .database()
-        .prepare("SELECT id,ended FROM recordings WHERE board=?")
-        .all(B),
-    ).toEqual([{ id: recording.session, ended: expect.any(Number) }]);
-    expect(trace?.owned).toEqual([]);
+      view.container
+        .querySelector('[data-node="stay"]')
+        ?.getAttribute("data-changes"),
+    ).toBe("true");
+    // Notifications are lost while the realtime connection is down.
+    deliver = false;
+    hoisted.connection = "reconnecting";
+    await view.rerender(createElement(Panel, { threadId: "t1" }));
+    let rev = board.parse(await rpc("read", { thread: "t1", board: A.id })).rev;
+    await rpc("patch", {
+      thread: "t1",
+      board: A.id,
+      edit: { rev, drop: ["api"] },
+    });
+    rev = board.parse(await rpc("read", { thread: "t1", board: A.id })).rev;
+    await rpc("patch", {
+      thread: "t1",
+      board: A.id,
+      edit: { rev, nodes: [api] },
+    });
+    hoisted.connection = "connected";
+    await view.rerender(createElement(Panel, { threadId: "t1" }));
+    await vi.waitFor(() =>
+      expect(
+        view.container
+          .querySelector('[data-node="api"]')
+          ?.getAttribute("data-changes"),
+      ).toBeNull(),
+    );
+    await vi.waitFor(() =>
+      expect(
+        view.container
+          .querySelector('[data-node="stay"]')
+          ?.getAttribute("data-changes"),
+      ).toBe("true"),
+    );
     await view.cleanup();
   } finally {
     await host.harness.lifecycle.dispose();
