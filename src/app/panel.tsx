@@ -80,7 +80,18 @@ function Board({
   const [selected, select] = useState<string>();
   const [sample, choose] = useState<Template>();
   const [fitRequest, fitAll] = useState(0);
-  const [visitToken] = useState(() => crypto.randomUUID());
+  const visitRef = useRef<{ visible: boolean; token?: string }>({
+    visible: false,
+  });
+  if (
+    visitRef.current.visible !== visible ||
+    (visible && !visitRef.current.token)
+  )
+    visitRef.current = {
+      visible,
+      token: visible ? crypto.randomUUID() : undefined,
+    };
+  const visitToken = visitRef.current.token;
   const [renaming, setRenaming] = useState<string>();
   const [play, setPlay] = useState(
     () => !window.matchMedia("(prefers-reduced-motion: reduce)").matches,

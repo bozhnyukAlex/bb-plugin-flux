@@ -34,6 +34,8 @@ export function useBoardPlace({
   const restored = useRef(false);
   const blockedRef = useRef(false);
   const placeClock = useRef(0);
+  const visitRef = useRef(visit);
+  visitRef.current = visit;
   const setLevel = useCallback((next: Level) => {
     levelRef.current = next;
     setLevelState(next);
@@ -67,25 +69,33 @@ export function useBoardPlace({
     setBlocked(false);
     setSavedPlace(undefined);
     setLevel({});
-    void rpc.call("place", { thread, board, ...(visit ? { visit } : {}) }).then(
-      (saved) => {
-        if (!active) return;
-        if (saved) placeClock.current = Math.max(placeClock.current, saved.at);
-        setSavedPlace(saved);
-        setPlaceReady(true);
-      },
-      (failure) => {
-        if (!active) return;
-        blockedRef.current = true;
-        setBlocked(true);
-        setPlaceReady(true);
-        report(failure);
-      },
-    );
+    const opening = visitRef.current;
+    void rpc
+      .call("place", {
+        thread,
+        board,
+        ...(opening ? { visit: opening } : {}),
+      })
+      .then(
+        (saved) => {
+          if (!active) return;
+          if (saved)
+            placeClock.current = Math.max(placeClock.current, saved.at);
+          setSavedPlace(saved);
+          setPlaceReady(true);
+        },
+        (failure) => {
+          if (!active) return;
+          blockedRef.current = true;
+          setBlocked(true);
+          setPlaceReady(true);
+          report(failure);
+        },
+      );
     return () => {
       active = false;
     };
-  }, [board, report, rpc, setLevel, thread, visit]);
+  }, [board, report, rpc, setLevel, thread]);
   useEffect(() => {
     if (!scene || !placeReady || restored.current || blockedRef.current) return;
     restored.current = true;
