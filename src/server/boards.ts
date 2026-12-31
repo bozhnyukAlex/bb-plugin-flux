@@ -186,16 +186,19 @@ export function createBoards(
     lease: number;
     closed: boolean;
     closedAt?: number;
-    closedOrder?: number;
     confirmed: boolean;
   };
   const panels = new Map<string, Map<string, PanelState>>();
   const activePanel = new Map<string, string>();
   const confirmedLease = new Map<string, number>();
   const latest = new Map<string, number>();
+  // Closing a panel is not a user switch; only started selections order turns.
+  const latestSwitchStarted = new Map<string, number>();
+  const latestSwitchPanel = new Map<string, string>();
   const generations = new Map<string, Map<string, number>>();
   let order = 0;
   let leaseSeq = 0;
+  const lastStarted = new Map<string, number>();
   function registerPanel(thread: string, panel: string) {
     let byThread = panels.get(thread);
     if (!byThread) {
@@ -254,13 +257,8 @@ export function createBoards(
   }
   function closePanel(thread: string, panel: string) {
     const entry = registerPanel(thread, panel);
-    if (!entry.closed) {
-      entry.closedAt = Date.now();
-      if (activePanel.get(thread) === panel) {
-        entry.closedOrder = ++order;
-        latest.set(thread, entry.closedOrder);
-      }
-    }
+    if (!entry.closed)
+      entry.closedAt = Math.max(Date.now(), lastStarted.get(thread) ?? 0);
     entry.closed = true;
     if (activePanel.get(thread) !== panel) return null;
     let nextPanel: string | undefined;
@@ -301,18 +299,25 @@ export function createBoards(
     startedAt?: number,
   ) {
     let lease: number | undefined;
-    let closedOrder: number | undefined;
     if (panel) {
       const entry = registerPanel(thread, panel);
       lease = entry.lease;
       const preClose =
         startedAt !== undefined &&
         entry.closedAt !== undefined &&
-        startedAt <= entry.closedAt &&
-        entry.closedOrder !== undefined;
+        startedAt <= entry.closedAt;
       if ((entry.closed && !preClose) || !entry.confirmed)
         return { lease, ticket: undefined };
-      if (entry.closed) closedOrder = entry.closedOrder;
+      if (entry.closed) {
+        const latestStarted = latestSwitchStarted.get(thread);
+        if (
+          latestStarted !== undefined &&
+          (startedAt! < latestStarted ||
+            (startedAt === latestStarted &&
+              latestSwitchPanel.get(thread) !== panel))
+        )
+          return { lease, ticket: undefined };
+      }
     }
     const key = panel ?? "";
     let byThread = generations.get(thread);
@@ -328,7 +333,24 @@ export function createBoards(
     )
       return { lease, ticket: undefined };
     if (generation !== undefined) byThread.set(key, generation);
-    if (closedOrder !== undefined) return { lease, ticket: closedOrder };
+    if (startedAt !== undefined) {
+      lastStarted.set(
+        thread,
+        Math.max(lastStarted.get(thread) ?? 0, startedAt),
+      );
+      if (panel) {
+        const previousStarted = latestSwitchStarted.get(thread);
+        if (
+          previousStarted === undefined ||
+          startedAt > previousStarted ||
+          (startedAt === previousStarted &&
+            latestSwitchPanel.get(thread) === panel)
+        ) {
+          latestSwitchStarted.set(thread, startedAt);
+          latestSwitchPanel.set(thread, panel);
+        }
+      }
+    }
     const ticket = ++order;
     latest.set(thread, ticket);
     return { lease, ticket };
@@ -509,10 +531,13 @@ export function createBoards(
       );
     return board;
   }
-  function assertCanSwitch(thread: string, board: string) {
+  function assertCanSwitch(thread: string, board: string, panel?: string) {
     const current = selected(thread);
     if (!current || current === board) return;
-    if (recordingPanel(current, thread))
+    const owner = recordingPanel(current, thread);
+    // A neighbouring panel may switch the thread while this recording stays;
+    // only the recording's own panel must finish it before leaving the map.
+    if (owner && (panel === undefined || owner === panel))
       throw Error("Stop the recording before switching maps.");
   }
   function bind(
@@ -606,7 +631,7 @@ export function createBoards(
       const p = await project(thread);
       if (!currentAttempt(thread, ticket))
         throw Error("Map selection is stale.");
-      assertCanSwitch(thread, "");
+      assertCanSwitch(thread, "", request?.panel);
       const existing = db
         .prepare<[string], { generation: number }>(
           "SELECT generation FROM board_bindings WHERE thread=?",
@@ -626,8 +651,6 @@ export function createBoards(
         "INSERT INTO boards(id,project,name,archived,created,last_activity) VALUES(?,?,?,0,?,?)",
       ).run(id, p, title, now, now);
       bind(thread, id, p, generation, !!request?.panel);
-      if (request?.panel && panelEntry(thread, request.panel)?.closed)
-        latest.set(thread, ++order);
       publish(p);
       return info(
         id,
@@ -658,15 +681,11 @@ export function createBoards(
       const r = row(board);
       if (!r || r.project !== p) throw Error("Map unavailable.");
       if (currentAttempt(thread, ticket)) {
-        assertCanSwitch(thread, board);
+        assertCanSwitch(thread, board, request?.panel);
       }
       if (currentAttempt(thread, ticket)) {
         const applied = bind(thread, board, p, generation, !!request?.panel);
-        if (applied) {
-          if (request?.panel && panelEntry(thread, request.panel)?.closed)
-            latest.set(thread, ++order);
-          publish(p);
-        }
+        if (applied) publish(p);
       }
       return info(
         board,

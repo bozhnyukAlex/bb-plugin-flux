@@ -188,6 +188,9 @@ export class DomElement extends DomNode {
   get childElementCount(): number {
     return this.children.length;
   }
+  get options(): DomElement[] {
+    return this.children.filter((child) => child.tagName === "OPTION");
+  }
   private walk(visit: (element: DomElement) => boolean): DomElement | null {
     for (const child of this.childNodes) {
       if (child instanceof DomElement) {

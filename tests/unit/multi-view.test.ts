@@ -2,14 +2,31 @@ import {
   createFakePluginHost,
   makeThreadResponse,
 } from "@get-bb/plugin-sdk/testing";
+import { act, createElement, useRef } from "react";
+import { createRoot } from "react-dom/client";
 import { expect, test, vi } from "vitest";
 
 import { CanvasChannel } from "../../src/app/live/channel";
+import { useScene } from "../../src/app/use-scene";
 import plugin from "../../src/server";
 import { board } from "../../src/server/history";
 import { recording, traceRow } from "../../src/shared/trace";
 import { workspace } from "../../src/shared/work";
+import { installDom } from "../dom";
 import { createMap, threadSdk } from "../maps";
+
+const hoisted = vi.hoisted(() => ({
+  rpc: { call: vi.fn() },
+}));
+
+vi.mock("@get-bb/plugin-sdk/app", () => ({
+  useRpc: () => hoisted.rpc,
+  useRealtime: () => {},
+  useRealtimeConnectionState: () => "connected",
+  experimental_useRpcQuery: () => ({ data: undefined }),
+}));
+
+installDom();
 
 function setup(
   projects: Record<string, string>,
@@ -59,7 +76,10 @@ function setup(
         workers.push(thread);
         return thread;
       },
-      getPluginMetadata: async () => ({}),
+      getPluginMetadata: async ({ threadId }: { threadId: string }) => {
+        await getGate?.(threadId);
+        return {};
+      },
       send: async () => ({
         ok: true,
         delivery: "sent" as const,
@@ -672,17 +692,28 @@ test("worker access with two panels open leaves both bindings and focus untouche
 });
 
 test("reverse responses, partial outcomes, lost replies and refusals stay separate with active panels", async () => {
-  const gates = new Map<string, () => void>();
-  const held = new Map<string, Promise<void>>();
+  const entered = new Map<string, () => void>();
+  const enteredAt = new Map<string, Promise<void>>();
+  const release = new Map<string, () => void>();
+  const released = new Map<string, Promise<void>>();
   for (const thread of ["t1", "t2"]) {
-    const promise = new Promise<void>((resolve) => gates.set(thread, resolve));
-    held.set(thread, promise);
+    enteredAt.set(
+      thread,
+      new Promise<void>((resolve) => entered.set(thread, resolve)),
+    );
+    released.set(
+      thread,
+      new Promise<void>((resolve) => release.set(thread, resolve)),
+    );
   }
   let hold = false;
   const { h, rpc, tool } = setup(
     { t1: "p1", t2: "p1", t3: "p1", foreign: "p2" },
     async (thread) => {
-      if (hold && held.has(thread)) await held.get(thread);
+      if (hold && released.has(thread)) {
+        entered.get(thread)!();
+        await released.get(thread);
+      }
     },
   );
   try {
@@ -699,16 +730,35 @@ test("reverse responses, partial outcomes, lost replies and refusals stay separa
       p1: selection(await rpc("boardState", { thread: "t1", panel: panel1 })),
       p2: selection(await rpc("boardState", { thread: "t2", panel: panel2 })),
     };
-    // Equal revisions on A and B, with responses released in reverse order.
+    // Equal revisions on A and B: hold the actually called metadata lookup,
+    // confirm both barriers are reached, then release responses in reverse.
     hold = true;
-    const first = tool("canvas", { action: "inspect", boardId: A.id }, "t1");
-    const second = tool("canvas", { action: "inspect", boardId: B.id }, "t2");
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    gates.get("t2")!();
+    const completed: string[] = [];
+    const first = tool(
+      "canvas",
+      { action: "inspect", boardId: A.id },
+      "t1",
+    ).then((value) => {
+      completed.push("A");
+      return value;
+    });
+    const second = tool(
+      "canvas",
+      { action: "inspect", boardId: B.id },
+      "t2",
+    ).then((value) => {
+      completed.push("B");
+      return value;
+    });
+    await Promise.all([enteredAt.get("t1"), enteredAt.get("t2")]);
+    expect(completed).toEqual([]);
+    release.get("t2")!();
     const inspectedB = await second;
-    gates.get("t1")!();
+    expect(completed).toEqual(["B"]);
+    release.get("t1")!();
     const inspectedA = await first;
     hold = false;
+    expect(completed).toEqual(["B", "A"]);
     expect(inspectedA).toMatchObject({ boardId: A.id, rev: 0 });
     expect(inspectedB).toMatchObject({ boardId: B.id, rev: 0 });
     expect(
@@ -792,8 +842,39 @@ test("reverse responses, partial outcomes, lost replies and refusals stay separa
     );
     expect(sceneB.rev).toBe(2);
     expect(sceneB.nodes[0]).toMatchObject({ title: "Manual B" });
-    // A lost reply is verified by re-reading the same board without replay.
+    // A reply lost at the working client boundary after commit is verified by
+    // the real client's own re-read by boardId, without resending the edit.
     let patches = 0;
+    hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
+      const value = await rpc(method, input);
+      if (method === "patch" && (input as { board?: string }).board === A.id) {
+        patches++;
+        throw Error("Network reply lost");
+      }
+      return value;
+    });
+    let hook: ReturnType<typeof useScene> | undefined;
+    const report = () => {};
+    function Client() {
+      const svg = useRef<null>(null);
+      hook = useScene({
+        threadId: "t1",
+        board: A.id,
+        panel: panel1,
+        generation: 0,
+        visible: true,
+        svg: svg as never,
+        report,
+      });
+      return null;
+    }
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    await act(async () => {
+      root.render(createElement(Client));
+    });
+    await vi.waitFor(() => expect(hook?.scene?.rev).toBe(2));
     const lostPatch = {
       rev: 2,
       nodes: [
@@ -807,26 +888,23 @@ test("reverse responses, partial outcomes, lost replies and refusals stay separa
         },
       ],
     };
-    await expect(
-      (async () => {
-        patches++;
-        await rpc("patch", {
-          thread: "t1",
-          board: A.id,
-          edit: lostPatch,
-        });
-        throw Error("reply lost");
-      })(),
-    ).rejects.toThrow(/reply lost/);
+    let recovered: unknown;
+    await act(async () => {
+      recovered = await hook!.send(lostPatch);
+    });
+    expect(patches).toBe(1);
+    expect(recovered).toMatchObject({ boardId: A.id, rev: 3 });
     const reread = board.parse(
       await rpc("read", { thread: "t1", board: A.id }),
     );
-    expect(patches).toBe(1);
     expect(reread.rev).toBe(3);
     expect(reread.nodes.find((n) => n.id === "after-loss")).toBeTruthy();
     expect(
       (await rpc("changes", { thread: "t1", board: A.id })) as unknown[],
     ).toHaveLength(3);
+    await act(async () => {
+      root.unmount();
+    });
     // Refusals leave active panel selection and scene versions unchanged.
     await expect(tool("canvas", { action: "inspect" }, "t1")).rejects.toThrow(
       /boardId|target map|Choose or create/i,

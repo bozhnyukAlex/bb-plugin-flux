@@ -47,6 +47,7 @@ export function useCamera({
   roomForNotes,
 }: CameraOptions) {
   const [size, resize] = useState({ width: 1, height: 1 });
+  const [measured, setMeasured] = useState(false);
   const sizeRef = useRef(size);
   const [view, setViewState] = useState<Camera | null>(null);
   const viewRef = useRef<Camera | null>(null);
@@ -61,11 +62,10 @@ export function useCamera({
     onPlaceRef.current?.(placeFromCamera(next, sizeRef.current));
   }, []);
   useEffect(() => {
-    if (placeApplied.current || !level.place) return;
-    if (size.width <= 1 && size.height <= 1) return;
+    if (placeApplied.current || !level.place || !measured) return;
     placeApplied.current = true;
     setView(cameraFromPlace(level.place, size));
-  }, [level.place, setView, size]);
+  }, [level.place, measured, setView, size]);
   const [lastFit, setLastFit] = useState(fitRequest);
   if (fitRequest !== lastFit) {
     setLastFit(fitRequest);
@@ -121,6 +121,7 @@ export function useCamera({
         setViewState(shifted);
       }
       sizeRef.current = { width, height };
+      setMeasured(true);
       resize({ width, height });
     });
     observer.observe(el);
@@ -131,6 +132,9 @@ export function useCamera({
       document.removeEventListener("fullscreenchange", fullscreen);
     };
   }, [svg, setView]);
+  // Snapshots and Live must wait until the panel is measured and any saved
+  // camera place is actually in effect, not merely until the SVG exists.
+  const ready = measured && (!level.place || placeApplied.current);
 
   function enter(n: Item, previous?: Camera | null, explicit = true) {
     if (!counts.has(n.id)) return;
@@ -225,6 +229,7 @@ export function useCamera({
 
   return {
     cam,
+    ready,
     overview: (nodes: Item[], routes: Routes, notes: boolean) =>
       view ?? overview(nodes, routes, notes),
     size,

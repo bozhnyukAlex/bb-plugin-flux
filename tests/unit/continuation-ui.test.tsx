@@ -90,7 +90,7 @@ test("workspace UI exposes history selective undo, material versions and task ac
     }),
   });
   plugin(host.bb);
-  const rpc = host.harness.behavior.callRpc;
+  let rpc = host.harness.behavior.callRpc;
   hoisted.rpc.call = vi.fn((method: string, input: unknown) =>
     rpc(method, input),
   );
@@ -173,7 +173,7 @@ test("workspace UI exposes history selective undo, material versions and task ac
         ),
       ),
     ) as { id: string };
-    await rpc("remember", {
+    const userRevision = (await rpc("remember", {
       thread: "t1",
       board: A.id,
       entry: {
@@ -183,7 +183,7 @@ test("workspace UI exposes history selective undo, material versions and task ac
         targets: ["api"],
         previous: publishedResult.id,
       },
-    });
+    })) as { id: string };
     const interruptedRun = (await rpc("tasks", {
       thread: "t1",
       board: A.id,
@@ -361,7 +361,88 @@ test("workspace UI exposes history selective undo, material versions and task ac
       ).toBe(true);
     });
     expect(current).toBeTruthy();
+    // Worker v1 -> user v2 -> Result -> Versions -> v1 -> Save creates v3.
+    await act(async () => {
+      button("Tasks", true)!.dispatchEvent(new dom.Event("click"));
+    });
+    await vi.waitFor(() => expect(button("Result")).toBeTruthy());
+    await act(async () => {
+      button("Result")!.dispatchEvent(new dom.Event("click"));
+    });
+    await vi.waitFor(() =>
+      expect(view.container.textContent).toContain("Task result"),
+    );
+    const resultVersions = view.container.querySelector(
+      '[aria-label="Versions of Task result"]',
+    );
+    expect(resultVersions).toBeTruthy();
+    await act(async () => {
+      resultVersions!.dispatchEvent(new dom.Event("click"));
+    });
+    await vi.waitFor(() =>
+      expect(view.container.textContent).toContain("Versions · Task result"),
+    );
+    const originalVersion = view.container
+      .querySelectorAll("button")
+      .find((b) => (b.textContent ?? "").startsWith("v1 · Task result"));
+    expect(originalVersion).toBeTruthy();
+    await act(async () => {
+      originalVersion!.dispatchEvent(new dom.Event("click"));
+    });
+    await vi.waitFor(() => expect(button("Save material")).toBeTruthy());
+    const form = view.container.querySelector("form");
+    expect(form).toBeTruthy();
+    await act(async () => {
+      form!.dispatchEvent(new dom.Event("submit"));
+    });
+    await vi.waitFor(async () => {
+      const page = (await rpc("memory", {
+        thread: "t1",
+        board: A.id,
+        command: { action: "versions", id: publishedResult.id },
+      })) as { items: { id: string }[] };
+      expect(page.items.map((item) => item.id)).toEqual([
+        publishedResult.id,
+        userRevision.id,
+        expect.any(String),
+      ]);
+    });
+    const original = (await rpc("memory", {
+      thread: "t1",
+      board: A.id,
+      command: { action: "read", id: publishedResult.id },
+    })) as { body: string };
+    expect(original.body).toBe("done");
+    expect(current).toBeTruthy();
     await view.cleanup();
+    // The original Result and the new version survive a plugin restart.
+    const reloaded = await host.harness.lifecycle.reload(plugin);
+    rpc = reloaded.harness.behavior.callRpc;
+    const after = workspace.parse(
+      await rpc("workspace", { thread: "t1", board: A.id }),
+    );
+    expect(
+      after.tasks.find((task) => task.run === completeRun.run)?.materialId,
+    ).toBe(publishedResult.id);
+    expect(
+      (
+        (await rpc("memory", {
+          thread: "t1",
+          board: A.id,
+          command: { action: "read", id: publishedResult.id },
+        })) as { body: string }
+      ).body,
+    ).toBe("done");
+    const versionsAfter = (await rpc("memory", {
+      thread: "t1",
+      board: A.id,
+      command: { action: "versions", id: publishedResult.id },
+    })) as { items: { id: string }[] };
+    expect(versionsAfter.items.map((item) => item.id)).toEqual([
+      publishedResult.id,
+      userRevision.id,
+      expect.any(String),
+    ]);
   } finally {
     await host.harness.lifecycle.dispose();
   }

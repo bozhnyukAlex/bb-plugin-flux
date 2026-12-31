@@ -106,7 +106,7 @@ export function useGuide({
   useLayoutEffect(() => {
     latest.current = ink.view;
   }, [ink.view]);
-  const data = channel && !covered ? ink.view : undefined;
+  const data = channel && !covered && camera.ready ? ink.view : undefined;
   const guide =
     last && last.owner === channel && last.key === data?.key ? last : undefined;
   if (last && !guide) show(undefined);

@@ -582,6 +582,7 @@ async function openEmptyMap(page: Page, snapshots = false) {
         "boards",
         "boardState",
         "confirmPanel",
+        "closePanel",
         "place",
         "savePlace",
         "openBoard",

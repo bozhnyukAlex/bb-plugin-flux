@@ -39,6 +39,8 @@ type BoardProps = {
   trace: ReturnType<typeof useTrace>;
   call: ReturnType<typeof useConversation>;
   visible: boolean;
+  panelError: string;
+  clearPanelError: () => void;
   switchBoard: (board: string) => Promise<void>;
   newBoard: () => Promise<void>;
   renameBoard: (name: string) => Promise<void>;
@@ -53,12 +55,15 @@ function Board({
   trace,
   call,
   visible,
+  panelError,
+  clearPanelError,
   switchBoard,
   newBoard,
   renameBoard,
 }: BoardProps) {
   const isMac = navigator.platform.startsWith("Mac");
   const [error, setError] = useState("");
+  const [viewReadyKey, setViewReadyKey] = useState<string>();
   const [selected, select] = useState<string>();
   const [sample, choose] = useState<Template>();
   const [fitRequest, fitAll] = useState(0);
@@ -122,7 +127,12 @@ function Board({
     rpc,
     report,
   });
-  captureGate.current = ready;
+  const viewKey = board + ":" + (level.id ?? "");
+  const onViewReady = useCallback(
+    (isReady: boolean) => setViewReadyKey(isReady ? viewKey : undefined),
+    [viewKey],
+  );
+  captureGate.current = ready && viewReadyKey === viewKey;
   const base = scene ?? empty;
   const view = useMemo(
     () => mapView(base, level.id, widgets),
@@ -403,6 +413,7 @@ function Board({
             level={level}
             navigate={navigate}
             onPlace={(next) => recordPlace(levelRef.current, next)}
+            onViewReady={onViewReady}
             s={base}
             svg={svg}
             play={play && visible}
@@ -449,10 +460,17 @@ function Board({
             play={play && visible}
           />
         )}
-        {error && (
+        {(error || panelError) && (
           <div role="alert" className="flux-error">
-            <span>{error}</span>
-            <Tool icon="X" title="Close" action={() => setError("")} />
+            <span>{error || panelError}</span>
+            <Tool
+              icon="X"
+              title="Close"
+              action={() => {
+                setError("");
+                clearPanelError();
+              }}
+            />
           </div>
         )}
       </div>
@@ -603,6 +621,8 @@ function Source({ threadId }: { threadId: string }) {
       trace={trace}
       call={call}
       visible={visible}
+      panelError={error}
+      clearPanelError={() => fail("")}
       switchBoard={switchBoard}
       newBoard={newBoard}
       renameBoard={renameBoard}

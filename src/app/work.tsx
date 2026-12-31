@@ -585,7 +585,9 @@ function Memory({
     change({
       title: h.title,
       source: h.source,
-      previous: head?.id ?? h.head ?? h.id,
+      // Resolve the actual chain head; a Result row may be an older version
+      // whose own `head` field points at the latest revision.
+      previous: head?.head ?? head?.id ?? h.head ?? h.id,
       targets: h.targets,
       body,
     });

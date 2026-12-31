@@ -7,6 +7,13 @@ import { switchPanelBoard } from "./board-switch";
 
 type Rpc = ReturnType<typeof useRpc<typeof rpcContract>>;
 
+let lastSwitchAt = 0;
+function switchStartedAt() {
+  const now = Date.now();
+  lastSwitchAt = now > lastSwitchAt ? now : lastSwitchAt + 1;
+  return lastSwitchAt;
+}
+
 export function usePanelBoards(
   threadId: string,
   rpc: Rpc,
@@ -27,6 +34,7 @@ export function usePanelBoards(
   const switchingRef = useRef(false);
   const switches = useRef(0);
   const alive = useRef(true);
+  const needsRefresh = useRef(false);
   const syncGeneration = useCallback((value: number | undefined) => {
     if (typeof value === "number" && value > generationRef.current) {
       generationRef.current = value;
@@ -92,9 +100,15 @@ export function usePanelBoards(
       void rpc.call("closePanel", { thread: threadId, panel }).catch(() => {});
     };
   }, [panel, refreshMaps, report, rpc, threadId]);
+  const reconcile = useCallback(async () => {
+    if (!alive.current || switchingRef.current || pending.current) return;
+    if (!needsRefresh.current) return;
+    needsRefresh.current = false;
+    await refreshMaps().catch(() => {});
+  }, [refreshMaps]);
   useRealtime("board:" + threadId, () => {
-    if (alive.current && !switchingRef.current && !pending.current)
-      void refreshMaps().catch(() => {});
+    needsRefresh.current = true;
+    void reconcile();
   });
   function nextGeneration() {
     const next = ++generationRef.current;
@@ -112,7 +126,7 @@ export function usePanelBoards(
   async function switchBoard(next: string) {
     if (next === boardRef.current && pending.current === null) return;
     report("");
-    const startedAt = Date.now();
+    const startedAt = switchStartedAt();
     const request = ++requestRef.current;
     const attempt = nextGeneration();
     pending.current = next;
@@ -156,12 +170,13 @@ export function usePanelBoards(
         }
       } finally {
         endSwitch();
+        await reconcile();
       }
     }
   }
   async function newBoard() {
     report("");
-    const startedAt = Date.now();
+    const startedAt = switchStartedAt();
     const request = ++requestRef.current;
     const attempt = nextGeneration();
     pending.current = "new";
@@ -198,6 +213,7 @@ export function usePanelBoards(
         }
       } finally {
         endSwitch();
+        await reconcile();
       }
     }
   }

@@ -1,4 +1,4 @@
-import { type RefObject, useId, useState } from "react";
+import { type RefObject, useId, useLayoutEffect, useState } from "react";
 
 import { routeGraph } from "../../shared/layout/routing";
 import { frames } from "../../shared/organize";
@@ -38,6 +38,7 @@ type Props = {
   level: Level;
   navigate: (to: Level, explicit?: boolean) => void;
   onPlace: (view: Camera | null) => void;
+  onViewReady: (ready: boolean) => void;
   svg: RefObject<SVGSVGElement | null>;
   play: boolean;
   selected?: string;
@@ -62,6 +63,7 @@ export function MapView({
   level,
   navigate,
   onPlace,
+  onViewReady,
   svg,
   play,
   selected,
@@ -91,6 +93,9 @@ export function MapView({
     ),
   });
   const { cam } = camera;
+  useLayoutEffect(() => {
+    onViewReady(camera.ready);
+  }, [camera.ready, onViewReady]);
   const { nodes, byId, preview, groupDrag, handlers } = useGestures({
     svg,
     camera,
