@@ -908,10 +908,16 @@ export function createBoards(
           "SELECT rev,event FROM board_visits WHERE board=?",
         )
         .get(board);
-      if (!prior)
+      if (!prior) {
+        // Keep the initial head so a first panel that closes before its own
+        // response still establishes the baseline without later changes.
+        db.prepare(
+          "INSERT OR REPLACE INTO board_meta(key,value) VALUES(?,?)",
+        ).run("visit_pending:" + board + ":" + thread, JSON.stringify(to));
         // The first open reports no history from birth, and nothing advances
         // until the panel confirms that the state was actually shown.
         return { boardId: board, seen: null, head: to, summary: null };
+      }
       const from = { rev: prior.rev, event: prior.event };
       const fromRev = Math.min(prior.rev, to.rev);
       const rows = fromRev < to.rev ? changesSince(board, fromRev, to.rev) : [];
@@ -987,12 +993,42 @@ export function createBoards(
           "SELECT rev,event FROM board_visits WHERE board=?",
         )
         .get(board);
+      const pendingKey = "visit_pending:" + board + ":" + thread;
+      const pendingRow = db
+        .prepare<[string], { value: string }>(
+          "SELECT value FROM board_meta WHERE key=?",
+        )
+        .get(pendingKey);
+      db.prepare("DELETE FROM board_meta WHERE key=?").run(pendingKey);
       const seenRev = Math.min(rev, to.rev);
       const seenEvent = Math.min(event, to.event);
       if (!prior) {
+        let pending: { rev: number; event: number } | null = null;
+        if (pendingRow) {
+          try {
+            const parsed = JSON.parse(pendingRow.value) as unknown;
+            if (
+              parsed &&
+              typeof parsed === "object" &&
+              "rev" in parsed &&
+              typeof parsed.rev === "number" &&
+              "event" in parsed &&
+              typeof parsed.event === "number"
+            )
+              pending = { rev: parsed.rev, event: parsed.event };
+          } catch {
+            pending = null;
+          }
+        }
+        const firstRev = pending
+          ? Math.max(seenRev, Math.min(pending.rev, to.rev))
+          : seenRev;
+        const firstEvent = pending
+          ? Math.max(seenEvent, Math.min(pending.event, to.event))
+          : seenEvent;
         db.prepare(
           "INSERT INTO board_visits(board,rev,event,at) VALUES(?,?,?,?)",
-        ).run(board, seenRev, seenEvent, Date.now());
+        ).run(board, firstRev, firstEvent, Date.now());
         return;
       }
       const nextRev = Math.max(prior.rev, seenRev);
@@ -1079,6 +1115,9 @@ export function createBoards(
         db.prepare("DELETE FROM board_places WHERE board=?").run(board);
         db.prepare("DELETE FROM board_visits WHERE board=?").run(board);
         db.prepare("DELETE FROM board_events WHERE board=?").run(board);
+        db.prepare("DELETE FROM board_meta WHERE key LIKE ?").run(
+          "visit_pending:" + board + ":%",
+        );
         db.prepare("DELETE FROM boards WHERE id=?").run(board);
       })();
       cleanDeletion(board);

@@ -47,6 +47,7 @@ export function useBoardVisit({
   const [highlight, setHighlight] = useState<BoardHighlight[] | null>(null);
   const [highlightReady, setHighlightReady] = useState(false);
   const [confirm, setConfirm] = useState<BoardBoundary | null>(null);
+  const [shownMarker, setShownMarker] = useState(0);
   const [changedAfter, setChangedAfter] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -54,9 +55,14 @@ export function useBoardVisit({
   const ignoredRevRef = useRef(0);
   summaryRef.current = summary;
   if (summary) ignoredRevRef.current = Math.max(ignoredRevRef.current, rev);
-  const shownRev = visible && shown ? rev : 0;
+  const mapShown = visible && shown;
+  const shownRev = mapShown ? rev : 0;
   const shownMax = useRef(0);
   const shownEventMax = useRef(0);
+  const shownAny = useRef(false);
+  const mapShownRef = useRef(false);
+  mapShownRef.current = mapShown;
+  if (mapShown) shownAny.current = true;
   if (shownRev > shownMax.current) shownMax.current = shownRev;
   const revRef = useRef(shownRev);
   revRef.current = shownRev;
@@ -171,6 +177,7 @@ export function useBoardVisit({
     pendingWorkspaceEvent.current = 0;
     shownMax.current = shownRevRef.current;
     shownEventMax.current = 0;
+    shownAny.current = mapShownRef.current;
     setConfirm(null);
     if (!visible) {
       releaseConfirm(null);
@@ -260,20 +267,21 @@ export function useBoardVisit({
       readyRef.current = false;
       cancelVisit();
       releaseConfirm(null);
-      if (shownMax.current > 0 || shownEventMax.current > 0)
+      if (shownAny.current)
         disposed = {
           rev: shownMax.current,
           event: shownEventMax.current,
         };
     };
   }, [visible, board, thread, key, rpc, setSummaryState, releaseConfirm]);
-  // Confirm only after the shown response has rendered.
+  // Confirm only after the shown response has rendered on screen.
   useEffect(() => {
     if (!visible || !confirm) return;
+    if (!summaryRef.current && !shownAny.current) return;
     const boundary = confirm;
     setConfirm(null);
     releaseConfirm(boundary);
-  }, [visible, confirm, releaseConfirm]);
+  }, [visible, confirm, shown, shownMarker, releaseConfirm]);
   // A visible panel publishes the scene revision it actually rendered.
   useEffect(() => {
     const previous = lastRevRef.current;
@@ -293,6 +301,10 @@ export function useBoardVisit({
     (event: number) => {
       if (!visible) return;
       if (event > shownEventMax.current) shownEventMax.current = event;
+      if (!shownAny.current) {
+        shownAny.current = true;
+        setShownMarker((value) => value + 1);
+      }
       if (!readyRef.current) {
         pendingWorkspaceEvent.current = Math.max(
           pendingWorkspaceEvent.current,
