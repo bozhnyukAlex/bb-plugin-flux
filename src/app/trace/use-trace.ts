@@ -31,6 +31,7 @@ export function useTrace(
   report: (error: unknown) => void,
   panel: string,
   switching?: { current: boolean },
+  knownBoards?: readonly string[] | null,
 ) {
   const rpc = useRpc<typeof rpcContract>();
   const connection = useRealtimeConnectionState();
@@ -65,6 +66,12 @@ export function useTrace(
   const [busy, setBusy] = useState(false);
   const id = useRef(0);
   const boardRef = useRef(board);
+  const knownBoardsRef = useRef(knownBoards);
+  knownBoardsRef.current = knownBoards;
+  const isDeleted = useCallback((target: string) => {
+    const listed = knownBoardsRef.current;
+    return listed != null && !listed.includes(target);
+  }, []);
   const viewRef = useRef(0);
   if (boardRef.current !== board) {
     boardRef.current = board;
@@ -77,6 +84,22 @@ export function useTrace(
   const removeClaim = useCallback((pending: StartClaim) => {
     claims.current = claims.current.filter((item) => item !== pending);
   }, []);
+  useEffect(() => {
+    if (!knownBoards) return;
+    const present = new Set(knownBoards);
+    const keptOwned = ownedRef.current.filter((item) =>
+      present.has(item.board),
+    );
+    if (keptOwned.length !== ownedRef.current.length) setOwnedList(keptOwned);
+    const keptClaims = claims.current.filter((pending) =>
+      present.has(pending.board),
+    );
+    if (keptClaims.length !== claims.current.length) {
+      for (const pending of claims.current)
+        if (!present.has(pending.board)) pending.cancelled = true;
+      claims.current = keptClaims;
+    }
+  }, [knownBoards, setOwnedList]);
   const refresh = useCallback(async () => {
     if (!board) return;
     const request = ++id.current;
@@ -235,8 +258,17 @@ export function useTrace(
   const stopOwn = useCallback(async () => {
     let failed: unknown;
     for (const pending of [...claims.current]) {
+      if (isDeleted(pending.board)) {
+        pending.cancelled = true;
+        removeClaim(pending);
+        continue;
+      }
       pending.cancelled = true;
       const started = await settle(pending);
+      if (isDeleted(pending.board)) {
+        removeClaim(pending);
+        continue;
+      }
       if (started) addOwned(started);
       if (pending.uncertain) {
         failed ??= pending.error ?? Error("Recording update failed.");
@@ -245,16 +277,24 @@ export function useTrace(
       removeClaim(pending);
     }
     for (const item of [...ownedRef.current]) {
+      if (isDeleted(item.board)) {
+        removeOwned(item.session);
+        continue;
+      }
       try {
         // Keep ownership until the server confirms this recording ended.
         await stopSession(item);
         removeOwned(item.session);
       } catch (error) {
+        if (isDeleted(item.board)) {
+          removeOwned(item.session);
+          continue;
+        }
         failed ??= error;
       }
     }
     if (failed) throw failed;
-  }, [addOwned, removeClaim, removeOwned, settle, stopSession]);
+  }, [addOwned, isDeleted, removeClaim, removeOwned, settle, stopSession]);
   useEffect(() => {
     const stop = () => {
       for (const item of ownedRef.current)
@@ -314,6 +354,11 @@ export function useTrace(
         };
         addClaim(pending);
         const started = await settle(pending);
+        if (isDeleted(requested)) {
+          pending.cancelled = true;
+          removeClaim(pending);
+          return;
+        }
         if (!started) {
           if (!pending.uncertain) removeClaim(pending);
           throw pending.error ?? Error("Recording update failed.");

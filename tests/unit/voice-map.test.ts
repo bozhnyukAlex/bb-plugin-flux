@@ -148,6 +148,7 @@ test.each([true, false])(
     channel.bind(view);
     channel.point("cache");
     channel.setWorkspace({
+      event: 0,
       tasks: Array.from({ length: 6 }, (_, i) => ({
         id: "worker" + i,
         title: "unrelated task " + i + " " + title,

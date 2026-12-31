@@ -450,6 +450,7 @@ export function createTrace(
         session: string;
         panel?: string;
       }) => {
+        if (boards.deleting(board)) return null;
         const current = active.get(board);
         const owner =
           !!panel &&

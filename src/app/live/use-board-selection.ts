@@ -24,6 +24,9 @@ export function usePanelBoards(
   boardRef.current = board;
   const pending = useRef<string | null>(null);
   const [maps, setMaps] = useState<BoardCard[]>([]);
+  const [knownBoards, setKnownBoards] = useState<readonly string[] | null>(
+    null,
+  );
   const [switching, setSwitching] = useState(false);
   const switchingRef = useRef(false);
   const switches = useRef(0);
@@ -63,6 +66,7 @@ export function usePanelBoards(
         return confirmed.boards;
       syncGeneration(confirmed.generation);
       setMaps(confirmed.boards);
+      setKnownBoards(confirmed.boards.map((item) => item.id));
       setBoard(confirmed.board);
       return confirmed.boards;
     },
@@ -257,6 +261,9 @@ export function usePanelBoards(
   }
   async function deleteBoard(board: string) {
     await rpc.call("deleteBoard", { thread: threadId, board });
+    setKnownBoards((current) =>
+      current ? current.filter((id) => id !== board) : current,
+    );
     await refreshMaps();
   }
   return {
@@ -264,6 +271,7 @@ export function usePanelBoards(
     generation,
     board,
     maps,
+    knownBoards,
     switching,
     switchingRef,
     refreshMaps,

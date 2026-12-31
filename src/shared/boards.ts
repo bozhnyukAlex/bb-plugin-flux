@@ -108,6 +108,7 @@ export function stableBoardValue(value: unknown): string {
 export function boardHighlightIds(
   scene: Scene,
   entries: readonly { id: string; signature: string }[],
+  changedAfter?: ReadonlySet<string>,
 ): string[] {
   const objects = new Map<string, unknown>();
   for (const node of scene.nodes) objects.set(node.id, node);
@@ -115,6 +116,7 @@ export function boardHighlightIds(
   for (const mark of scene.annotations ?? []) objects.set(mark.id, mark);
   return entries
     .filter((entry) => {
+      if (changedAfter?.has(entry.id)) return false;
       const object = objects.get(entry.id);
       return (
         object !== undefined && stableBoardValue(object) === entry.signature

@@ -1,3 +1,6 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+
 import {
   createFakePluginHost,
   makeThreadResponse,
@@ -985,7 +988,14 @@ test("useTrace retries stopping a recording after a failed Stop before switching
         report,
         stopRef,
       );
-      trace = useTrace("t1", state.board ?? "", report, state.panel);
+      trace = useTrace(
+        "t1",
+        state.board ?? "",
+        report,
+        state.panel,
+        undefined,
+        state.knownBoards,
+      );
       stopRef.current = trace.stopOwn;
       return null;
     }
@@ -1094,7 +1104,14 @@ test("useTrace recovers a lost startTrace reply and stops A before binding B", a
         report,
         stopRef,
       );
-      trace = useTrace("t1", state.board ?? "", report, state.panel);
+      trace = useTrace(
+        "t1",
+        state.board ?? "",
+        report,
+        state.panel,
+        undefined,
+        state.knownBoards,
+      );
       stopRef.current = trace.stopOwn;
       return null;
     }
@@ -7646,6 +7663,787 @@ test("publishing to B without a scene change refreshes its open workspace", asyn
       board.parse(await rpc("read", { thread: "owner", board: B.id })).rev,
     ).toBe(0);
     await view.cleanup();
+  } finally {
+    await host.harness.lifecycle.dispose();
+  }
+});
+
+async function clickText(
+  container: import("../dom").DomElement,
+  label: string,
+) {
+  const button = [...container.querySelectorAll("button")].find(
+    (item) => item.textContent?.trim() === label,
+  );
+  expect(button).toBeTruthy();
+  await act(async () => {
+    button!.dispatchEvent(new dom.Event("click"));
+  });
+}
+
+test("workspace display confirms event boundary only after shown data, keeping delayed and lost material for the next summary", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const host = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk(),
+  });
+  plugin(host.bb);
+  const rpc = host.harness.behavior.callRpc;
+  const publish = host.bb.realtime.publish.bind(host.bb.realtime);
+  host.bb.realtime.publish = (channel: string, payload: unknown) => {
+    publish(channel, payload);
+    for (const listener of [...(hoisted.realtime.get(channel) ?? [])])
+      listener(payload);
+  };
+  try {
+    const A = await createMap(host.harness, "t1", "Auth");
+    await rpc("openBoard", { thread: "t1", board: A.id });
+    const baseline = boardVisit.parse(
+      await rpc("visitBoard", { thread: "t1", board: A.id }),
+    );
+    await rpc("markBoardSeen", {
+      thread: "t1",
+      board: A.id,
+      rev: baseline.head.rev,
+      event: baseline.head.event,
+    });
+    const peek = async () =>
+      boardVisit.parse(await rpc("visitBoard", { thread: "t1", board: A.id }));
+    hoisted.rpc.call = vi.fn(async (method: string, input: unknown) =>
+      rpc(method, input),
+    );
+    const { default: Panel } = await import("../../src/app/panel");
+    const view = await mount(createElement(Panel, { threadId: "t1" }));
+    await vi.waitFor(() =>
+      expect(
+        view.container.querySelector('[aria-label="Choose map"]'),
+      ).toBeTruthy(),
+    );
+    await clickLabel(view.container, "Tasks and memory");
+    await vi.waitFor(() =>
+      expect(view.container.textContent).toContain("Memory 0"),
+    );
+    let release!: () => void;
+    let arrived!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const started = new Promise<void>((resolve) => {
+      arrived = resolve;
+    });
+    let holdWorkspace = true;
+    hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
+      if (method === "workspace" && holdWorkspace) {
+        holdWorkspace = false;
+        arrived();
+        await gate;
+      }
+      return rpc(method, input);
+    });
+    await rpc("remember", {
+      thread: "t1",
+      board: A.id,
+      entry: {
+        title: "Delayed material",
+        body: "Synthetic delayed material",
+        source: "synthetic",
+        targets: [],
+      },
+    });
+    await started;
+    // The notification alone never advances the event boundary.
+    hoisted.visible = false;
+    await view.rerender(createElement(Panel, { threadId: "t1" }));
+    release();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(view.container.querySelector(".flux-visit")).toBeNull();
+    expect((await peek()).summary).toMatchObject({ materialsAdded: 1 });
+    hoisted.visible = true;
+    await view.rerender(createElement(Panel, { threadId: "t1" }));
+    await vi.waitFor(() =>
+      expect(
+        view.container.querySelector(".flux-visit")?.textContent,
+      ).toContain("1 new material"),
+    );
+    await vi.waitFor(async () => expect((await peek()).summary).toBeNull());
+    await view.cleanup();
+    const afterDelayed = await mount(createElement(Panel, { threadId: "t1" }));
+    await vi.waitFor(() =>
+      expect(
+        afterDelayed.container.querySelector('[aria-label="Choose map"]'),
+      ).toBeTruthy(),
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(afterDelayed.container.querySelector(".flux-visit")).toBeNull();
+    await afterDelayed.cleanup();
+
+    // A lost workspace response also leaves the material for the next visit.
+    hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
+      if (method === "workspace") throw Error("Reply lost");
+      return rpc(method, input);
+    });
+    const lost = await mount(createElement(Panel, { threadId: "t1" }));
+    await vi.waitFor(() =>
+      expect(
+        lost.container.querySelector('[aria-label="Choose map"]'),
+      ).toBeTruthy(),
+    );
+    await clickLabel(lost.container, "Tasks and memory");
+    await rpc("remember", {
+      thread: "t1",
+      board: A.id,
+      entry: {
+        title: "Lost material",
+        body: "Synthetic lost material",
+        source: "synthetic",
+        targets: [],
+      },
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    expect((await peek()).summary).toMatchObject({ materialsAdded: 1 });
+    await lost.cleanup();
+    hoisted.rpc.call = vi.fn(async (method: string, input: unknown) =>
+      rpc(method, input),
+    );
+    const recovered = await mount(createElement(Panel, { threadId: "t1" }));
+    await vi.waitFor(() =>
+      expect(
+        recovered.container.querySelector(".flux-visit")?.textContent,
+      ).toContain("1 new material"),
+    );
+    await recovered.cleanup();
+  } finally {
+    await host.harness.lifecycle.dispose();
+  }
+});
+
+test("delayed confirmation for one thread blocks duplicate summary on the same card in another thread", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const host = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk(),
+  });
+  plugin(host.bb);
+  const rpc = host.harness.behavior.callRpc;
+  const publish = host.bb.realtime.publish.bind(host.bb.realtime);
+  host.bb.realtime.publish = (channel: string, payload: unknown) => {
+    publish(channel, payload);
+    for (const listener of [...(hoisted.realtime.get(channel) ?? [])])
+      listener(payload);
+  };
+  try {
+    const A = await createMap(host.harness, "t1", "Auth");
+    await rpc("openBoard", { thread: "t1", board: A.id });
+    const baseline = boardVisit.parse(
+      await rpc("visitBoard", { thread: "t1", board: A.id }),
+    );
+    await rpc("markBoardSeen", {
+      thread: "t1",
+      board: A.id,
+      rev: baseline.head.rev,
+      event: baseline.head.event,
+    });
+    hoisted.rpc.call = vi.fn(async (method: string, input: unknown) =>
+      rpc(method, input),
+    );
+    const { default: Panel } = await import("../../src/app/panel");
+    const first = await mount(createElement(Panel, { threadId: "t1" }));
+    await vi.waitFor(() =>
+      expect(
+        first.container.querySelector('[aria-label="Choose map"]'),
+      ).toBeTruthy(),
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    let release!: () => void;
+    let arrived!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const started = new Promise<void>((resolve) => {
+      arrived = resolve;
+    });
+    let delayMark = true;
+    hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
+      if (method === "markBoardSeen" && delayMark) {
+        delayMark = false;
+        arrived();
+        await gate;
+      }
+      return rpc(method, input);
+    });
+    await rpc("patch", {
+      thread: "t1",
+      board: A.id,
+      edit: {
+        rev: 0,
+        nodes: [
+          {
+            id: "live",
+            kind: "service",
+            title: "Live",
+            color: "ice",
+            x: 0,
+            y: 0,
+          },
+        ],
+      },
+    });
+    await vi.waitFor(() =>
+      expect(first.container.querySelector('[data-node="live"]')).toBeTruthy(),
+    );
+    await started;
+    await rpc("openBoard", { thread: "t2", board: A.id });
+    const second = await mount(createElement(Panel, { threadId: "t2" }));
+    await vi.waitFor(() =>
+      expect(second.container.querySelector('[data-node="live"]')).toBeTruthy(),
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(second.container.querySelector(".flux-visit")).toBeNull();
+    // The server still has the unconfirmed range until T1's mark arrives.
+    const pending = boardVisit.parse(
+      await rpc("visitBoard", { thread: "t2", board: A.id }),
+    );
+    expect(pending.summary!.ids).toEqual(["live"]);
+    release();
+    await vi.waitFor(async () => {
+      const after = boardVisit.parse(
+        await rpc("visitBoard", { thread: "t2", board: A.id }),
+      );
+      expect(after.summary).toBeNull();
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(second.container.querySelector(".flux-visit")).toBeNull();
+    expect(first.container.querySelector(".flux-visit")).toBeNull();
+    await second.cleanup();
+    await first.cleanup();
+  } finally {
+    await host.harness.lifecycle.dispose();
+  }
+});
+
+test.each(["Dismiss", "Show changes"] as const)(
+  "%s keeps material published after the boundary when an extra Watch notification arrives",
+  async (buttonLabel) => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const host = createFakePluginHost({
+      pluginId: "flux",
+      agentSkillIds: ["flux"],
+      sdk: threadSdk(),
+    });
+    plugin(host.bb);
+    const rpc = host.harness.behavior.callRpc;
+    const publish = host.bb.realtime.publish.bind(host.bb.realtime);
+    host.bb.realtime.publish = (channel: string, payload: unknown) => {
+      publish(channel, payload);
+      for (const listener of [...(hoisted.realtime.get(channel) ?? [])])
+        listener(payload);
+    };
+    try {
+      const A = await createMap(host.harness, "t1", "Auth");
+      await rpc("openBoard", { thread: "t1", board: A.id });
+      const baseline = boardVisit.parse(
+        await rpc("visitBoard", { thread: "t1", board: A.id }),
+      );
+      await rpc("markBoardSeen", {
+        thread: "t1",
+        board: A.id,
+        rev: baseline.head.rev,
+        event: baseline.head.event,
+      });
+      await rpc("patch", {
+        thread: "t1",
+        board: A.id,
+        edit: {
+          rev: 0,
+          nodes: [
+            {
+              id: "shown",
+              kind: "service",
+              title: "Shown",
+              color: "ice",
+              x: 0,
+              y: 0,
+            },
+          ],
+        },
+      });
+      hoisted.rpc.call = vi.fn(async (method: string, input: unknown) =>
+        rpc(method, input),
+      );
+      const { default: Panel } = await import("../../src/app/panel");
+      const view = await mount(createElement(Panel, { threadId: "t1" }));
+      await vi.waitFor(() =>
+        expect(view.container.querySelector(".flux-visit")).toBeTruthy(),
+      );
+      await rpc("remember", {
+        thread: "t1",
+        board: A.id,
+        entry: {
+          title: "Tail material",
+          body: "Synthetic tail",
+          source: "synthetic",
+          targets: [],
+        },
+      });
+      await clickText(view.container, buttonLabel);
+      // Watching again emits a fresh work notification with the tail event.
+      await rpc("watch", {
+        thread: "t1",
+        board: A.id,
+        worker: "worker0",
+        targets: [],
+        watch: false,
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+      const pending = boardVisit.parse(
+        await rpc("visitBoard", { thread: "t1", board: A.id }),
+      );
+      expect(pending.summary).toMatchObject({ materialsAdded: 1 });
+      await view.cleanup();
+      const next = await mount(createElement(Panel, { threadId: "t1" }));
+      await vi.waitFor(() =>
+        expect(
+          next.container.querySelector(".flux-visit")?.textContent,
+        ).toContain("1 new material"),
+      );
+      await vi.waitFor(async () => {
+        const after = boardVisit.parse(
+          await rpc("visitBoard", { thread: "t1", board: A.id }),
+        );
+        expect(after.summary).toBeNull();
+      });
+      await next.cleanup();
+      await rpc("watch", {
+        thread: "t1",
+        board: A.id,
+        worker: "worker0",
+        targets: [],
+        watch: false,
+      });
+      const again = await mount(createElement(Panel, { threadId: "t1" }));
+      await vi.waitFor(() =>
+        expect(
+          again.container.querySelector('[aria-label="Choose map"]'),
+        ).toBeTruthy(),
+      );
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+      expect(again.container.querySelector(".flux-visit")).toBeNull();
+      await again.cleanup();
+    } finally {
+      await host.harness.lifecycle.dispose();
+    }
+  },
+);
+
+test("Show changes rejects identical replacement before and after the click while keeping unchanged range objects", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const host = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk(),
+  });
+  plugin(host.bb);
+  const rpc = host.harness.behavior.callRpc;
+  const publish = host.bb.realtime.publish.bind(host.bb.realtime);
+  host.bb.realtime.publish = (channel: string, payload: unknown) => {
+    publish(channel, payload);
+    for (const listener of [...(hoisted.realtime.get(channel) ?? [])])
+      listener(payload);
+  };
+  try {
+    const A = await createMap(host.harness, "t1", "Auth");
+    await rpc("openBoard", { thread: "t1", board: A.id });
+    const base = boardVisit.parse(
+      await rpc("visitBoard", { thread: "t1", board: A.id }),
+    );
+    await rpc("markBoardSeen", {
+      thread: "t1",
+      board: A.id,
+      rev: base.head.rev,
+      event: base.head.event,
+    });
+    const api = {
+      id: "api",
+      kind: "service",
+      title: "API",
+      color: "ice",
+      x: 0,
+      y: 0,
+    };
+    const keep = {
+      id: "keep",
+      kind: "service",
+      title: "Keep",
+      color: "mint",
+      x: 200,
+      y: 0,
+    };
+    const stay = {
+      id: "stay",
+      kind: "service",
+      title: "Stay",
+      color: "gold",
+      x: 400,
+      y: 0,
+    };
+    await rpc("patch", {
+      thread: "t1",
+      board: A.id,
+      edit: { rev: 0, nodes: [api, keep, stay] },
+    });
+    hoisted.rpc.call = vi.fn(async (method: string, input: unknown) =>
+      rpc(method, input),
+    );
+    const { default: Panel } = await import("../../src/app/panel");
+    const view = await mount(createElement(Panel, { threadId: "t1" }));
+    await vi.waitFor(() =>
+      expect(view.container.querySelector(".flux-visit")).toBeTruthy(),
+    );
+    let rev = board.parse(await rpc("read", { thread: "t1", board: A.id })).rev;
+    await rpc("patch", {
+      thread: "t1",
+      board: A.id,
+      edit: { rev, drop: ["api"] },
+    });
+    rev = board.parse(await rpc("read", { thread: "t1", board: A.id })).rev;
+    await rpc("patch", {
+      thread: "t1",
+      board: A.id,
+      edit: { rev, nodes: [api] },
+    });
+    rev = board.parse(await rpc("read", { thread: "t1", board: A.id })).rev;
+    await act(async () => {
+      const button = [...view.container.querySelectorAll("button")].find(
+        (item) => item.textContent?.trim() === "Show changes",
+      );
+      button!.dispatchEvent(new dom.Event("click"));
+    });
+    await vi.waitFor(() =>
+      expect(
+        view.container
+          .querySelector('[data-node="api"]')
+          ?.getAttribute("data-changes"),
+      ).toBeNull(),
+    );
+    expect(
+      view.container
+        .querySelector('[data-node="keep"]')
+        ?.getAttribute("data-changes"),
+    ).toBe("true");
+    expect(
+      view.container
+        .querySelector('[data-node="stay"]')
+        ?.getAttribute("data-changes"),
+    ).toBe("true");
+    // Replacing a highlighted object with identical fields after the click
+    // also removes only that object from the temporary highlight.
+    await rpc("patch", {
+      thread: "t1",
+      board: A.id,
+      edit: { rev, drop: ["keep"] },
+    });
+    rev = board.parse(await rpc("read", { thread: "t1", board: A.id })).rev;
+    await rpc("patch", {
+      thread: "t1",
+      board: A.id,
+      edit: { rev, nodes: [keep] },
+    });
+    await vi.waitFor(() =>
+      expect(
+        view.container
+          .querySelector('[data-node="keep"]')
+          ?.getAttribute("data-changes"),
+      ).toBeNull(),
+    );
+    expect(
+      view.container
+        .querySelector('[data-node="stay"]')
+        ?.getAttribute("data-changes"),
+    ).toBe("true");
+    await view.cleanup();
+  } finally {
+    await host.harness.lifecycle.dispose();
+  }
+});
+
+test.each([
+  ["current", "open"],
+  ["current", "new"],
+  ["neighbour", "open"],
+  ["neighbour", "new"],
+] as const)(
+  "deleting the recorded map from %s releases ownership so the same panel can %s",
+  async (source, action) => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    vi.stubGlobal("WebSocket", FakeSocket);
+    hoisted.preferences = { ...defaultPreferences, mode: "canvas" };
+    FakeSocket.instances = [];
+    const host = createFakePluginHost({
+      pluginId: "flux",
+      agentSkillIds: ["flux"],
+      sdk: threadSdk(),
+    });
+    plugin(host.bb);
+    const rpc = host.harness.behavior.callRpc;
+    const publish = host.bb.realtime.publish.bind(host.bb.realtime);
+    host.bb.realtime.publish = (channel: string, payload: unknown) => {
+      publish(channel, payload);
+      for (const listener of [...(hoisted.realtime.get(channel) ?? [])])
+        listener(payload);
+    };
+    try {
+      const A = await createMap(host.harness, "t1", "Auth");
+      const B = await createMap(host.harness, "t1", "B");
+      await rpc("openBoard", { thread: "t1", board: A.id });
+      hoisted.rpc.call = vi.fn(async (method: string, input: unknown) =>
+        rpc(method, input),
+      );
+      const { default: Panel } = await import("../../src/app/panel");
+      const first = await mount(createElement(Panel, { threadId: "t1" }));
+      const second =
+        source === "neighbour"
+          ? await mount(createElement(Panel, { threadId: "t1" }))
+          : undefined;
+      await vi.waitFor(() =>
+        expect(
+          second
+            ? second.container.querySelector('[aria-label="Choose map"]')
+            : first.container.querySelector('[aria-label="Choose map"]'),
+        ).toBeTruthy(),
+      );
+      await clickLabel(first.container, "Sessions");
+      await clickText(first.container, "Start recording");
+      await vi.waitFor(() =>
+        expect(
+          first.container.querySelector('[aria-label="Sessions · recording"]'),
+        ).toBeTruthy(),
+      );
+      const sessions = (await rpc("sessions", {
+        thread: "t1",
+        board: A.id,
+      })) as { id: string; panel: string | null; ended: number | null }[];
+      const active = sessions.find((session) => session.ended === null);
+      expect(active?.panel).toEqual(expect.any(String));
+      const session = active!.id;
+      const panel = active!.panel!;
+      await rpc("record", {
+        thread: "t1",
+        board: A.id,
+        panel,
+        session,
+        name: "frame",
+        order: 1,
+        at: 1,
+        data: {},
+        level: "info",
+        png: "iVBORw0KGgo=",
+      });
+      const traceDir = join(
+        host.bb.storage.experimental_directory(),
+        "traces",
+        session,
+      );
+      expect(existsSync(traceDir)).toBe(true);
+      const target = second ?? first;
+      await clickLabel(target.container, "Delete map Auth");
+      await clickLabel(target.container, "Confirm delete map Auth");
+      await vi.waitFor(() =>
+        expect(first.container.textContent).toContain(
+          "Choose or create a map in Flux",
+        ),
+      );
+      const db = host.bb.storage.database();
+      expect(
+        db
+          .prepare("SELECT count(*) AS n FROM recordings WHERE board=?")
+          .get(A.id),
+      ).toEqual({ n: 0 });
+      expect(
+        db
+          .prepare("SELECT count(*) AS n FROM trace_events WHERE session=?")
+          .get(session),
+      ).toEqual({ n: 0 });
+      expect(existsSync(traceDir)).toBe(false);
+      await expect(
+        rpc("sessions", { thread: "t1", board: A.id }),
+      ).rejects.toThrow(/unavailable/);
+      if (action === "open") {
+        await clickLabel(first.container, "Open map B");
+        await vi.waitFor(async () =>
+          expect(await rpc("boardFor", "t1")).toBe(B.id),
+        );
+        await vi.waitFor(() =>
+          expect(
+            [...first.container.querySelectorAll("strong")].some(
+              (item) => item.textContent === "B",
+            ),
+          ).toBe(true),
+        );
+      } else {
+        await clickLabel(first.container, "New map");
+        await vi.waitFor(async () => {
+          const selected = await rpc("boardFor", "t1");
+          expect(selected).toEqual(expect.any(String));
+          expect(selected).not.toBe(A.id);
+        });
+        await vi.waitFor(() =>
+          expect(
+            first.container.querySelector('[aria-label="Choose map"]'),
+          ).toBeTruthy(),
+        );
+      }
+      expect(first.container.querySelector(".flux-error")).toBeNull();
+      await first.cleanup();
+      await second?.cleanup();
+    } finally {
+      await host.harness.lifecycle.dispose();
+    }
+  },
+);
+
+test("a pending start on a deleted map is released without blocking the owner while an unconfirmed stop still blocks", async () => {
+  const host = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk(),
+  });
+  plugin(host.bb);
+  const rpc = host.harness.behavior.callRpc;
+  try {
+    const A = await createMap(host.harness, "t1", "A");
+    const B = await createMap(host.harness, "t1", "B");
+    await rpc("openBoard", { thread: "t1", board: A.id });
+    let release!: () => void;
+    let arrived!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const started = new Promise<void>((resolve) => {
+      arrived = resolve;
+    });
+    let holdStart = true;
+    hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
+      if (method === "startTrace" && holdStart) {
+        holdStart = false;
+        const result = await rpc(method, input);
+        arrived();
+        await gate;
+        return result;
+      }
+      return rpc(method, input);
+    });
+    const report = vi.fn();
+    const panel = crypto.randomUUID();
+    let trace: ReturnType<typeof useTrace> | undefined;
+    let setKnown: ((value: readonly string[] | null) => void) | undefined;
+    function App() {
+      const [known, update] = useState<readonly string[] | null>([A.id, B.id]);
+      setKnown = update;
+      trace = useTrace("t1", A.id, report, panel, undefined, known);
+      return null;
+    }
+    const view = await mount(createElement(App));
+    let starting!: Promise<void>;
+    await act(async () => {
+      starting = trace!.control("start");
+    });
+    await started;
+    await rpc("deleteBoard", { thread: "t1", board: A.id });
+    await act(async () => {
+      setKnown?.([B.id]);
+    });
+    await act(async () => {
+      release();
+      await starting;
+    });
+    expect(trace?.owned).toEqual([]);
+    expect(trace?.error).toBe("");
+    await act(async () => {
+      await trace!.stopOwn();
+    });
+    expect(
+      host.bb.storage
+        .database()
+        .prepare("SELECT count(*) AS n FROM recordings WHERE board=?")
+        .get(A.id),
+    ).toEqual({ n: 0 });
+    await view.cleanup();
+
+    // An ordinary Stop failure with the card still listed keeps ownership.
+    await rpc("openBoard", { thread: "t1", board: B.id });
+    let failStop = true;
+    hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
+      if (method === "stopTrace" && failStop) {
+        failStop = false;
+        throw Error("Network reply lost");
+      }
+      return rpc(method, input);
+    });
+    let trace2: ReturnType<typeof useTrace> | undefined;
+    function App2() {
+      trace2 = useTrace("t1", B.id, report, panel, undefined, [A.id, B.id]);
+      return null;
+    }
+    const second = await mount(createElement(App2));
+    await act(async () => {
+      await trace2!.control("start");
+    });
+    await vi.waitFor(() => expect(trace2?.recording).toBeDefined());
+    await expect(trace2!.stopOwn()).rejects.toThrow(/Network reply lost/);
+    expect(trace2?.owned).toHaveLength(1);
+    await act(async () => {
+      await trace2!.stopOwn();
+    });
+    expect(trace2?.owned).toEqual([]);
+    await second.cleanup();
   } finally {
     await host.harness.lifecycle.dispose();
   }

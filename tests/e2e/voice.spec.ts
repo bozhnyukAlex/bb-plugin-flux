@@ -66,6 +66,8 @@ async function openFlux(
     "deleteBoard",
     "visitBoard",
     "markBoardSeen",
+    "changes",
+    "workspace",
     "startTrace",
     "startTraceResult",
     "sessions",

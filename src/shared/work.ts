@@ -59,6 +59,7 @@ export function publicTask({
 export const workspace = z.strictObject({
   tasks: z.array(activity),
   materials: z.array(heading),
+  event: z.number().int().nonnegative(),
 });
 export type Workspace = z.infer<typeof workspace>;
 export const watchCommand = z.strictObject({

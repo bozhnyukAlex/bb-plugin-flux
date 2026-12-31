@@ -154,8 +154,11 @@ function Board({
   captureGate.current = ready && viewReadyKey === viewKey;
   const base = scene ?? empty;
   const highlighted = useMemo(
-    () => (visit.highlight ? boardHighlightIds(base, visit.highlight) : null),
-    [base, visit.highlight],
+    () =>
+      visit.highlight
+        ? boardHighlightIds(base, visit.highlight, visit.changedAfter)
+        : null,
+    [base, visit.highlight, visit.changedAfter],
   );
   const view = useMemo(
     () => mapView(base, level.id, widgets),
@@ -194,6 +197,7 @@ function Board({
     nodes: children.map((n) => n.id),
     select,
     ink,
+    onWorkspaceShown: visit.confirmWorkspace,
   });
   async function insert() {
     if (!scene || !sample) return;
@@ -678,6 +682,7 @@ function Source({ threadId }: { threadId: string }) {
     generation,
     board,
     maps,
+    knownBoards,
     switchingRef,
     switchBoard,
     newBoard,
@@ -685,7 +690,14 @@ function Source({ threadId }: { threadId: string }) {
     archiveBoard,
     deleteBoard,
   } = usePanelBoards(threadId, rpc, report, stopOwnRef);
-  const trace = useTrace(threadId, board ?? "", report, panel, switchingRef);
+  const trace = useTrace(
+    threadId,
+    board ?? "",
+    report,
+    panel,
+    switchingRef,
+    knownBoards,
+  );
   stopOwnRef.current = trace.stopOwn;
   const call = useConversation(visible, threadId, board ?? "", trace);
   const stopCall = call.stop;

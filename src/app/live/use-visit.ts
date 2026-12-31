@@ -39,6 +39,9 @@ export function useBoardVisit({
   const [summary, setSummary] = useState<BoardSummary | null>(null);
   const [highlight, setHighlight] = useState<BoardHighlight[] | null>(null);
   const [confirm, setConfirm] = useState<BoardBoundary | null>(null);
+  const [changedAfter, setChangedAfter] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const summaryRef = useRef<BoardSummary | null>(null);
   const ignoredRevRef = useRef(0);
   summaryRef.current = summary;
@@ -48,9 +51,14 @@ export function useBoardVisit({
   const seenRef = useRef({ rev: 0, event: 0 });
   const lastRevRef = useRef(rev);
   const readyRef = useRef(false);
+  const pendingWorkspaceEvent = useRef(0);
   const mounted = useRef(true);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const key = thread + "\0" + board;
+  // The server visit marker is shared by the map across threads and panels.
+  const key = board;
+  const boundaryRef = useRef<{ rev: number; token: number } | null>(null);
+  const boundaryToken = useRef(0);
+  const invalidatedRef = useRef<Set<string>>(new Set());
   const setSummaryState = useCallback((next: BoardSummary | null) => {
     summaryRef.current = next;
     setSummary(next);
@@ -67,6 +75,51 @@ export function useBoardVisit({
       ),
     [key, rpc, thread, board],
   );
+  const collectChangesAfter = useCallback(
+    async (fromRev: number, token: number) => {
+      try {
+        const ids = new Set<string>();
+        let before: number | undefined;
+        for (;;) {
+          const rows = await rpc.call("changes", {
+            thread,
+            board,
+            ...(before === undefined ? {} : { before }),
+          });
+          let done = false;
+          for (const row of rows) {
+            if (row.rev <= fromRev) {
+              done = true;
+              break;
+            }
+            for (const id of row.ids) ids.add(id);
+          }
+          if (done || rows.length < 50) break;
+          const lowest = rows.at(-1)?.rev;
+          if (lowest === undefined || lowest <= fromRev) break;
+          before = lowest;
+        }
+        if (boundaryRef.current?.token !== token) return;
+        if (ids.size) {
+          for (const id of ids) invalidatedRef.current.add(id);
+          setChangedAfter(new Set(invalidatedRef.current));
+        }
+      } catch {
+        // Keep the previous invalidation set; later changes are checked again.
+      }
+    },
+    [rpc, thread, board],
+  );
+  const armBoundary = useCallback(
+    (fromRev: number) => {
+      const token = ++boundaryToken.current;
+      boundaryRef.current = { rev: fromRev, token };
+      invalidatedRef.current = new Set();
+      setChangedAfter(new Set());
+      void collectChangesAfter(fromRev, token);
+    },
+    [collectChangesAfter],
+  );
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -75,6 +128,11 @@ export function useBoardVisit({
   }, []);
   useEffect(() => {
     readyRef.current = false;
+    pendingWorkspaceEvent.current = 0;
+    boundaryRef.current = null;
+    boundaryToken.current++;
+    invalidatedRef.current = new Set();
+    setChangedAfter(new Set());
     if (!visible) {
       setConfirm(null);
       return;
@@ -89,15 +147,33 @@ export function useBoardVisit({
         lastRevRef.current = revRef.current;
         ignoredRevRef.current = visit.head.rev;
         readyRef.current = true;
+        const displayed = pendingWorkspaceEvent.current;
+        pendingWorkspaceEvent.current = 0;
         setSummaryState(visit.summary);
+        if (visit.summary) armBoundary(visit.summary.to.rev);
         setConfirm(visit.head);
+        if (displayed > seenRef.current.event) {
+          seenRef.current.event = displayed;
+          void markSeen({ rev: seenRef.current.rev, event: displayed }).catch(
+            () => {},
+          );
+        }
       })
       .catch(() => {});
     return () => {
       active = false;
       readyRef.current = false;
     };
-  }, [visible, board, thread, key, rpc, setSummaryState]);
+  }, [
+    visible,
+    board,
+    thread,
+    key,
+    rpc,
+    setSummaryState,
+    armBoundary,
+    markSeen,
+  ]);
   // Confirm only after the shown response has rendered.
   useEffect(() => {
     if (!visible || !confirm) return;
@@ -116,30 +192,63 @@ export function useBoardVisit({
       void markSeen({ rev, event: seenRef.current.event }).catch(() => {});
     }
   }, [rev, visible, markSeen]);
-  useRealtime("work:" + board, (payload) => {
-    if (!visible || !readyRef.current || summaryRef.current) return;
-    const event = (payload as { event?: unknown } | null)?.event;
-    if (typeof event === "number" && event > seenRef.current.event) {
+  // A workspace response confirms only the event boundary it actually showed.
+  const confirmWorkspace = useCallback(
+    (event: number) => {
+      if (!visible) return;
+      if (!readyRef.current) {
+        pendingWorkspaceEvent.current = Math.max(
+          pendingWorkspaceEvent.current,
+          event,
+        );
+        return;
+      }
+      if (event <= seenRef.current.event) return;
       seenRef.current.event = event;
       void markSeen({
         rev: seenRef.current.rev,
         event,
       }).catch(() => {});
-    }
+    },
+    [visible, markSeen],
+  );
+  // Realtime notifications only wake the workspace; they never confirm events.
+  useRealtime("change:" + board, () => {
+    const boundary = boundaryRef.current;
+    if (!visible || !boundary) return;
+    void collectChangesAfter(boundary.rev, boundary.token);
   });
   const showChanges = useCallback(() => {
     const current = summaryRef.current;
     if (!current) return;
     setHighlight(current.highlight);
     setSummaryState(null);
+    const boundary = boundaryRef.current;
+    if (boundary) void collectChangesAfter(boundary.rev, boundary.token);
     clearTimeout(timer.current);
-    timer.current = setTimeout(() => setHighlight(null), 20000);
-  }, [setSummaryState]);
+    timer.current = setTimeout(() => {
+      setHighlight(null);
+      boundaryRef.current = null;
+      invalidatedRef.current = new Set();
+      setChangedAfter(new Set());
+    }, 20000);
+  }, [setSummaryState, collectChangesAfter]);
   const dismiss = useCallback(() => {
     clearTimeout(timer.current);
     setHighlight(null);
     setSummaryState(null);
+    boundaryRef.current = null;
+    boundaryToken.current++;
+    invalidatedRef.current = new Set();
+    setChangedAfter(new Set());
   }, [setSummaryState]);
   useEffect(() => () => clearTimeout(timer.current), []);
-  return { summary, highlight, showChanges, dismiss };
+  return {
+    summary,
+    highlight,
+    changedAfter,
+    showChanges,
+    dismiss,
+    confirmWorkspace,
+  };
 }

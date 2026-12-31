@@ -595,8 +595,13 @@ export function createWork(
         thread,
         board,
         name,
-      }: z.infer<typeof workContract.renameBoard.input>) =>
-        boards.rename(thread, board, name),
+      }: z.infer<typeof workContract.renameBoard.input>) => {
+        if (boards.role(thread))
+          throw Error(
+            "Delegated Flux threads use native tools with an active run ID.",
+          );
+        return boards.rename(thread, board, name);
+      },
       archiveBoard: ({
         thread,
         board,
@@ -649,7 +654,8 @@ export function createWork(
         board,
       }: z.infer<typeof workContract.workspace.input>) => {
         await boards.authorize(thread, board);
-        return activity(board);
+        const result = await activity(board);
+        return { ...result, event: boards.latestEvent(board) };
       },
       async candidates(threadId: string) {
         const { projectId } = await api.get({ threadId });

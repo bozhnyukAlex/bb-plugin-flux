@@ -594,6 +594,8 @@ async function openEmptyMap(page: Page, snapshots = false) {
         "deleteBoard",
         "visitBoard",
         "markBoardSeen",
+        "changes",
+        "workspace",
       ].includes(method)
     )
       return route.abort();

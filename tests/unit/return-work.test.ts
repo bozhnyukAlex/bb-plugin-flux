@@ -664,6 +664,7 @@ test("Delete first rejects a racing task start while a start first blocks Delete
     ).rejects.toThrow(/Delegated Flux threads/);
     for (const [method, input] of [
       ["archiveBoard", { thread: "worker0", board: Cid, archived: true }],
+      ["renameBoard", { thread: "worker0", board: Cid, name: "Hijacked" }],
       ["deleteBoard", { thread: "worker0", board: Cid }],
       [
         "tasks",
@@ -682,8 +683,22 @@ test("Delete first rejects a racing task start while a start first blocks Delete
     expect(
       (await current.harness.behavior.callRpc("boards", "worker0")) as {
         id: string;
+        name: string;
       }[],
-    ).toEqual([expect.objectContaining({ id: Cid })]);
+    ).toEqual([expect.objectContaining({ id: Cid, name: "C" })]);
+    await expect(
+      current.harness.behavior.callRpc("renameBoard", {
+        thread: "owner",
+        board: Cid,
+        name: "Renamed by owner",
+      }),
+    ).resolves.toBeNull();
+    expect(
+      (await current.harness.behavior.callRpc("boards", "owner")) as {
+        id: string;
+        name: string;
+      }[],
+    ).toEqual([expect.objectContaining({ id: Cid, name: "Renamed by owner" })]);
     expect(
       sceneState.parse(
         await current.harness.behavior.callRpc("read", {

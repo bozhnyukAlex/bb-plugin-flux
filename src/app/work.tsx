@@ -36,13 +36,14 @@ type Props = {
   nodes: string[];
   select: (id: string) => void;
   ink: ReturnType<typeof useAnnotations>;
+  onWorkspaceShown?: (event: number) => void;
 };
 function statusOf(t: Activity) {
   if (t.status === "needs input" || t.status === "error") return t.status;
   if (t.outcome && t.outcome !== "running") return t.outcome;
   return t.status;
 }
-const empty: Workspace = { tasks: [], materials: [] };
+const empty: Workspace = { tasks: [], materials: [], event: 0 };
 const time = (at: number) =>
   new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
@@ -60,6 +61,7 @@ export function useWork({
   nodes,
   select,
   ink,
+  onWorkspaceShown,
 }: Props) {
   const rpc = useRpc<typeof rpcContract>();
   const connection = useRealtimeConnectionState();
@@ -88,6 +90,11 @@ export function useWork({
   useEffect(() => {
     channel?.setWorkspace(data, board);
   }, [channel, data, board]);
+  // Confirm the event boundary only for a workspace state actually displayed.
+  useEffect(() => {
+    if (!visible || !open || !onWorkspaceShown) return;
+    onWorkspaceShown(data.event);
+  }, [visible, open, data, onWorkspaceShown]);
   const pending = data.tasks.filter((t) => t.status === "needs input").length;
   const workers = data.tasks.filter((t) =>
     [

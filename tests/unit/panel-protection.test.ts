@@ -249,6 +249,7 @@ test("workspace data from the previous map is never published into the next view
     progress: vi.fn(),
   });
   const workspaceA = {
+    event: 1,
     tasks: [
       {
         id: "worker-a",
@@ -287,6 +288,7 @@ test("workspace data from the previous map is never published into the next view
   channel.bind(view("B", "B:root"));
   expect(JSON.stringify(sent.slice(beforeSwitch))).not.toMatch(marker);
   const workspaceB = {
+    event: 2,
     tasks: [
       {
         ...workspaceA.tasks[0],
