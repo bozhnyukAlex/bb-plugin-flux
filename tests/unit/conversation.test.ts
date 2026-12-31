@@ -813,6 +813,7 @@ type W4Command = {
   boardId?: string;
   fromBoard?: string;
   fromGeneration?: number;
+  callId?: string;
   version?: number;
   command?: { action?: string; targets?: string[]; option?: string };
 };
@@ -936,6 +937,7 @@ async function w4ApplySwitch(
     id: command.id as string,
     from: command.fromBoard as string,
     generation: command.fromGeneration as number,
+    call: command.callId as string,
   };
   const reservation = (await h.behavior.callRpc("reserveBoardSwitch", {
     thread,
@@ -1374,7 +1376,7 @@ test.each(models)(
   },
 );
 
-test("a lost switch confirmation is reconciled without applying it twice and stays out of A's trace", async () => {
+test("a lost switch result reconciles the applied ready B view without repeating the command and stays out of A's trace", async () => {
   const h = await setup();
   try {
     const A = (await createMap(h, "map", "A")) as { id: string };
@@ -1441,6 +1443,7 @@ test("a lost switch confirmation is reconciled without applying it twice and sta
       id: first.id as string,
       from: first.fromBoard as string,
       generation: first.fromGeneration as number,
+      call: first.callId as string,
     };
     const reservation = (await h.behavior.callRpc("reserveBoardSwitch", {
       thread: "map",
@@ -1463,35 +1466,24 @@ test("a lost switch confirmation is reconciled without applying it twice and sta
       ticket: reservation.ticket,
       guard,
     });
-    // The panel shows B, but its result is lost before delivery.
-    await w4View(client, 2, B.id);
-    expect(await h.behavior.callRpc("boardFor", "map")).toBe(B.id);
-    api.emit("input_audio_buffer.speech_started");
-    await w4OutputsAfter(api, 0, 1).then((out) => {
-      expect(out[0].output).toContain("Outcome unknown");
-    });
-    w4EmitTool(
-      api,
-      false,
-      [
-        {
-          name: "canvas",
-          callId: "switchRetry",
-          args: {
-            action: "switch",
-            boardId: B.id,
-            targets: [],
-            option: "",
-          },
-        },
-      ],
-      2,
+    // The loading placeholder for B is not readiness and must not confirm.
+    await client.receive(
+      JSON.stringify({
+        type: "view",
+        version: 2,
+        text: JSON.stringify({ boardId: B.id, available: false }),
+      }),
     );
-    const out = await w4OutputsAfter(api, 1, 1);
+    await setImmediate();
+    expect(w4Outputs(api)).toHaveLength(0);
+    // The ready B view confirms the applied operation even though the panel
+    // result itself is lost.
+    await w4View(client, 3, B.id);
+    const out = await w4OutputsAfter(api, 0, 1);
     expect(JSON.parse(out[0].output)).toMatchObject({
       ok: true,
       boardId: B.id,
-      already: true,
+      ready: true,
     });
     expect(
       w4Commands(client).filter(
@@ -1519,6 +1511,7 @@ test("a lost switch confirmation is reconciled without applying it twice and sta
       ),
     );
     const raw = JSON.stringify(details);
+    expect(raw).toContain("map.initial");
     expect(raw).not.toContain(B.id);
     expect(raw).not.toContain("SECRET_8821");
     await client.close();
@@ -1596,3 +1589,1102 @@ test("switch refuses deleted and foreign maps without changing the binding", asy
     await h.lifecycle.dispose();
   }
 });
+
+function w4LiveResponse(
+  api: Provider,
+  delegation: string,
+  calls: { name: string; callId: string; args: object }[],
+) {
+  const id = "live" + crypto.randomUUID();
+  api.emit("response.event", {
+    delegation_id: delegation,
+    event_id: id + "c",
+    event: { type: "response.created", response: { id } },
+  });
+  for (const call of calls)
+    api.emit("response.event", {
+      delegation_id: delegation,
+      event_id: id + call.callId,
+      event: {
+        type: "response.output_item.done",
+        item: {
+          type: "function_call",
+          name: call.name,
+          call_id: call.callId,
+          arguments: JSON.stringify(call.args),
+        },
+      },
+    });
+  api.emit("response.event", {
+    delegation_id: delegation,
+    event_id: id + "d",
+    event: {
+      type: "response.completed",
+      response: { id, status: "completed" },
+    },
+  });
+}
+
+async function w4WaitCommand(
+  client: { sent: readonly unknown[] },
+  action: string,
+  count = 1,
+) {
+  await vi.waitFor(() =>
+    expect(
+      w4Commands(client).filter((message) => message.command?.action === action)
+        .length,
+    ).toBeGreaterThanOrEqual(count),
+  );
+  return w4Commands(client)
+    .filter((message) => message.command?.action === action)
+    .at(-1)!;
+}
+
+test.each([
+  ["gpt-realtime-2.1", "canvas"],
+  ["gpt-realtime-2.1", "agents"],
+  ["gpt-live-1.2", "canvas"],
+  ["gpt-live-1.2", "agents"],
+] as const)(
+  "voice %s / %s keeps the original utterance generation across views and invalidate",
+  async (model, mode) => {
+    const h = await setup();
+    try {
+      const A = (await createMap(h, "map", "A")) as { id: string };
+      const B = (await createMap(h, "other", "B")) as { id: string };
+      const C = (await createMap(h, "third", "C")) as { id: string };
+      const panel = await w4Panel(h, "map");
+      const saved = {
+        ...defaultPreferences,
+        model,
+        mode,
+        snapshots: true,
+      };
+      const { client, api } = await w4Open(h, saved, "map", panel);
+      const live = model === "gpt-live-1.2";
+      await w4View(client, 1, A.id);
+      api.emit("input_audio_buffer.speech_started");
+      // Manual A -> C -> A advances the binding generation to 2.
+      const toC = (await h.behavior.callRpc("reserveBoardSwitch", {
+        thread: "map",
+        panel,
+        generation: 1,
+      })) as { ticket: number };
+      await h.behavior.callRpc("openBoard", {
+        thread: "map",
+        board: C.id,
+        generation: 1,
+        panel,
+        ticket: toC.ticket,
+      });
+      await w4View(client, 2, C.id);
+      const toA = (await h.behavior.callRpc("reserveBoardSwitch", {
+        thread: "map",
+        panel,
+        generation: 2,
+      })) as { ticket: number };
+      await h.behavior.callRpc("openBoard", {
+        thread: "map",
+        board: A.id,
+        generation: 2,
+        panel,
+        ticket: toA.ticket,
+      });
+      await w4View(client, 3, A.id);
+      // A plain invalidation view must not replace the utterance generation.
+      await client.receive(
+        JSON.stringify({ type: "view", version: 4, text: "" }),
+      );
+      const recording = (await h.behavior.callRpc("startTrace", {
+        thread: "map",
+        board: A.id,
+        panel,
+      })) as { session: string };
+      let seen = 0;
+      if (live) {
+        api.emit("session.delegation.created", {
+          delegation: { id: "old-delegation" },
+        });
+        w4LiveResponse(api, "old-delegation", [
+          {
+            name: "canvas",
+            callId: "listBeforeSwitch",
+            args: {
+              action: "list",
+              boardId: A.id,
+              targets: [],
+              option: "",
+            },
+          },
+        ]);
+        await w4OutputsAfter(api, seen, 1);
+        seen += 1;
+        w4LiveResponse(api, "old-delegation", [
+          {
+            name: "canvas",
+            callId: "lateSwitch",
+            args: {
+              action: "switch",
+              boardId: B.id,
+              targets: [],
+              option: "",
+            },
+          },
+        ]);
+      } else {
+        w4EmitTool(
+          api,
+          false,
+          [
+            {
+              name: "canvas",
+              callId: "lateSwitch",
+              args: {
+                action: "switch",
+                boardId: B.id,
+                targets: [],
+                option: "",
+              },
+            },
+          ],
+          1,
+        );
+      }
+      const out = await w4OutputsAfter(api, seen, 1);
+      expect(JSON.parse(out[0].output)).toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/view changed/i),
+      });
+      expect(w4Commands(client)).toHaveLength(0);
+      expect(await h.behavior.callRpc("boardFor", "map")).toBe(A.id);
+      const sessionsA = (await h.behavior.callRpc("sessions", {
+        thread: "map",
+        board: A.id,
+      })) as { id: string; ended: number | null }[];
+      expect(sessionsA).toContainEqual(
+        expect.objectContaining({
+          id: recording.session,
+          ended: null,
+        }),
+      );
+
+      // A new utterance on the current A generation allows switching.
+      await h.behavior.callRpc("stopTrace", {
+        thread: "map",
+        board: A.id,
+        session: recording.session,
+        panel,
+      });
+      api.emit("input_audio_buffer.speech_started");
+      if (live)
+        api.emit("session.delegation.created", { delegation: { id: "new" } });
+      if (live)
+        w4LiveResponse(api, "new", [
+          {
+            name: "canvas",
+            callId: "switchNow",
+            args: {
+              action: "switch",
+              boardId: B.id,
+              targets: [],
+              option: "",
+            },
+          },
+        ]);
+      else
+        w4EmitTool(
+          api,
+          false,
+          [
+            {
+              name: "canvas",
+              callId: "switchNow",
+              args: {
+                action: "switch",
+                boardId: B.id,
+                targets: [],
+                option: "",
+              },
+            },
+          ],
+          2,
+        );
+      const command = await w4WaitCommand(client, "switch");
+      expect(command.fromGeneration).toBe(2);
+      await w4ApplySwitch(h, client, panel, "map", 3, 5, B.id);
+      const done = await w4OutputsAfter(api, seen + 1, 1);
+      expect(JSON.parse(done[0].output)).toMatchObject({
+        ok: true,
+        boardId: B.id,
+      });
+      expect(await h.behavior.callRpc("boardFor", "map")).toBe(B.id);
+      await client.close();
+    } finally {
+      await h.lifecycle.dispose();
+    }
+  },
+);
+
+test.each(models)(
+  "voice %s stops a delayed switch when the utterance is interrupted during the server check",
+  async (model) => {
+    let holdGet = false;
+    let entered!: () => void;
+    let release!: () => void;
+    let enteredPromise = Promise.resolve();
+    let gatePromise = Promise.resolve();
+    const sdk = threadSdk({
+      get: async ({ threadId }: { threadId: string }) => {
+        if (holdGet) {
+          holdGet = false;
+          entered();
+          await gatePromise;
+        }
+        return makeThreadResponse({ id: threadId, projectId: "p1" });
+      },
+      list: async ({ threadIds }: { threadIds?: string[] } = {}) =>
+        (threadIds ?? []).map((id) =>
+          makeThreadResponse({ id, projectId: "p1" }),
+        ),
+    });
+    const h = await setup(key, sdk);
+    try {
+      const A = (await createMap(h, "map", "A")) as { id: string };
+      const B = (await createMap(h, "other", "B")) as { id: string };
+      const panel = await w4Panel(h, "map");
+      const saved = {
+        ...defaultPreferences,
+        model,
+        mode: "canvas" as const,
+        snapshots: true,
+      };
+      const { client, api } = await w4Open(h, saved, "map", panel);
+      const live = model === "gpt-live-1.2";
+      await w4View(client, 1, A.id);
+      const recording = (await h.behavior.callRpc("startTrace", {
+        thread: "map",
+        board: A.id,
+        panel,
+      })) as { session: string };
+      api.emit("input_audio_buffer.speech_started");
+      holdGet = true;
+      enteredPromise = new Promise((resolve) => (entered = resolve));
+      gatePromise = new Promise((resolve) => (release = resolve));
+      if (live)
+        w4LiveResponse(api, "d1", [
+          {
+            name: "canvas",
+            callId: "switchDelay",
+            args: {
+              action: "switch",
+              boardId: B.id,
+              targets: [],
+              option: "",
+            },
+          },
+        ]);
+      else
+        w4EmitTool(
+          api,
+          false,
+          [
+            {
+              name: "canvas",
+              callId: "switchDelay",
+              args: {
+                action: "switch",
+                boardId: B.id,
+                targets: [],
+                option: "",
+              },
+            },
+          ],
+          1,
+        );
+      await enteredPromise;
+      api.emit("input_audio_buffer.speech_started");
+      release();
+      const out = await w4OutputsAfter(api, 0, 1);
+      expect(JSON.parse(out[0].output)).toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/interrupted|view changed/i),
+      });
+      expect(w4Commands(client)).toHaveLength(0);
+      expect(await h.behavior.callRpc("boardFor", "map")).toBe(A.id);
+      const sessionsA = (await h.behavior.callRpc("sessions", {
+        thread: "map",
+        board: A.id,
+      })) as { id: string; ended: number | null }[];
+      expect(sessionsA).toContainEqual(
+        expect.objectContaining({
+          id: recording.session,
+          ended: null,
+        }),
+      );
+      await h.behavior.callRpc("stopTrace", {
+        thread: "map",
+        board: A.id,
+        session: recording.session,
+        panel,
+      });
+      await client.close();
+    } finally {
+      await h.lifecycle.dispose();
+    }
+  },
+);
+
+test.each(["open", "new"] as const)(
+  "voice late switch does not displace an earlier manual %s waiting on the SDK",
+  async (action) => {
+    let holdGet = false;
+    let entered!: () => void;
+    let release!: () => void;
+    let enteredPromise = Promise.resolve();
+    let gatePromise = Promise.resolve();
+    const sdk = threadSdk({
+      get: async ({ threadId }: { threadId: string }) => {
+        if (holdGet) {
+          holdGet = false;
+          entered();
+          await gatePromise;
+        }
+        return makeThreadResponse({ id: threadId, projectId: "p1" });
+      },
+      list: async ({ threadIds }: { threadIds?: string[] } = {}) =>
+        (threadIds ?? []).map((id) =>
+          makeThreadResponse({ id, projectId: "p1" }),
+        ),
+    });
+    const h = await setup(key, sdk);
+    try {
+      const A = (await createMap(h, "map", "A")) as { id: string };
+      const B = (await createMap(h, "other", "B")) as { id: string };
+      const C = (await createMap(h, "third", "C")) as { id: string };
+      const panel = await w4Panel(h, "map");
+      const saved = {
+        ...defaultPreferences,
+        model: models[0],
+        mode: "canvas" as const,
+        snapshots: true,
+      };
+      const { client, api } = await w4Open(h, saved, "map", panel);
+      await w4View(client, 1, A.id);
+      api.emit("input_audio_buffer.speech_started");
+      const reservation = (await h.behavior.callRpc("reserveBoardSwitch", {
+        thread: "map",
+        panel,
+        generation: 1,
+      })) as { ticket: number };
+      holdGet = true;
+      enteredPromise = new Promise((resolve) => (entered = resolve));
+      gatePromise = new Promise((resolve) => (release = resolve));
+      const manual =
+        action === "open"
+          ? h.behavior.callRpc("openBoard", {
+              thread: "map",
+              board: C.id,
+              generation: 1,
+              panel,
+              ticket: reservation.ticket,
+            })
+          : h.behavior.callRpc("createBoard", {
+              thread: "map",
+              name: "Manual New",
+              generation: 1,
+              panel,
+              ticket: reservation.ticket,
+            });
+      await enteredPromise;
+      // The late voice command must be refused while manual open/new is in flight.
+      w4EmitTool(
+        api,
+        false,
+        [
+          {
+            name: "canvas",
+            callId: "lateVoice",
+            args: {
+              action: "switch",
+              boardId: B.id,
+              targets: [],
+              option: "",
+            },
+          },
+        ],
+        1,
+      );
+      const out = await w4OutputsAfter(api, 0, 1);
+      expect(JSON.parse(out[0].output)).toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/view changed/i),
+      });
+      expect(w4Commands(client)).toHaveLength(0);
+      release();
+      const manualResult = (await manual) as { id: string; name: string };
+      const expected = action === "open" ? C.id : manualResult.id;
+      expect(manualResult.id).toBe(expected);
+      if (action === "new") expect(manualResult.name).toBe("Manual New");
+      expect(await h.behavior.callRpc("boardFor", "map")).toBe(expected);
+      await client.close();
+    } finally {
+      await h.lifecycle.dispose();
+    }
+  },
+);
+
+test("voice earlier than manual leaves the later manual choice applied", async () => {
+  const h = await setup();
+  try {
+    const A = (await createMap(h, "map", "A")) as { id: string };
+    const B = (await createMap(h, "other", "B")) as { id: string };
+    const C = (await createMap(h, "third", "C")) as { id: string };
+    const panel = await w4Panel(h, "map");
+    const saved = {
+      ...defaultPreferences,
+      model: models[0],
+      mode: "canvas" as const,
+      snapshots: true,
+    };
+    const { client, api } = await w4Open(h, saved, "map", panel);
+    await w4View(client, 1, A.id);
+    api.emit("input_audio_buffer.speech_started");
+    w4EmitTool(
+      api,
+      false,
+      [
+        {
+          name: "canvas",
+          callId: "voiceFirst",
+          args: {
+            action: "switch",
+            boardId: B.id,
+            targets: [],
+            option: "",
+          },
+        },
+      ],
+      1,
+    );
+    const command = await w4WaitCommand(client, "switch");
+    // Manual C is reserved and committed before the panel applies the voice command.
+    const manual = (await h.behavior.callRpc("reserveBoardSwitch", {
+      thread: "map",
+      panel,
+      generation: 1,
+    })) as { ticket: number };
+    await h.behavior.callRpc("openBoard", {
+      thread: "map",
+      board: C.id,
+      generation: 1,
+      panel,
+      ticket: manual.ticket,
+    });
+    await w4View(client, 2, C.id);
+    const guard = {
+      id: command.id as string,
+      from: command.fromBoard as string,
+      generation: command.fromGeneration as number,
+      call: command.callId as string,
+    };
+    const late = (await h.behavior.callRpc("reserveBoardSwitch", {
+      thread: "map",
+      panel,
+      generation: 2,
+      guard,
+    })) as { ticket: number | null };
+    expect(late.ticket).toBeNull();
+    expect(await h.behavior.callRpc("boardFor", "map")).toBe(C.id);
+    await client.receive(
+      JSON.stringify({
+        type: "result",
+        id: command.id,
+        text: JSON.stringify({
+          ok: true,
+          boardId: B.id,
+          ready: true,
+        }),
+      }),
+    );
+    await w4OutputsAfter(api, 0, 1);
+    expect(await h.behavior.callRpc("boardFor", "map")).toBe(C.id);
+    await client.close();
+  } finally {
+    await h.lifecycle.dispose();
+  }
+});
+
+test("voice switch requires a live registered panel and call, and call end revokes commit", async () => {
+  let holdGet = false;
+  let entered!: () => void;
+  let release!: () => void;
+  let enteredPromise = Promise.resolve();
+  let gatePromise = Promise.resolve();
+  const sdk = threadSdk({
+    get: async ({ threadId }: { threadId: string }) => {
+      if (holdGet) {
+        holdGet = false;
+        entered();
+        await gatePromise;
+      }
+      return makeThreadResponse({ id: threadId, projectId: "p1" });
+    },
+    list: async ({ threadIds }: { threadIds?: string[] } = {}) =>
+      (threadIds ?? []).map((id) =>
+        makeThreadResponse({ id, projectId: "p1" }),
+      ),
+  });
+  const h = await setup(key, sdk);
+  try {
+    const A = (await createMap(h, "map", "A")) as { id: string };
+    const B = (await createMap(h, "other", "B")) as { id: string };
+    const saved = {
+      ...defaultPreferences,
+      model: models[0],
+      mode: "canvas" as const,
+      snapshots: true,
+    };
+    // Without a live panel/call token, switching is refused.
+    const bare = await w4Open(h, saved, "map");
+    await w4View(bare.client, 1, A.id);
+    bare.api.emit("input_audio_buffer.speech_started");
+    w4EmitTool(
+      bare.api,
+      false,
+      [
+        {
+          name: "canvas",
+          callId: "noPanel",
+          args: {
+            action: "switch",
+            boardId: B.id,
+            targets: [],
+            option: "",
+          },
+        },
+      ],
+      1,
+    );
+    const refused = await w4OutputsAfter(bare.api, 0, 1);
+    expect(JSON.parse(refused[0].output)).toMatchObject({
+      ok: false,
+      error: expect.stringMatching(/panel is unavailable/i),
+    });
+    expect(w4Commands(bare.client)).toHaveLength(0);
+    await bare.client.close();
+
+    const panel = await w4Panel(h, "map");
+    const { client, api } = await w4Open(h, saved, "map", panel);
+    await w4View(client, 2, A.id);
+    api.emit("input_audio_buffer.speech_started");
+    w4EmitTool(
+      api,
+      false,
+      [
+        {
+          name: "canvas",
+          callId: "endedCall",
+          args: {
+            action: "switch",
+            boardId: B.id,
+            targets: [],
+            option: "",
+          },
+        },
+      ],
+      2,
+    );
+    const command = await w4WaitCommand(client, "switch");
+    const guard = {
+      id: command.id as string,
+      from: command.fromBoard as string,
+      generation: command.fromGeneration as number,
+      call: command.callId as string,
+    };
+    const reservation = (await h.behavior.callRpc("reserveBoardSwitch", {
+      thread: "map",
+      panel,
+      generation: 3,
+      guard,
+    })) as { ticket: number };
+    holdGet = true;
+    enteredPromise = new Promise((resolve) => (entered = resolve));
+    gatePromise = new Promise((resolve) => (release = resolve));
+    const opening = h.behavior.callRpc("openBoard", {
+      thread: "map",
+      board: B.id,
+      generation: 3,
+      panel,
+      ticket: reservation.ticket,
+      guard,
+    });
+    await enteredPromise;
+    // Hiding/ending the call releases its token before the SDK check finishes.
+    await client.receive(JSON.stringify({ type: "end" }));
+    release();
+    await expect(opening).rejects.toThrow(/panel is unavailable/i);
+    expect(await h.behavior.callRpc("boardFor", "map")).toBe(A.id);
+    await client.close();
+  } finally {
+    await h.lifecycle.dispose();
+  }
+});
+
+test("closing and reopening a panel does not confirm a revoked voice switch", async () => {
+  const h = await setup();
+  try {
+    const A = (await createMap(h, "map", "A")) as { id: string };
+    const B = (await createMap(h, "other", "B")) as { id: string };
+    const panel = await w4Panel(h, "map");
+    const saved = {
+      ...defaultPreferences,
+      model: models[0],
+      mode: "canvas" as const,
+      snapshots: true,
+    };
+    const { client, api } = await w4Open(h, saved, "map", panel);
+    await w4View(client, 1, A.id);
+    api.emit("input_audio_buffer.speech_started");
+    w4EmitTool(
+      api,
+      false,
+      [
+        {
+          name: "canvas",
+          callId: "closedPanel",
+          args: {
+            action: "switch",
+            boardId: B.id,
+            targets: [],
+            option: "",
+          },
+        },
+      ],
+      1,
+    );
+    const command = await w4WaitCommand(client, "switch");
+    const guard = {
+      id: command.id as string,
+      from: command.fromBoard as string,
+      generation: command.fromGeneration as number,
+      call: command.callId as string,
+    };
+    await h.behavior.callRpc("closePanel", { thread: "map", panel });
+    const reopened = crypto.randomUUID();
+    const state = (await h.behavior.callRpc("boardState", {
+      thread: "map",
+      panel: reopened,
+    })) as { lease: number };
+    await h.behavior.callRpc("confirmPanel", {
+      thread: "map",
+      panel: reopened,
+      lease: state.lease,
+    });
+    const refused = (await h.behavior.callRpc("reserveBoardSwitch", {
+      thread: "map",
+      panel: reopened,
+      generation: 1,
+      guard,
+    })) as { ticket: number | null };
+    expect(refused.ticket).toBeNull();
+    expect(await h.behavior.callRpc("boardFor", "map")).toBe(A.id);
+    await client.close();
+  } finally {
+    await h.lifecycle.dispose();
+  }
+});
+
+test.each([
+  [true, "canvas"],
+  [true, "agents"],
+  [false, "canvas"],
+  [false, "agents"],
+] as const)(
+  "GPT-Live keeps navigation in the same delegation after switch (parallel = %s, mode = %s)",
+  async (parallel, mode) => {
+    const h = await setup();
+    try {
+      const A = (await createMap(h, "map", "A")) as { id: string };
+      const B = (await createMap(h, "other", "B")) as { id: string };
+      const panel = await w4Panel(h, "map");
+      const saved = {
+        ...defaultPreferences,
+        model: models[1],
+        mode,
+        snapshots: true,
+        parallel,
+      };
+      const { client, api } = await w4Open(h, saved, "map", panel);
+      await w4View(client, 1, A.id);
+      api.emit("input_audio_buffer.speech_started");
+      api.emit("session.delegation.created", {
+        delegation: { id: "delegation-1" },
+      });
+      w4LiveResponse(api, "delegation-1", [
+        {
+          name: "canvas",
+          callId: "switchDelegated",
+          args: {
+            action: "switch",
+            boardId: B.id,
+            targets: [],
+            option: "",
+          },
+        },
+      ]);
+      const switchCommand = await w4WaitCommand(client, "switch");
+      const guard = {
+        id: switchCommand.id as string,
+        from: switchCommand.fromBoard as string,
+        generation: switchCommand.fromGeneration as number,
+        call: switchCommand.callId as string,
+      };
+      const reservation = (await h.behavior.callRpc("reserveBoardSwitch", {
+        thread: "map",
+        panel,
+        generation: 1,
+        guard,
+      })) as { ticket: number };
+      await h.behavior.callRpc("openBoard", {
+        thread: "map",
+        board: B.id,
+        generation: 1,
+        panel,
+        ticket: reservation.ticket,
+        guard,
+      });
+      // Unavailable placeholder first, then the ready B view and result.
+      await client.receive(
+        JSON.stringify({
+          type: "view",
+          version: 2,
+          text: JSON.stringify({ boardId: B.id, available: false }),
+        }),
+      );
+      await w4View(client, 3, B.id);
+      await client.receive(
+        JSON.stringify({
+          type: "result",
+          id: switchCommand.id,
+          text: JSON.stringify({
+            ok: true,
+            boardId: B.id,
+            ready: true,
+          }),
+        }),
+      );
+      let out = await w4OutputsAfter(api, 0, 1);
+      let seen = 1;
+      expect(JSON.parse(out[0].output)).toMatchObject({
+        ok: true,
+        boardId: B.id,
+      });
+      // Navigation in the same delegation runs on the confirmed B view.
+      for (const [index, action] of ["fit", "inspect", "point"].entries()) {
+        const targets = action === "point" ? ["node"] : [];
+        w4LiveResponse(api, "delegation-1", [
+          {
+            name: "canvas",
+            callId: "nav" + index,
+            args: { action, boardId: B.id, targets, option: "" },
+          },
+        ]);
+        const command = await w4WaitCommand(client, action);
+        expect(command).toMatchObject({
+          boardId: B.id,
+          version: 3,
+          command: { action, targets, option: "" },
+        });
+        await client.receive(
+          JSON.stringify({
+            type: "result",
+            id: command.id,
+            text: JSON.stringify({
+              ok: true,
+              boardId: B.id,
+              sceneRevision: 1,
+            }),
+          }),
+        );
+        out = await w4OutputsAfter(api, seen, 1);
+        seen += 1;
+        expect(JSON.parse(out[0].output)).toMatchObject({
+          ok: true,
+          boardId: B.id,
+        });
+      }
+      // An independent manual transition makes the old delegation stale even
+      // for addressed inspect-like calls.
+      const manual = (await h.behavior.callRpc("reserveBoardSwitch", {
+        thread: "map",
+        panel,
+        generation: 2,
+      })) as { ticket: number };
+      await h.behavior.callRpc("openBoard", {
+        thread: "map",
+        board: A.id,
+        generation: 2,
+        panel,
+        ticket: manual.ticket,
+      });
+      await w4View(client, 4, A.id);
+      const before = w4Commands(client).length;
+      w4LiveResponse(api, "delegation-1", [
+        {
+          name: "canvas",
+          callId: "staleFit",
+          args: {
+            action: "fit",
+            boardId: B.id,
+            targets: [],
+            option: "",
+          },
+        },
+        {
+          name: "canvas",
+          callId: "staleInspect",
+          args: {
+            action: "inspect",
+            boardId: B.id,
+            targets: [],
+            option: "",
+          },
+        },
+      ]);
+      out = await w4OutputsAfter(api, seen, 2);
+      for (const item of out) {
+        expect(item.output).toMatch(/View changed|Stale/);
+      }
+      expect(w4Commands(client)).toHaveLength(before);
+      expect(await h.behavior.callRpc("boardFor", "map")).toBe(A.id);
+      await client.close();
+    } finally {
+      await h.lifecycle.dispose();
+    }
+  },
+);
+
+test("voice switch never reports success for a loading placeholder or a stale generation", async () => {
+  const h = await setup();
+  try {
+    const A = (await createMap(h, "map", "A")) as { id: string };
+    const B = (await createMap(h, "other", "B")) as { id: string };
+    const panel = await w4Panel(h, "map");
+    const saved = {
+      ...defaultPreferences,
+      model: models[0],
+      mode: "canvas" as const,
+      snapshots: true,
+    };
+    const { client, api } = await w4Open(h, saved, "map", panel);
+    await w4View(client, 1, A.id);
+    api.emit("input_audio_buffer.speech_started");
+    w4EmitTool(
+      api,
+      false,
+      [
+        {
+          name: "canvas",
+          callId: "switchToB",
+          args: {
+            action: "switch",
+            boardId: B.id,
+            targets: [],
+            option: "",
+          },
+        },
+      ],
+      1,
+    );
+    await w4ApplySwitch(h, client, panel, "map", 1, 2, B.id);
+    await w4OutputsAfter(api, 0, 1);
+    let seen = 1;
+    // The placeholder is not readiness even when the selected ID matches.
+    await client.receive(
+      JSON.stringify({
+        type: "view",
+        version: 3,
+        text: JSON.stringify({ boardId: B.id, available: false }),
+      }),
+    );
+    api.emit("input_audio_buffer.speech_started");
+    w4EmitTool(
+      api,
+      false,
+      [
+        {
+          name: "canvas",
+          callId: "placeholderSwitch",
+          args: {
+            action: "switch",
+            boardId: B.id,
+            targets: [],
+            option: "",
+          },
+        },
+      ],
+      2,
+    );
+    let out = await w4OutputsAfter(api, seen, 1);
+    seen += 1;
+    expect(JSON.parse(out[0].output)).toMatchObject({
+      ok: false,
+      error: expect.stringMatching(/not confirmed yet/i),
+    });
+    expect(w4Commands(client)).toHaveLength(1);
+    await w4View(client, 4, B.id);
+    api.emit("input_audio_buffer.speech_started");
+    w4EmitTool(
+      api,
+      false,
+      [
+        {
+          name: "canvas",
+          callId: "alreadyReady",
+          args: {
+            action: "switch",
+            boardId: B.id,
+            targets: [],
+            option: "",
+          },
+        },
+      ],
+      3,
+    );
+    out = await w4OutputsAfter(api, seen, 1);
+    seen += 1;
+    expect(JSON.parse(out[0].output)).toMatchObject({
+      ok: true,
+      boardId: B.id,
+      already: true,
+    });
+    expect(w4Commands(client)).toHaveLength(1);
+    // An old utterance captured on A cannot reuse the already-selected B.
+    const C = (await createMap(h, "third", "C")) as { id: string };
+    await h.behavior.callRpc("openBoard", {
+      thread: "map",
+      board: A.id,
+      generation: 3,
+      panel,
+    });
+    await w4View(client, 5, A.id);
+    api.emit("input_audio_buffer.speech_started");
+    // Manual return to B while the old utterance's generation is stale.
+    await h.behavior.callRpc("openBoard", {
+      thread: "map",
+      board: B.id,
+      generation: 4,
+      panel,
+    });
+    await w4View(client, 6, B.id);
+    expect(C.id).toBeTruthy();
+    w4EmitTool(
+      api,
+      false,
+      [
+        {
+          name: "canvas",
+          callId: "staleAlready",
+          args: {
+            action: "switch",
+            boardId: B.id,
+            targets: [],
+            option: "",
+          },
+        },
+      ],
+      4,
+    );
+    out = await w4OutputsAfter(api, seen, 1);
+    expect(JSON.parse(out[0].output)).toMatchObject({
+      ok: false,
+      error: expect.stringMatching(/view changed/i),
+    });
+    expect(w4Commands(client)).toHaveLength(1);
+    await client.close();
+  } finally {
+    await h.lifecycle.dispose();
+  }
+});
+
+test.each(models)(
+  "voice %s does not send an already result when interrupted during the server check",
+  async (model) => {
+    let holdGet = false;
+    let entered!: () => void;
+    let release!: () => void;
+    let enteredPromise = Promise.resolve();
+    let gatePromise = Promise.resolve();
+    const sdk = threadSdk({
+      get: async ({ threadId }: { threadId: string }) => {
+        if (holdGet) {
+          holdGet = false;
+          entered();
+          await gatePromise;
+        }
+        return makeThreadResponse({ id: threadId, projectId: "p1" });
+      },
+      list: async ({ threadIds }: { threadIds?: string[] } = {}) =>
+        (threadIds ?? []).map((id) =>
+          makeThreadResponse({ id, projectId: "p1" }),
+        ),
+    });
+    const h = await setup(key, sdk);
+    try {
+      const A = (await createMap(h, "map", "A")) as { id: string };
+      const B = (await createMap(h, "other", "B")) as { id: string };
+      const panel = await w4Panel(h, "map");
+      const saved = {
+        ...defaultPreferences,
+        model,
+        mode: "canvas" as const,
+        snapshots: true,
+      };
+      const { client, api } = await w4Open(h, saved, "map", panel);
+      await w4View(client, 1, A.id);
+      api.emit("input_audio_buffer.speech_started");
+      await h.behavior.callRpc("openBoard", {
+        thread: "map",
+        board: B.id,
+        generation: 1,
+        panel,
+      });
+      await w4View(client, 2, B.id);
+      api.emit("input_audio_buffer.speech_started");
+      holdGet = true;
+      enteredPromise = new Promise((resolve) => (entered = resolve));
+      gatePromise = new Promise((resolve) => (release = resolve));
+      w4EmitTool(
+        api,
+        model === models[1],
+        [
+          {
+            name: "canvas",
+            callId: "alreadyDelay",
+            args: {
+              action: "switch",
+              boardId: B.id,
+              targets: [],
+              option: "",
+            },
+          },
+        ],
+        1,
+      );
+      await enteredPromise;
+      api.emit("input_audio_buffer.speech_started");
+      release();
+      const out = await w4OutputsAfter(api, 0, 1);
+      expect(JSON.parse(out[0].output)).toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/interrupted|view changed/i),
+      });
+      expect(w4Commands(client)).toHaveLength(0);
+      expect(await h.behavior.callRpc("boardFor", "map")).toBe(B.id);
+      await client.close();
+    } finally {
+      await h.lifecycle.dispose();
+    }
+  },
+);

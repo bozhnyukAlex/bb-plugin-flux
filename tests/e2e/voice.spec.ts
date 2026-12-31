@@ -50,6 +50,8 @@ async function openFlux(
   for (const method of [
     "voiceSettings",
     "saveVoiceSettings",
+    "voiceCall",
+    "voiceCallEnd",
     "captureQueue",
     "boardFor",
     "boards",

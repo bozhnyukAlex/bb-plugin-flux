@@ -79,6 +79,7 @@ type Options = {
   ink: Ink;
   channel?: CanvasChannel;
   boardId: string;
+  generation: number;
   scene: Scene;
   widgets: ReturnType<typeof useWidgets>;
   camera: ReturnType<typeof useCamera>;
@@ -94,6 +95,7 @@ export function useGuide({
   ink,
   channel,
   boardId,
+  generation,
   scene,
   widgets,
   camera,
@@ -184,6 +186,7 @@ export function useGuide({
         nodes.get(id)?.title ?? ink.visible.find((a) => a.id === id)?.title,
       context: {
         boardId,
+        generation,
         selected: selection ?? null,
         selectedDrawing: ink.panel?.focus ?? null,
         level: level.id ?? null,

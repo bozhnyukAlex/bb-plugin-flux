@@ -50,6 +50,7 @@ type Call = {
   audio?: Awaited<ReturnType<typeof openAudio>>;
   muted: boolean;
   canvas?: CanvasChannel;
+  callToken?: string;
 };
 
 export function useConversation(
@@ -61,6 +62,7 @@ export function useConversation(
   switchBoard?: (
     next: string,
     guard?: BoardSwitchGuard,
+    signal?: AbortSignal,
   ) => Promise<BoardSwitchResult>,
 ) {
   const rpc = useRpc<typeof rpcContract>();
@@ -82,21 +84,32 @@ export function useConversation(
   const [error, setError] = useState("");
   const [started, setStarted] = useState(0);
 
-  const stop = useCallback((message = "") => {
-    const call = current.current;
-    current.current = null;
-    call?.emit?.("ended", { message }, message ? "error" : "info");
-    call?.canvas?.close();
-    setCanvas(undefined);
-    setCommandIds([]);
-    call?.controller.abort();
-    level.current = 0;
-    setMuted(false);
-    setStarted(0);
-    setChoice(undefined);
-    setPhase("off");
-    setError(message);
-  }, []);
+  const stop = useCallback(
+    (message = "") => {
+      const call = current.current;
+      current.current = null;
+      call?.emit?.("ended", { message }, message ? "error" : "info");
+      call?.canvas?.close();
+      setCanvas(undefined);
+      setCommandIds([]);
+      if (call?.callToken && panel)
+        void rpc
+          .call("voiceCallEnd", {
+            thread,
+            panel,
+            call: call.callToken,
+          })
+          .catch(() => {});
+      call?.controller.abort();
+      level.current = 0;
+      setMuted(false);
+      setStarted(0);
+      setChoice(undefined);
+      setPhase("off");
+      setError(message);
+    },
+    [panel, rpc, thread],
+  );
   useEffect(() => {
     if (!visible) {
       stop();
@@ -153,9 +166,10 @@ export function useConversation(
         18000,
       );
 
+      const switchIds = new Set<string>();
       function send(data: FromCanvas) {
         if (ws.readyState !== WebSocket.OPEN) return;
-        if (data.type === "result")
+        if (data.type === "result" && !switchIds.has(data.id))
           call.emit?.("result", {
             id: data.id,
             advanced: data.advanced,
@@ -246,6 +260,18 @@ export function useConversation(
                 }
               });
               if (choice.access) {
+                const callToken = crypto.randomUUID();
+                call.callToken = callToken;
+                const registration = panel
+                  ? rpc
+                      .call("voiceCall", {
+                        thread,
+                        panel,
+                        call: callToken,
+                      })
+                      .catch(() => null)
+                  : Promise.resolve(null);
+                const switchToken = callToken;
                 call.canvas = new CanvasChannel(
                   send,
                   choice.access,
@@ -277,13 +303,18 @@ export function useConversation(
                       }
                     : undefined,
                   call.emit,
-                  async (next, guard) => {
+                  async (next, guard, mapSignal) => {
                     if (!switchBoard)
                       return {
                         ok: false,
                         error: "Map switching is unavailable.",
                       };
-                    return switchBoard(next, guard);
+                    await registration;
+                    return switchBoard(
+                      next,
+                      guard ? { ...guard, call: switchToken } : guard,
+                      mapSignal,
+                    );
                   },
                 );
                 setCanvas(call.canvas);
@@ -292,14 +323,22 @@ export function useConversation(
               setPhase("listening");
               break;
             }
-            case "command":
-              call.emit?.("command", {
-                id: event.id,
-                version: event.version,
-                action: event.command.action,
-              });
+            case "command": {
+              const crossMapSwitch =
+                event.command.action === "switch" &&
+                typeof event.fromBoard === "string" &&
+                typeof event.boardId === "string" &&
+                event.boardId !== event.fromBoard;
+              if (event.command.action === "switch") switchIds.add(event.id);
+              if (!crossMapSwitch)
+                call.emit?.("command", {
+                  id: event.id,
+                  version: event.version,
+                  action: event.command.action,
+                });
               void call.canvas?.dispatch(event);
               break;
+            }
             case "interrupt":
               call.canvas?.interrupt();
               break;

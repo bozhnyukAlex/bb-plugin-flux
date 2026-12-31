@@ -12383,3 +12383,565 @@ test("an interrupted visit and late opening calls do not fixate the next visible
     await host.harness.lifecycle.dispose();
   }
 });
+
+test.each([true, false])(
+  "guarded switch reconciles a lost openBoard reply without repeating the operation (applied = %s)",
+  async (applied) => {
+    let current = "A";
+    let opens = 0;
+    let reserves = 0;
+    let tickets = 0;
+    const stopped = vi.fn(async () => {});
+    hoisted.rpc.call = vi.fn(async (method: string) => {
+      if (method === "boardFor") return current;
+      if (method === "reserveBoardSwitch") {
+        reserves++;
+        return { ticket: ++tickets, generation: 0 };
+      }
+      if (method === "boardState" || method === "confirmPanel") {
+        const cards = ["A", "B"].map((id) => ({
+          id,
+          name: id,
+          archived: false,
+          selected: current === id,
+          generation: 1,
+          lease: 1,
+          createdAt: 0,
+          lastActivity: 0,
+          thumbnail: { nodes: [], links: [] },
+        }));
+        return { board: current, generation: 1, lease: 1, boards: cards };
+      }
+      if (method === "openBoard") {
+        opens++;
+        if (applied) current = "B";
+        throw Error("reply lost");
+      }
+      throw Error("unexpected " + method);
+    });
+    let state: ReturnType<typeof usePanelBoards> | undefined;
+    const stopRef = { current: stopped };
+    const report = () => {};
+    function App() {
+      state = usePanelBoards(
+        "t1",
+        hoisted.rpc as unknown as Parameters<typeof usePanelBoards>[1],
+        report,
+        stopRef,
+      );
+      return createElement("div", null, state.board ?? "");
+    }
+    const view = await mount(createElement(App));
+    await vi.waitFor(() => expect(state?.board).toBe("A"));
+    let result: import("../../src/shared/boards").BoardSwitchResult | undefined;
+    await act(async () => {
+      result = await state!.switchBoardGuarded("B", {
+        id: "voice-1",
+        from: "A",
+        generation: 0,
+        call: "call-1",
+      });
+    });
+    expect(opens).toBe(1);
+    expect(reserves).toBe(1);
+    expect(stopped).toHaveBeenCalledTimes(1);
+    if (applied) {
+      expect(result).toMatchObject({
+        ok: true,
+        board: "B",
+        reconciled: true,
+        generation: 1,
+      });
+      expect(state?.board).toBe("B");
+    } else {
+      expect(result).toMatchObject({
+        ok: false,
+        error: "reply lost",
+      });
+      expect(state?.board).toBe("A");
+    }
+    await view.cleanup();
+  },
+);
+
+test("aborting a voice switch on hide/end revokes it before or after openBoard", async () => {
+  let releaseStop!: () => void;
+  const stopGate = new Promise<void>((resolve) => {
+    releaseStop = resolve;
+  });
+  let stopStarted!: () => void;
+  const stopEntered = new Promise<void>((resolve) => {
+    stopStarted = resolve;
+  });
+  let releaseOpen!: () => void;
+  const openGate = new Promise<void>((resolve) => {
+    releaseOpen = resolve;
+  });
+  let openStarted!: () => void;
+  const openEntered = new Promise<void>((resolve) => {
+    openStarted = resolve;
+  });
+  const methods: string[] = [];
+  hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
+    methods.push(method);
+    if (method === "boardFor") return "A";
+    if (method === "reserveBoardSwitch") return { ticket: 1, generation: 0 };
+    if (method === "boardState" || method === "confirmPanel")
+      return { board: "A", generation: 0, lease: 1, boards: [] };
+    if (method === "openBoard") {
+      openStarted();
+      await openGate;
+      return {
+        id: (input as { board: string }).board,
+        name: "B",
+        archived: false,
+        selected: true,
+        generation: 1,
+        lease: 1,
+        createdAt: 0,
+        lastActivity: 0,
+      };
+    }
+    throw Error("unexpected " + method);
+  });
+  const stopRef = {
+    current: async () => {
+      stopStarted();
+      await stopGate;
+    },
+  };
+  let state: ReturnType<typeof usePanelBoards> | undefined;
+  const report = () => {};
+  function App() {
+    state = usePanelBoards(
+      "t1",
+      hoisted.rpc as unknown as Parameters<typeof usePanelBoards>[1],
+      report,
+      stopRef,
+    );
+    return createElement("div", null, state.board ?? "");
+  }
+  const view = await mount(createElement(App));
+  await vi.waitFor(() => expect(state?.board).toBe("A"));
+  // Hide/end during stopOwn: recording A stops, openBoard is never invoked.
+  const first = new AbortController();
+  let pending!: Promise<import("../../src/shared/boards").BoardSwitchResult>;
+  await act(async () => {
+    pending = state!.switchBoardGuarded(
+      "B",
+      { id: "voice-1", from: "A", generation: 0, call: "call-1" },
+      first.signal,
+    );
+  });
+  await stopEntered;
+  first.abort();
+  releaseStop();
+  const cancelled = await pending;
+  expect(cancelled).toMatchObject({
+    ok: false,
+    error: "Map switch cancelled.",
+  });
+  expect(methods).not.toContain("openBoard");
+  expect(state?.board).toBe("A");
+  // Hide/end after openBoard started: the late reply must not apply B.
+  stopRef.current = async () => {};
+  const second = new AbortController();
+  await act(async () => {
+    pending = state!.switchBoardGuarded(
+      "B",
+      { id: "voice-2", from: "A", generation: 0, call: "call-2" },
+      second.signal,
+    );
+  });
+  await openEntered;
+  second.abort();
+  releaseOpen();
+  const abortedOpen = await pending;
+  expect(abortedOpen).toMatchObject({
+    ok: false,
+    error: "Map switch cancelled.",
+  });
+  expect(state?.board).toBe("A");
+  await view.cleanup();
+});
+
+test("a cross-map switch command and its rejected result stay out of the active A recording", async () => {
+  vi.stubGlobal("WebSocket", FakeSocket);
+  hoisted.preferences = {
+    ...defaultPreferences,
+    model: "gpt-realtime-2.1",
+    mode: "canvas",
+  };
+  const host = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk(),
+  });
+  plugin(host.bb);
+  const rpc = host.harness.behavior.callRpc;
+  try {
+    const A = await createMap(host.harness, "t1", "A");
+    const B = await createMap(host.harness, "t2", "B SECRET_6107");
+    await rpc("openBoard", { thread: "t1", board: A.id });
+    hoisted.rpc.call = vi.fn((method: string, input: unknown) =>
+      rpc(method, input),
+    );
+    let state: ReturnType<typeof usePanelBoards> | undefined;
+    let trace: ReturnType<typeof useTrace> | undefined;
+    let call: ReturnType<typeof useConversation> | undefined;
+    const report = () => {};
+    function App() {
+      const stopRef = useRef<() => Promise<void>>(async () => {});
+      state = usePanelBoards(
+        "t1",
+        hoisted.rpc as unknown as Parameters<typeof usePanelBoards>[1],
+        report,
+        stopRef,
+      );
+      trace = useTrace(
+        "t1",
+        state.board ?? "",
+        report,
+        state.panel,
+        state.switchingRef,
+      );
+      stopRef.current = trace.stopOwn;
+      call = useConversation(
+        true,
+        "t1",
+        state.board ?? "",
+        trace,
+        state.panel,
+        state.switchBoardGuarded,
+      );
+      const canvas = call?.canvas;
+      const current = state?.board;
+      const generation = state?.generation;
+      useEffect(() => {
+        if (!canvas || !current) return;
+        canvas.bind({
+          key: current + ":root",
+          context: { boardId: current, generation, selected: null },
+          details: () => ({}),
+          run: () => ({}),
+          cancelCamera: vi.fn(),
+          pause: vi.fn(),
+          progress: vi.fn(),
+        });
+      }, [canvas, current, generation]);
+      return createElement("div");
+    }
+    const view = await mount(createElement(App));
+    await vi.waitFor(() => expect(state?.board).toBe(A.id));
+    await act(async () => {
+      await trace!.control("start");
+    });
+    await vi.waitFor(() => expect(trace?.recording).toBeDefined());
+    const session = trace!.recording!.session;
+    await act(async () => {
+      void call!.start({
+        model: "gpt-realtime-2.1",
+        voice: "marin",
+        access: "map",
+        work: "memory",
+      });
+    });
+    await vi.waitFor(() => expect(FakeSocket.instances).toHaveLength(1));
+    const socket = FakeSocket.instances[0];
+    await act(async () => {
+      socket.onopen?.();
+    });
+    await act(async () => {
+      socket.onmessage?.({ data: JSON.stringify({ type: "ready" }) });
+    });
+    await vi.waitFor(() =>
+      expect(
+        socket.sent.some((text) => {
+          const message = JSON.parse(text) as { type?: string; text?: string };
+          return (
+            message.type === "view" &&
+            !!message.text &&
+            message.text.includes(A.id)
+          );
+        }),
+      ).toBe(true),
+    );
+    const viewMessage = socket.sent
+      .map((text) => JSON.parse(text) as { type?: string; version?: number })
+      .filter((message) => message.type === "view")
+      .at(-1)!;
+    const version = viewMessage.version!;
+    await act(async () => {
+      socket.onmessage?.({
+        data: JSON.stringify({
+          type: "command",
+          id: "control-a-command",
+          version,
+          boardId: A.id,
+          command: { action: "fit", targets: [], option: "" },
+        }),
+      });
+    });
+    await vi.waitFor(() =>
+      expect(
+        socket.sent.some((text) => {
+          const message = JSON.parse(text) as { type?: string; id?: string };
+          return (
+            message.type === "result" && message.id === "control-a-command"
+          );
+        }),
+      ).toBe(true),
+    );
+    // A rejected cross-map switch must not add command or result events to A.
+    await act(async () => {
+      socket.onmessage?.({
+        data: JSON.stringify({
+          type: "command",
+          id: "rejected-switch-id",
+          version,
+          boardId: B.id,
+          fromBoard: "other-map",
+          fromGeneration: 0,
+          callId: "call-token",
+          command: { action: "switch", targets: [], option: "" },
+        }),
+      });
+    });
+    await vi.waitFor(() =>
+      expect(
+        socket.sent.some((text) => {
+          const message = JSON.parse(text) as { type?: string; id?: string };
+          return (
+            message.type === "result" && message.id === "rejected-switch-id"
+          );
+        }),
+      ).toBe(true),
+    );
+    // A successful switch stops A's recording and still emits no switch events.
+    await act(async () => {
+      socket.onmessage?.({
+        data: JSON.stringify({
+          type: "command",
+          id: "successful-switch-id",
+          version,
+          boardId: B.id,
+          fromBoard: A.id,
+          fromGeneration: 0,
+          callId: "call-token",
+          command: { action: "switch", targets: [], option: "" },
+        }),
+      });
+    });
+    await vi.waitFor(() =>
+      expect(
+        socket.sent.some((text) => {
+          const message = JSON.parse(text) as { type?: string; id?: string };
+          return (
+            message.type === "result" && message.id === "successful-switch-id"
+          );
+        }),
+      ).toBe(true),
+    );
+    await vi.waitFor(() => expect(state?.board).toBe(B.id));
+    await vi.waitFor(() =>
+      expect(
+        socket.sent.some((text) => {
+          const message = JSON.parse(text) as {
+            type?: string;
+            id?: string;
+            text?: string;
+          };
+          return (
+            message.type === "result" &&
+            message.id === "successful-switch-id" &&
+            message.text?.includes('"ok":true')
+          );
+        }),
+      ).toBe(true),
+    );
+    await vi.waitFor(() => expect(trace?.recording).toBeUndefined());
+    const rows = host.bb.storage
+      .database()
+      .prepare("SELECT body FROM trace_events WHERE session=?")
+      .all(session) as { body: string }[];
+    const raw = rows.map((row) => row.body).join("\n");
+    expect(rows.length).toBeGreaterThan(0);
+    expect(raw).toContain("control-a-command");
+    expect(raw).not.toContain("rejected-switch-id");
+    expect(raw).not.toContain("successful-switch-id");
+    expect(raw).not.toContain(B.id);
+    expect(raw).not.toContain("SECRET_6107");
+    await act(async () => {
+      call?.stop();
+    });
+    await view.cleanup();
+  } finally {
+    await host.harness.lifecycle.dispose();
+  }
+});
+
+test("hiding the panel or ending the call during stopOwn revokes an in-flight voice switch", async () => {
+  vi.stubGlobal("WebSocket", FakeSocket);
+  hoisted.preferences = {
+    ...defaultPreferences,
+    model: "gpt-realtime-2.1",
+    mode: "canvas",
+  };
+  let releaseStop!: () => void;
+  const stopGate = new Promise<void>((resolve) => {
+    releaseStop = resolve;
+  });
+  let stopStarted!: () => void;
+  const stopEntered = new Promise<void>((resolve) => {
+    stopStarted = resolve;
+  });
+  let opens = 0;
+  const methods: string[] = [];
+  hoisted.rpc.call = vi.fn(async (method: string) => {
+    methods.push(method);
+    if (method === "boardFor") return "A";
+    if (method === "boardState" || method === "confirmPanel")
+      return {
+        board: "A",
+        generation: 0,
+        lease: 1,
+        boards: [
+          {
+            id: "A",
+            name: "A",
+            archived: false,
+            selected: true,
+            generation: 0,
+            lease: 1,
+            createdAt: 0,
+            lastActivity: 0,
+            thumbnail: { nodes: [], links: [] },
+          },
+        ],
+      };
+    if (method === "reserveBoardSwitch") return { ticket: 1, generation: 0 };
+    if (method === "openBoard") {
+      opens++;
+      return {
+        id: "B",
+        name: "B",
+        archived: false,
+        selected: true,
+        generation: 1,
+        lease: 1,
+        createdAt: 0,
+        lastActivity: 0,
+      };
+    }
+    if (method === "voiceCall" || method === "voiceCallEnd") return null;
+    throw Error("unexpected " + method);
+  });
+  const stopRef = {
+    current: async () => {
+      stopStarted();
+      await stopGate;
+    },
+  };
+  let state: ReturnType<typeof usePanelBoards> | undefined;
+  let call: ReturnType<typeof useConversation> | undefined;
+  const report = () => {};
+  function App({ visible }: { visible: boolean }) {
+    state = usePanelBoards(
+      "t1",
+      hoisted.rpc as unknown as Parameters<typeof usePanelBoards>[1],
+      report,
+      stopRef,
+    );
+    call = useConversation(
+      visible,
+      "t1",
+      state.board ?? "",
+      {
+        emit: undefined,
+        recording: undefined,
+      } as unknown as import("../../src/app/trace/use-trace").Trace,
+      state.panel,
+      state.switchBoardGuarded,
+    );
+    const canvas = call?.canvas;
+    const current = state?.board;
+    const generation = state?.generation;
+    useEffect(() => {
+      if (!canvas || !current) return;
+      canvas.bind({
+        key: current + ":root",
+        context: { boardId: current, generation, selected: null },
+        details: () => ({}),
+        run: () => ({}),
+        cancelCamera: vi.fn(),
+        pause: vi.fn(),
+        progress: vi.fn(),
+      });
+    }, [canvas, current, generation]);
+    return createElement("div");
+  }
+  const view = await mount(createElement(App, { visible: true }));
+  await vi.waitFor(() => expect(state?.board).toBe("A"));
+  await act(async () => {
+    void call!.start({
+      model: "gpt-realtime-2.1",
+      voice: "marin",
+      access: "map",
+      work: "memory",
+    });
+  });
+  await vi.waitFor(() => expect(FakeSocket.instances).toHaveLength(1));
+  const socket = FakeSocket.instances[0];
+  await act(async () => {
+    socket.onopen?.();
+  });
+  await act(async () => {
+    socket.onmessage?.({ data: JSON.stringify({ type: "ready" }) });
+  });
+  await vi.waitFor(() =>
+    expect(
+      socket.sent.some((text) => {
+        const message = JSON.parse(text) as { type?: string; text?: string };
+        return (
+          message.type === "view" &&
+          !!message.text &&
+          message.text.includes('"boardId":"A"')
+        );
+      }),
+    ).toBe(true),
+  );
+  const version = socket.sent
+    .map((text) => JSON.parse(text) as { type?: string; version?: number })
+    .filter((message) => message.type === "view")
+    .at(-1)!.version!;
+  await act(async () => {
+    socket.onmessage?.({
+      data: JSON.stringify({
+        type: "command",
+        id: "voice-hide",
+        version,
+        boardId: "B",
+        fromBoard: "A",
+        fromGeneration: 0,
+        callId: "call-token",
+        command: { action: "switch", targets: [], option: "" },
+      }),
+    });
+  });
+  await stopEntered;
+  // Hiding the tab stops the call; the switch must not open B after stopOwn.
+  await view.rerender(createElement(App, { visible: false }));
+  releaseStop();
+  await vi.waitFor(() => expect(call?.phase).toBe("off"));
+  expect(opens).toBe(0);
+  expect(methods).toContain("reserveBoardSwitch");
+  expect(methods).not.toContain("openBoard");
+  expect(state?.board).toBe("A");
+  expect(
+    socket.sent.some((text) => {
+      const message = JSON.parse(text) as { type?: string; id?: string };
+      return message.type === "result" && message.id === "voice-hide";
+    }),
+  ).toBe(false);
+  await view.cleanup();
+});

@@ -1170,75 +1170,87 @@ test.each([true, false])(
   },
 );
 
-test("map switch waits for the ready target view and rejects duplicate or stale commands", async () => {
+test("map switch waits for an operation-bound ready view and cancels on failure, supersede or close", async () => {
   const sent: FromCanvas[] = [];
   const events: string[] = [];
   const calls: {
     board: string;
-    guard: { id: string; from: string; generation: number };
+    guard: { id: string; from: string; generation: number; call: string };
+    signal?: AbortSignal;
   }[] = [];
-  let outcome: Promise<{
+  let outcome: (
+    board: string,
+    signal?: AbortSignal,
+  ) => Promise<{
     ok: boolean;
     error?: string;
     archived?: boolean;
     name?: string;
     generation?: number;
-  }> = Promise.resolve({ ok: true, archived: true, name: "B", generation: 1 });
+  }> = async () => ({
+    ok: true,
+    archived: true,
+    name: "B",
+    generation: 1,
+  });
   const channel = new CanvasChannel(
     (message) => sent.push(message),
     "map",
     vi.fn(),
     undefined,
     (name) => events.push(name),
-    async (board, guard) => {
-      calls.push({ board, guard });
-      return outcome;
+    async (board, guard, signal) => {
+      calls.push({ board, guard, signal });
+      return outcome(board, signal);
     },
   );
-  const view = (boardId: string, extra: object = {}) => ({
-    key: boardId + ":root",
-    context: { boardId, sceneRevision: 2, ...extra },
+  const view = (boardId: string, extra: object = {}, generation = 0) => ({
+    key: boardId + ":root:" + generation,
+    context: { boardId, sceneRevision: 2, generation, ...extra },
     details: () => ({}),
     run: () => ({}),
     cancelCamera: vi.fn(),
     pause: vi.fn(),
     progress: vi.fn(),
   });
-  channel.bind(view("A"));
-  const switching = channel.dispatch({
-    type: "command",
-    id: "switch-1",
+  const results = () =>
+    sent.filter(
+      (message): message is Extract<FromCanvas, { type: "result" }> =>
+        message.type === "result",
+    );
+  const switchRequest = (
+    id: string,
+    boardId: string,
+    fromBoard: string,
+    fromGeneration: number,
+    callId = "call-1",
+  ) => ({
+    type: "command" as const,
+    id,
     version: 1,
-    boardId: "B",
-    fromBoard: "A",
-    fromGeneration: 0,
-    command: { action: "switch", targets: [], option: "" },
+    boardId,
+    fromBoard,
+    fromGeneration,
+    callId,
+    command: { action: "switch" as const, targets: [], option: "" },
   });
+  channel.bind(view("A", {}, 0));
+  const switching = channel.dispatch(switchRequest("switch-1", "B", "A", 0));
   await Promise.resolve();
   expect(calls).toEqual([
-    { board: "B", guard: { id: "switch-1", from: "A", generation: 0 } },
+    {
+      board: "B",
+      guard: { id: "switch-1", from: "A", generation: 0, call: "call-1" },
+      signal: calls[0].signal,
+    },
   ]);
   // Loading placeholder for the new map is not readiness yet.
-  channel.bind({
-    key: "B:unavailable",
-    context: { available: false, boardId: "B" },
-    details: () => ({}),
-    run: () => {
-      throw Error("Map unavailable.");
-    },
-    cancelCamera: vi.fn(),
-    pause: vi.fn(),
-    progress: vi.fn(),
-  });
+  channel.bind(view("B", { available: false }, 1));
   await Promise.resolve();
-  expect(sent.filter((m) => m.type === "result")).toHaveLength(0);
-  channel.bind(view("B", { sceneRevision: 7, selected: "node" }));
+  expect(results()).toHaveLength(0);
+  channel.bind(view("B", { sceneRevision: 7, selected: "node" }, 1));
   await switching;
-  const result = sent.find((m) => m.type === "result");
-  expect(result).toMatchObject({ type: "result", id: "switch-1" });
-  expect(
-    JSON.parse(result!.type === "result" ? result!.text : "{}"),
-  ).toMatchObject({
+  expect(JSON.parse(results()[0].text)).toMatchObject({
     ok: true,
     boardId: "B",
     ready: true,
@@ -1248,53 +1260,126 @@ test("map switch waits for the ready target view and rejects duplicate or stale 
     rev: 7,
     selected: "node",
   });
-  // The command id rejects a duplicate without touching the switcher again.
-  await channel.dispatch({
-    type: "command",
-    id: "switch-1",
-    version: 2,
-    boardId: "B",
-    fromBoard: "A",
-    fromGeneration: 0,
-    command: { action: "switch", targets: [], option: "" },
-  });
+  // Duplicate command IDs are ignored without trace events or switcher calls.
+  await channel.dispatch(switchRequest("switch-1", "B", "A", 0));
   expect(calls).toHaveLength(1);
-  expect(events).toContain("ignored");
+  expect(events).not.toContain("ignored");
   // A switch from another source view is stale, as is a failed outcome.
-  const count = sent.length;
-  await channel.dispatch({
-    type: "command",
-    id: "switch-2",
-    version: 2,
-    boardId: "C",
-    fromBoard: "A",
-    fromGeneration: 0,
-    command: { action: "switch", targets: [], option: "" },
-  });
+  const count = results().length;
+  await channel.dispatch(switchRequest("switch-2", "C", "A", 0));
   expect(calls).toHaveLength(1);
-  expect(
-    JSON.parse((sent.at(-1) as Extract<FromCanvas, { type: "result" }>).text),
-  ).toMatchObject({ ok: false, error: expect.stringMatching(/view changed/) });
-  expect(sent.length).toBe(count + 1);
-  outcome = Promise.resolve({ ok: false, error: "Map unavailable." });
-  await channel.dispatch({
-    type: "command",
-    id: "switch-3",
-    version: 2,
-    boardId: "C",
-    fromBoard: "B",
-    fromGeneration: 1,
-    command: { action: "switch", targets: [], option: "" },
+  expect(JSON.parse(results().at(-1)!.text)).toMatchObject({
+    ok: false,
+    error: expect.stringMatching(/view changed/),
   });
+  expect(results().length).toBe(count + 1);
+  outcome = async () => ({ ok: false, error: "Map unavailable." });
+  await channel.dispatch(switchRequest("switch-3", "C", "B", 1, "call-2"));
   expect(calls).toHaveLength(2);
-  expect(
-    JSON.parse((sent.at(-1) as Extract<FromCanvas, { type: "result" }>).text),
-  ).toMatchObject({ ok: false, error: "Map unavailable." });
+  expect(JSON.parse(results().at(-1)!.text)).toMatchObject({
+    ok: false,
+    error: "Map unavailable.",
+  });
+  outcome = async () => {
+    throw Error("switcher failed");
+  };
+  await channel.dispatch(switchRequest("switch-throw", "C", "B", 1, "call-2"));
+  expect(JSON.parse(results().at(-1)!.text)).toMatchObject({
+    ok: false,
+    error: "switcher failed",
+  });
+  // A failed place after commit settles the wait and aborts the operation even
+  // while the switcher promise is still pending.
+  let releaseOutcome!: (value: { ok: boolean }) => void;
+  outcome = () =>
+    new Promise((resolve) => {
+      releaseOutcome = resolve;
+    });
+  const failed = channel.dispatch(
+    switchRequest("switch-failed", "C", "B", 1, "call-3"),
+  );
+  await Promise.resolve();
+  channel.bind(view("C", { available: false, failed: true }, 2));
+  await failed;
+  expect(JSON.parse(results().at(-1)!.text)).toMatchObject({
+    ok: false,
+    error: expect.stringMatching(/map is unavailable/i),
+  });
+  expect(calls.at(-1)!.signal?.aborted).toBe(true);
+  releaseOutcome({ ok: true });
+  await Promise.resolve();
+  // Returning to A during B loading rejects the old operation; a later
+  // independent B open must not confirm it.
+  channel.bind(view("A", {}, 0));
+  const beforeReturn = results().length;
+  const returning = channel.dispatch(
+    switchRequest("switch-return", "B", "A", 0, "call-4"),
+  );
+  await Promise.resolve();
+  channel.bind(view("B", { available: false }, 1));
+  channel.bind(view("A", {}, 3));
+  await returning;
+  expect(JSON.parse(results().at(-1)!.text)).toMatchObject({
+    ok: false,
+    error: expect.stringMatching(/interrupted/i),
+  });
+  const afterReturn = results().length;
+  expect(afterReturn).toBe(beforeReturn + 1);
+  channel.bind(view("B", {}, 1));
+  await Promise.resolve();
+  expect(results().length).toBe(afterReturn);
+  releaseOutcome({ ok: true });
+  // A second command supersedes the first and finishes the first request.
+  let releaseFirst!: (value: { ok: boolean }) => void;
+  outcome = (board) =>
+    board === "B"
+      ? new Promise((resolve) => {
+          releaseFirst = resolve;
+        })
+      : Promise.resolve({ ok: true, archived: false, name: "C" });
+  channel.bind(view("A", {}, 0));
+  const first = channel.dispatch(
+    switchRequest("switch-old", "B", "A", 0, "call-5"),
+  );
+  await Promise.resolve();
+  const second = channel.dispatch(
+    switchRequest("switch-new", "C", "A", 0, "call-6"),
+  );
+  await Promise.resolve();
+  channel.bind(view("C", {}, 1));
+  await first;
+  await second;
+  expect(JSON.parse(results().at(-2)!.text)).toMatchObject({
+    ok: false,
+    error: expect.stringMatching(/superseded/i),
+  });
+  expect(JSON.parse(results().at(-1)!.text)).toMatchObject({
+    ok: true,
+    boardId: "C",
+  });
+  expect(calls.at(-2)!.signal?.aborted).toBe(true);
+  releaseFirst({ ok: true });
+  // Closing the channel settles a pending wait and aborts its signal.
+  channel.bind(view("A", {}, 0));
+  outcome = () =>
+    new Promise((resolve) => {
+      releaseFirst = resolve;
+    });
+  const closing = channel.dispatch(
+    switchRequest("switch-close", "B", "A", 0, "call-7"),
+  );
+  await Promise.resolve();
+  const closedCount = results().length;
   channel.close();
+  await closing;
+  expect(results().length).toBe(closedCount);
+  expect(calls.at(-1)!.signal?.aborted).toBe(true);
+  releaseFirst({ ok: true });
+  await Promise.resolve();
 });
 
 test.each([true, false])(
-  "bridge switch uses the utterance generation and refuses a late B view (Live = %s)",
+  "bridge switch uses the utterance generation, survives invalidate and refuses a late view (Live = %s)",
   async (live) => {
     const send = vi.fn();
     const write = vi.fn();
@@ -1324,42 +1409,54 @@ test.each([true, false])(
       undefined,
       "panel-1",
       () => binding,
+      "call-1",
     );
     let turn = 0;
-    const event = (type: string, fields: object = {}) => {
+    const event = (type: string, fields: object = {}, delegation = "d") => {
       const e = { type, ...fields };
       if (live)
         bridge.event({
           type: "response.event",
-          delegation_id: "d" + turn,
+          delegation_id: delegation,
           event: e,
         });
       else bridge.event({ ...e, response_id: "r" + turn });
     };
-    const call = (callId: string) =>
-      event("response.output_item.done", {
-        item: {
-          type: "function_call",
-          name: "canvas",
-          call_id: callId,
-          arguments: JSON.stringify({
-            action: "switch",
-            boardId: "B",
-            targets: [],
-            option: "",
-          }),
+    const call = (callId: string, delegation = "d") =>
+      event(
+        "response.output_item.done",
+        {
+          item: {
+            type: "function_call",
+            name: "canvas",
+            call_id: callId,
+            arguments: JSON.stringify({
+              action: "switch",
+              boardId: "B",
+              targets: [],
+              option: "",
+            }),
+          },
         },
-      });
-    const complete = () =>
-      event(live ? "response.completed" : "response.done", {
-        response: { id: "r" + turn, status: "completed" },
-      });
+        delegation,
+      );
+    const complete = (delegation = "d") =>
+      event(
+        live ? "response.completed" : "response.done",
+        { response: { id: "r" + turn, status: "completed" } },
+        delegation,
+      );
     bridge.view(1, JSON.stringify({ boardId: "A", sceneRevision: 1 }));
     bridge.event({ type: "input_audio_buffer.speech_started" });
+    if (live)
+      bridge.event({
+        type: "session.delegation.created",
+        delegation: { id: "delegation" },
+      });
     turn = 1;
-    event("response.created", { response: { id: "r1" } });
-    call("switch");
-    complete();
+    event("response.created", { response: { id: "r1" } }, "delegation");
+    call("switch", "delegation");
+    complete("delegation");
     await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
     expect(checks).toEqual([
       {
@@ -1368,6 +1465,8 @@ test.each([true, false])(
         generation: 0,
         panel: "panel-1",
         viewBoard: "A",
+        viewReady: true,
+        call: "call-1",
       },
     ]);
     expect(send.mock.calls[0][0]).toMatchObject({
@@ -1376,8 +1475,11 @@ test.each([true, false])(
       version: 1,
       fromBoard: "A",
       fromGeneration: 0,
+      callId: "call-1",
       command: { action: "switch", targets: [], option: "" },
     });
+    binding = 1;
+    bridge.view(2, JSON.stringify({ boardId: "B", sceneRevision: 1 }));
     bridge.result(
       send.mock.calls[0][0].id,
       JSON.stringify({ ok: true, boardId: "B", ready: true }),
@@ -1388,21 +1490,139 @@ test.each([true, false])(
       type: "response.create",
     });
 
-    // A delayed command from the old utterance cannot switch after A -> C -> A.
+    // A delayed command from the old utterance cannot switch after A -> C -> A,
+    // even when an empty invalidate view arrives before the response.
     turn = 2;
-    event("response.created", { response: { id: "r2" } });
-    binding = 1;
-    bridge.view(2, JSON.stringify({ boardId: "C", sceneRevision: 1 }));
     binding = 2;
-    bridge.view(3, JSON.stringify({ boardId: "A", sceneRevision: 1 }));
-    call("late");
-    complete();
+    bridge.view(3, JSON.stringify({ boardId: "C", sceneRevision: 1 }));
+    binding = 3;
+    bridge.view(4, JSON.stringify({ boardId: "A", sceneRevision: 1 }));
+    bridge.view(5, "");
+    event("response.created", { response: { id: "r2" } }, "delegation");
+    call("late", "delegation");
+    complete("delegation");
     await vi.waitFor(() =>
-      expect(JSON.stringify(write.mock.calls)).toContain(
-        "The view changed. Switch again from the current map.",
+      expect(JSON.stringify(write.mock.calls)).toMatch(
+        /view changed|interrupted/i,
       ),
     );
     expect(send).toHaveBeenCalledOnce();
+
+    // A new utterance on the current A generation can switch.
+    bridge.event({ type: "input_audio_buffer.speech_started" });
+    if (live)
+      bridge.event({
+        type: "session.delegation.created",
+        delegation: { id: "new-delegation" },
+      });
+    turn = 3;
+    event("response.created", { response: { id: "r3" } }, "new-delegation");
+    call("switch-again", "new-delegation");
+    complete("new-delegation");
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    expect(checks[1]).toMatchObject({
+      boardId: "B",
+      source: "A",
+      generation: 3,
+      call: "call-1",
+    });
     bridge.close();
+  },
+);
+
+test.each([true, false])(
+  "bridge switch rechecks interruption after the server check including already (Live = %s)",
+  async (live) => {
+    for (const already of [false, true]) {
+      const send = vi.fn();
+      const write = vi.fn();
+      let release!: (value: object) => void;
+      let checking!: () => void;
+      const entered = new Promise<void>((resolve) => (checking = resolve));
+      const saved = {
+        list: vi.fn(),
+        canvas: vi.fn(),
+        change: vi.fn(),
+        memory: vi.fn(),
+        tasks: vi.fn(),
+        switchMap: vi.fn(
+          () =>
+            new Promise<{
+              ok: boolean;
+              already?: boolean;
+              board?: string;
+              name?: string;
+            }>((resolve) => {
+              checking();
+              release = (value) => resolve(value as { ok: boolean });
+            }),
+        ),
+      };
+      const bridge = canvasBridge(
+        live,
+        "map",
+        send,
+        write,
+        "memory",
+        true,
+        undefined,
+        undefined,
+        saved,
+        undefined,
+        "panel-1",
+        () => 0,
+        "call-1",
+      );
+      const event = (type: string, fields: object = {}) => {
+        const e = { type, ...fields };
+        if (live)
+          bridge.event({
+            type: "response.event",
+            delegation_id: "d",
+            event: e,
+          });
+        else bridge.event({ ...e, response_id: "r" });
+      };
+      bridge.view(1, JSON.stringify({ boardId: "A", sceneRevision: 1 }));
+      bridge.event({ type: "input_audio_buffer.speech_started" });
+      if (live)
+        bridge.event({
+          type: "session.delegation.created",
+          delegation: { id: "d" },
+        });
+      event("response.created", { response: { id: "r" } });
+      event("response.output_item.done", {
+        item: {
+          type: "function_call",
+          name: "canvas",
+          call_id: "c",
+          arguments: JSON.stringify({
+            action: "switch",
+            boardId: "B",
+            targets: [],
+            option: "",
+          }),
+        },
+      });
+      event(live ? "response.completed" : "response.done", {
+        response: { id: "r", status: "completed" },
+      });
+      await entered;
+      bridge.event({ type: "input_audio_buffer.speech_started" });
+      release({
+        ok: true,
+        already,
+        board: "B",
+        name: "B",
+      });
+      await vi.waitFor(() =>
+        expect(JSON.stringify(write.mock.calls)).toMatch(
+          /Interrupted|View changed/,
+        ),
+      );
+      expect(send).not.toHaveBeenCalled();
+      expect(JSON.stringify(write.mock.calls)).not.toContain('"already":true');
+      bridge.close();
+    }
   },
 );

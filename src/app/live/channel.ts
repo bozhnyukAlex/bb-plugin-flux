@@ -53,14 +53,24 @@ export class CanvasChannel {
   private quiet = 0;
   private speaking = false;
   private seen = new Set<string>();
+  private switchIds = new Set<string>();
   private pointing?: Pointer;
   private referenced?: Pointer;
-  private switchWait?: {
-    target: string;
-    source: string;
-    resolve: (context: Record<string, unknown>) => void;
-    reject: (error: Error) => void;
-  };
+  private switchWaits = new Map<
+    string,
+    {
+      target: string;
+      source: string;
+      sourceGeneration: number;
+      expectedGeneration: number;
+      controller: AbortController;
+      settle: (
+        result:
+          | { ok: true; context: Record<string, unknown> }
+          | { ok: false; error: string },
+      ) => void;
+    }
+  >();
 
   constructor(
     private send: (frame: FromCanvas) => void,
@@ -74,6 +84,7 @@ export class CanvasChannel {
     private mapSwitch?: (
       board: string,
       guard: BoardSwitchGuard,
+      signal?: AbortSignal,
     ) => Promise<BoardSwitchResult>,
   ) {}
 
@@ -177,20 +188,56 @@ export class CanvasChannel {
       clearTimeout(this.timer);
       this.timer = setTimeout(() => this.publish(false), 180);
     }
-    const waiting = this.switchWait;
-    if (
-      waiting &&
-      typeof nextBoard === "string" &&
-      view.context.available !== false
-    ) {
+    const ready = view.context.available !== false;
+    const failed = view.context.failed === true;
+    const contextGeneration =
+      typeof view.context.generation === "number"
+        ? view.context.generation
+        : undefined;
+    for (const [operation, waiting] of this.switchWaits) {
+      if (typeof nextBoard !== "string") continue;
+      if (!ready) {
+        if (nextBoard === waiting.target && failed) {
+          this.switchWaits.delete(operation);
+          waiting.controller.abort();
+          waiting.settle({
+            ok: false,
+            error: "Map switch failed. The map is unavailable.",
+          });
+        }
+        continue;
+      }
       if (nextBoard === waiting.target) {
-        this.switchWait = undefined;
-        waiting.resolve(view.context);
-      } else if (nextBoard !== waiting.source) {
-        this.switchWait = undefined;
-        waiting.reject(
-          Error("Map switch interrupted. Check the current view."),
-        );
+        if (
+          contextGeneration === undefined ||
+          contextGeneration === waiting.expectedGeneration
+        ) {
+          this.switchWaits.delete(operation);
+          waiting.settle({ ok: true, context: view.context });
+        } else if (contextGeneration !== waiting.sourceGeneration) {
+          this.switchWaits.delete(operation);
+          waiting.controller.abort();
+          waiting.settle({
+            ok: false,
+            error: "Map switch interrupted. Check the current view.",
+          });
+        }
+      } else if (
+        nextBoard === waiting.source &&
+        contextGeneration === waiting.expectedGeneration
+      ) {
+        // A transient render of the previous map with the new generation is
+        // not a return to the old view.
+      } else if (
+        contextGeneration === undefined ||
+        contextGeneration !== waiting.sourceGeneration
+      ) {
+        this.switchWaits.delete(operation);
+        waiting.controller.abort();
+        waiting.settle({
+          ok: false,
+          error: "Map switch interrupted. Check the current view.",
+        });
       }
     }
   }
@@ -294,58 +341,142 @@ export class CanvasChannel {
         level: this.view.context.level ?? null,
       });
     if (!this.mapSwitch) throw Error("Map switching is unavailable.");
-    const waiting = new Promise<Record<string, unknown>>((resolve, reject) => {
-      this.switchWait = {
-        target: boardId,
-        source: viewBoard,
-        resolve,
-        reject,
-      };
-    });
-    let outcome: BoardSwitchResult;
-    try {
-      outcome = await this.mapSwitch(boardId, {
-        id,
-        from,
-        generation: request.fromGeneration ?? 0,
+    for (const [previous, wait] of this.switchWaits) {
+      this.switchWaits.delete(previous);
+      wait.controller.abort();
+      wait.settle({
+        ok: false,
+        error: "Map switch superseded by a newer command.",
       });
-    } catch (error) {
-      if (this.switchWait?.target === boardId) this.switchWait = undefined;
-      throw error;
     }
+    const controller = new AbortController();
+    const sourceGeneration = request.fromGeneration ?? 0;
+    let settleWait:
+      | ((
+          result:
+            | { ok: true; context: Record<string, unknown> }
+            | { ok: false; error: string },
+        ) => void)
+      | undefined;
+    const waiting = new Promise<
+      | { kind: "ready"; context: Record<string, unknown> }
+      | { kind: "error"; error: string }
+    >((resolve) => {
+      settleWait = (result) =>
+        resolve(
+          result.ok
+            ? { kind: "ready", context: result.context }
+            : { kind: "error", error: result.error },
+        );
+    });
+    this.switchWaits.set(id, {
+      target: boardId,
+      source: viewBoard,
+      sourceGeneration,
+      expectedGeneration: sourceGeneration + 1,
+      controller,
+      settle: settleWait!,
+    });
+    const cleanup = () => {
+      const current = this.switchWaits.get(id);
+      if (current) {
+        this.switchWaits.delete(id);
+        current.controller.abort();
+      }
+    };
+    const outcomeTask = Promise.resolve()
+      .then(() =>
+        this.mapSwitch!(
+          boardId,
+          {
+            id,
+            from,
+            generation: sourceGeneration,
+            call: request.callId ?? "",
+          },
+          controller.signal,
+        ),
+      )
+      .then(
+        (outcome) => ({ kind: "outcome" as const, outcome }),
+        (error: unknown) => ({
+          kind: "error" as const,
+          error: error instanceof Error ? error.message : "Map switch failed.",
+        }),
+      );
+    const first = await Promise.race([outcomeTask, waiting]);
+    if (first.kind === "error") {
+      cleanup();
+      return JSON.stringify({ ok: false, error: first.error });
+    }
+    if (first.kind === "ready") {
+      const settled = await outcomeTask;
+      if (settled.kind === "error")
+        return JSON.stringify({ ok: false, error: settled.error });
+      if (!settled.outcome.ok) {
+        cleanup();
+        return JSON.stringify({
+          ok: false,
+          error: settled.outcome.error ?? "Map switch failed.",
+        });
+      }
+      return JSON.stringify({
+        ok: true,
+        boardId,
+        ready: true,
+        archived: settled.outcome.archived,
+        name: settled.outcome.name,
+        generation:
+          typeof first.context.generation === "number"
+            ? first.context.generation
+            : settled.outcome.generation,
+        rev: first.context.sceneRevision,
+        selected: first.context.selected ?? null,
+        level: first.context.level ?? null,
+      });
+    }
+    const outcome = first.outcome;
     if (!outcome.ok) {
-      if (this.switchWait?.target === boardId) this.switchWait = undefined;
+      cleanup();
       return JSON.stringify({
         ok: false,
         error: outcome.error ?? "Map switch failed.",
       });
     }
-    const context = await waiting;
+    const next = await waiting;
+    cleanup();
+    if (next.kind === "error")
+      return JSON.stringify({ ok: false, error: next.error });
     return JSON.stringify({
       ok: true,
       boardId,
       ready: true,
       archived: outcome.archived,
       name: outcome.name,
-      generation: outcome.generation,
-      rev: context.sceneRevision,
-      selected: context.selected ?? null,
-      level: context.level ?? null,
+      generation:
+        typeof next.context.generation === "number"
+          ? next.context.generation
+          : outcome.generation,
+      rev: next.context.sceneRevision,
+      selected: next.context.selected ?? null,
+      level: next.context.level ?? null,
     });
   }
 
   async dispatch(request: CanvasRequest) {
     const { id, version, boardId, rev, command } = request;
     if (this.closed || this.seen.has(id)) {
-      this.emit?.(
-        "ignored",
-        { id, reason: this.closed ? "closed" : "duplicate" },
-        "warning",
-      );
+      if (!this.switchIds.has(id))
+        this.emit?.(
+          "ignored",
+          { id, reason: this.closed ? "closed" : "duplicate" },
+          "warning",
+        );
       return;
     }
     this.seen.add(id);
     if (command.action === "switch") {
+      this.switchIds.add(id);
       let text: string;
       try {
         text = await this.switchMap(request, boardId);
@@ -500,9 +631,11 @@ export class CanvasChannel {
     this.closed = true;
     this.finishCommit(false);
     clearTimeout(this.timer);
-    const waiting = this.switchWait;
-    this.switchWait = undefined;
-    waiting?.reject(Error("Disconnected."));
+    for (const waiting of this.switchWaits.values()) {
+      waiting.controller.abort();
+      waiting.settle({ ok: false, error: "Disconnected." });
+    }
+    this.switchWaits.clear();
     this.view?.cancelCamera();
     this.view = undefined;
   }

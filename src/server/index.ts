@@ -42,6 +42,22 @@ export const rpcContract = defineRpcContract({
   ...workContract,
   ...traceContract,
   ...captureContract,
+  voiceCall: {
+    input: z.strictObject({
+      thread,
+      panel: z.uuid(),
+      call: z.uuid(),
+    }),
+    output: z.null(),
+  },
+  voiceCallEnd: {
+    input: z.strictObject({
+      thread,
+      panel: z.uuid(),
+      call: z.uuid(),
+    }),
+    output: z.null(),
+  },
   voiceSettings: {
     input: z.null(),
     output: z.strictObject({
@@ -153,6 +169,8 @@ export default function plugin(
       generation: number;
       panel?: string;
       viewBoard?: string;
+      viewReady?: boolean;
+      call?: string;
     }) {
       return boards.switchCheck(
         thread,
@@ -161,7 +179,20 @@ export default function plugin(
         input.generation,
         input.panel,
         input.viewBoard,
+        input.viewReady,
+        input.call,
       );
+    },
+    async switchStatus(input: {
+      id: string;
+      boardId: string;
+      panel?: string;
+      call?: string;
+    }) {
+      return boards.switchStatus(thread, input);
+    },
+    switchLive(input: { panel?: string; call?: string }) {
+      return boards.voiceCallLive(thread, input.panel, input.call);
     },
     async list() {
       return { boards: await boards.listProject(project, thread) };
@@ -276,6 +307,11 @@ export default function plugin(
     trace.writer,
     savedFactory,
     (thread, board) => boards.view(thread, board),
+    {
+      open: (thread, panel) =>
+        boards.registerVoiceCall(thread, panel, randomUUID()),
+      close: (thread, panel) => boards.releasePanelVoiceCalls(thread, panel),
+    },
   );
 
   function write(
@@ -397,6 +433,33 @@ export default function plugin(
     ...trace.rpc,
     ...work.rpc,
     ...voice,
+    voiceCall: async ({
+      thread: caller,
+      panel,
+      call,
+    }: {
+      thread: string;
+      panel: string;
+      call: string;
+    }) => {
+      await boards.project(caller);
+      if (!boards.panelLive(caller, panel))
+        throw Error("The visible Flux panel is unavailable.");
+      boards.registerVoiceCall(caller, panel, call);
+      return null;
+    },
+    voiceCallEnd: async ({
+      thread: caller,
+      panel,
+      call,
+    }: {
+      thread: string;
+      panel: string;
+      call: string;
+    }) => {
+      boards.releaseVoiceCall(caller, panel, call);
+      return null;
+    },
     library,
     saveTemplate: async (entry) => {
       if (Buffer.byteLength(JSON.stringify(entry)) > 256 * 1024)

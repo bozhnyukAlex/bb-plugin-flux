@@ -51,6 +51,7 @@ export const boardSwitchGuard = z.strictObject({
   id: z.string().min(1).max(128),
   from: thread,
   generation: z.number().int().nonnegative(),
+  call: z.string().min(1).max(128),
 });
 export type BoardSwitchGuard = z.infer<typeof boardSwitchGuard>;
 export type BoardSwitchResult = {
@@ -58,6 +59,7 @@ export type BoardSwitchResult = {
   board?: string;
   error?: string;
   already?: boolean;
+  reconciled?: boolean;
   archived?: boolean;
   name?: string;
   generation?: number;

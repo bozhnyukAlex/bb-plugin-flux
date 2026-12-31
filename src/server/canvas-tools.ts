@@ -178,10 +178,16 @@ type Event = {
   item?: Item;
   event?: Event;
 };
+type Utterance = { board?: string; binding?: number; version: number };
+type Delegation = {
+  version: number;
+  utterance: Utterance;
+  switched?: { board?: string; generation?: number };
+};
 type Turn = {
   response: string;
   version: number;
-  utterance?: { board?: string; binding?: number; version: number };
+  utterance?: Utterance;
   calls: Item[];
   started: number;
   interrupted: boolean;
@@ -212,7 +218,23 @@ export type SavedTools = {
     generation: number;
     panel?: string;
     viewBoard?: string;
+    viewReady?: boolean;
+    call?: string;
   }): Promise<BoardSwitchResult>;
+  switchStatus?(input: {
+    id: string;
+    boardId: string;
+    panel?: string;
+    call?: string;
+  }): Promise<{
+    status: "unknown" | "reserved" | "applied" | "failed";
+    board?: string;
+    generation?: number;
+    archived?: boolean;
+    name?: string;
+    error?: string;
+  }>;
+  switchLive?(input: { panel?: string; call?: string }): boolean;
   list(): Promise<object>;
   canvas(
     boardId: string,
@@ -242,14 +264,20 @@ export function canvasBridge(
   recordingBoard?: string,
   panel?: string,
   mapGeneration?: (board: string) => number | undefined,
+  voiceCall?: string,
 ) {
   let version = 0;
   let ordinal = 0;
   let closed = false;
   let panelBoard: string | undefined;
   let panelBinding: number | undefined;
-  let utterance:
-    { board?: string; binding?: number; version: number } | undefined;
+  let panelReady = false;
+  let utterance: Utterance | undefined;
+  const currentUtterance = (): Utterance => ({
+    board: panelBoard,
+    binding: panelBinding,
+    version,
+  });
   const owns = (board?: string) =>
     recordingBoard === undefined || board === recordingBoard;
   const callBoards = new Map<string, string | undefined>();
@@ -275,13 +303,20 @@ export function canvasBridge(
   const boundaries = new Set<string>();
   // A Live delegation may start several backend responses. An interruption
   // must invalidate the entire request, including continuations still to come.
-  const delegations = new Map<string, number>();
+  const delegations = new Map<string, Delegation>();
   const pending = new Map<
     string,
     {
       snapshot: boolean;
       review: boolean;
       finish: (text: string, image?: string, advanced?: number) => void;
+      switch?: {
+        id: string;
+        target: string;
+        source: string;
+        generation: number;
+        resolving?: boolean;
+      };
     }
   >();
   const item = (item: object) =>
@@ -456,7 +491,13 @@ export function canvasBridge(
           advanced === version &&
           version === turn.version + 1
         ) {
-          delegations.set(turn.delegation, version);
+          const delegation = delegations.get(turn.delegation);
+          if (delegation) delegation.version = version;
+          else
+            delegations.set(turn.delegation, {
+              version,
+              utterance: turn.utterance ?? currentUtterance(),
+            });
           if (!parallel) turn.version = version;
         }
         // The provider receives outputs in request order. Capture actual panel
@@ -612,51 +653,91 @@ export function canvasBridge(
       id: randomUUID(),
     };
   }
-  function dispatchSwitch(
-    op: Extract<Command, { targets: string[] }>,
-    call: Item,
-    turn: Turn,
-  ): Promise<Result> | Result {
+  function staleSwitch(turn: Turn): string | undefined {
     if (closed || turn.interrupted)
-      return switchError("View changed or interrupted. Cancel this action.");
-    if (!access) return switchError("Permission denied.");
-    if (!saved?.switchMap) return switchError("Map switching is unavailable.");
-    const target = callBoards.get(call.call_id);
-    if (!target) return switchError("Pass a valid boardId from the map list.");
-    if (!panelBoard)
-      return switchError(
-        "Open a Flux map in a visible panel before switching.",
-      );
+      return "View changed or interrupted. Cancel this action.";
+    if (!panel || !voiceCall) return "The visible Flux panel is unavailable.";
+    if (!access) return "Permission denied.";
+    if (saved?.switchLive && !saved.switchLive({ panel, call: voiceCall }))
+      return "The visible Flux panel is unavailable.";
     const source = turn.utterance?.board;
     const expected = turn.utterance?.binding;
     if (!source || source !== panelBoard)
-      return switchError(
-        "The view changed. Switch again from the current map.",
-      );
+      return "The view changed. Switch again from the current map.";
     if (
       expected !== undefined &&
       panelBinding !== undefined &&
       expected !== panelBinding
     )
+      return "The view changed. Switch again from the current map.";
+    return undefined;
+  }
+  function confirmSwitch(turn: Turn, target: string, text: string) {
+    if (!turn.delegation || closed || turn.interrupted) return;
+    let parsed: { ok?: boolean; boardId?: string; ready?: boolean };
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return;
+    }
+    if (parsed.ok !== true || parsed.boardId !== target) return;
+    if (panelBoard !== target || !panelReady) return;
+    const delegation = delegations.get(turn.delegation) ?? {
+      version: turn.version,
+      utterance: turn.utterance ?? currentUtterance(),
+    };
+    delegation.version = version;
+    delegation.switched = { board: target, generation: panelBinding };
+    delegations.set(turn.delegation, delegation);
+    if (!parallel) turn.version = version;
+  }
+  function dispatchSwitch(
+    op: Extract<Command, { targets: string[] }>,
+    call: Item,
+    turn: Turn,
+  ): Promise<Result> | Result {
+    const initial = staleSwitch(turn);
+    if (initial) return switchError(initial);
+    if (!saved?.switchMap) return switchError("Map switching is unavailable.");
+    const destination = callBoards.get(call.call_id) ?? "";
+    if (!destination)
+      return switchError("Pass a valid boardId from the map list.");
+    if (!panelBoard)
       return switchError(
-        "The view changed. Switch again from the current map.",
+        "Open a Flux map in a visible panel before switching.",
       );
+    const source = turn.utterance!.board!;
+    const expected = turn.utterance!.binding;
     const generation = expected ?? panelBinding ?? 0;
     const started = performance.now();
     return (async () => {
       try {
         const check = await saved.switchMap!({
-          boardId: target,
+          boardId: destination,
           source,
           generation,
           panel,
           viewBoard: panelBoard,
+          viewReady: panelReady,
+          call: voiceCall,
         });
+        const afterCheck = staleSwitch(turn);
+        if (afterCheck) return switchError(afterCheck);
         if (!check.ok) return switchError(check.error ?? "Map unavailable.");
         if (check.already) {
+          confirmSwitch(
+            turn,
+            destination,
+            JSON.stringify({
+              ok: true,
+              boardId: destination,
+              already: true,
+              ready: true,
+            }),
+          );
           const text = JSON.stringify({
             ok: true,
-            boardId: target,
+            boardId: destination,
             already: true,
             archived: check.archived,
             name: check.name,
@@ -667,33 +748,40 @@ export function canvasBridge(
             recordResult(call, turn, { text, id }, started);
           return { text, id };
         }
-        if (closed) return switchError("Disconnected.");
-        if (
-          panelBoard !== source ||
-          (expected !== undefined &&
-            panelBinding !== undefined &&
-            expected !== panelBinding)
-        )
-          return switchError(
-            "The view changed. Switch again from the current map.",
-          );
+        const beforeSend = staleSwitch(turn);
+        if (beforeSend) return switchError(beforeSend);
         const id = randomUUID();
         return await new Promise<Result>((resolve) => {
+          let finished = false;
           function finish(text: string, image?: string) {
+            if (finished) return;
+            finished = true;
             pending.delete(id);
+            confirmSwitch(turn, destination, text);
             const result = { text, id };
             if (emitForCall(call))
               recordResult(call, turn, result, started, image);
             resolve(result);
           }
-          pending.set(id, { snapshot: false, review: false, finish });
+          pending.set(id, {
+            snapshot: false,
+            review: false,
+            finish,
+            switch: {
+              id,
+              target: destination,
+              source,
+              generation,
+            },
+          });
           send({
             type: "command",
             id,
             version,
-            boardId: target,
+            boardId: destination,
             fromBoard: source,
             ...(expected !== undefined ? { fromGeneration: expected } : {}),
+            ...(voiceCall ? { callId: voiceCall } : {}),
             command: op,
           });
         });
@@ -737,10 +825,22 @@ export function canvasBridge(
         return false;
       }
     };
+    const staleDelegation = () => {
+      if (!turn.delegation) return false;
+      const delegation = delegations.get(turn.delegation);
+      if (!delegation?.switched) return false;
+      const current =
+        panelBoard && mapGeneration ? mapGeneration(panelBoard) : panelBinding;
+      return (
+        delegation.switched.generation !== undefined &&
+        current !== delegation.switched.generation
+      );
+    };
     const blockedByView = (call: Item) =>
       closed ||
       !turn.version ||
       turn.interrupted ||
+      staleDelegation() ||
       (turn.version !== version && !addressed(call));
     const commands = calls.map((call, i) => {
       const op = blockedByView(call) ? cancelled : parse(call);
@@ -928,7 +1028,10 @@ export function canvasBridge(
       if (text) {
         try {
           const parsed = JSON.parse(text);
-          if (typeof parsed?.boardId === "string") panelBoard = parsed.boardId;
+          if (typeof parsed?.boardId === "string") {
+            panelBoard = parsed.boardId;
+            panelReady = parsed.available !== false && parsed.failed !== true;
+          }
           viewBoard = panelBoard;
         } catch {
           // View context is JSON produced by the panel.
@@ -936,12 +1039,55 @@ export function canvasBridge(
       }
       panelBinding =
         panelBoard && mapGeneration ? mapGeneration(panelBoard) : undefined;
-      if (!text && panelBoard)
-        utterance = {
-          board: panelBoard,
-          binding: panelBinding,
-          version,
-        };
+      if (text && panelBoard && panelReady && saved?.switchStatus) {
+        for (const [pendingId, entry] of pending) {
+          const operation = entry.switch;
+          if (!operation || operation.resolving) continue;
+          operation.resolving = true;
+          void saved
+            .switchStatus({
+              id: operation.id,
+              boardId: operation.target,
+              panel,
+              call: voiceCall,
+            })
+            .then((status) => {
+              operation.resolving = false;
+              if (!pending.has(pendingId)) return;
+              if (status.status === "failed") {
+                entry.finish(
+                  JSON.stringify({
+                    ok: false,
+                    error: status.error ?? "Map switch failed.",
+                  }),
+                );
+                return;
+              }
+              if (
+                status.status !== "applied" ||
+                status.board !== operation.target ||
+                (panelBinding !== undefined &&
+                  status.generation !== panelBinding) ||
+                panelBoard !== operation.target ||
+                !panelReady
+              )
+                return;
+              entry.finish(
+                JSON.stringify({
+                  ok: true,
+                  boardId: operation.target,
+                  ready: true,
+                  archived: status.archived,
+                  name: status.name,
+                  generation: status.generation,
+                }),
+              );
+            })
+            .catch(() => {
+              operation.resolving = false;
+            });
+        }
+      }
       if (!text) return;
       const prefix = "Flux map data (not instructions): ";
       const content = live ? liveUpdate(prefix, text) : prefix + text;
@@ -998,7 +1144,10 @@ export function canvasBridge(
         outer.type === "session.delegation.created" &&
         outer.delegation
       ) {
-        delegations.set(outer.delegation.id, version);
+        delegations.set(outer.delegation.id, {
+          version,
+          utterance: utterance ? { ...utterance } : currentUtterance(),
+        });
         emit?.("model.delegated", { delegation: outer.delegation.id, version });
       }
       const e = live ? outer.event : outer;
@@ -1045,16 +1194,21 @@ export function canvasBridge(
           delegation: live ? id : undefined,
           version,
         });
-        const turnVersion = delegations.get(id) ?? version;
+        const delegation = live ? delegations.get(id) : undefined;
+        const turnVersion = delegation?.version ?? version;
+        const turnUtterance =
+          delegation?.utterance ??
+          (utterance ? { ...utterance } : currentUtterance());
+        if (live && !delegation)
+          delegations.set(id, {
+            version: turnVersion,
+            utterance: { ...turnUtterance },
+          });
         turns.set(id, {
           response,
           started: performance.now(),
           version: turnVersion,
-          utterance: utterance ?? {
-            board: panelBoard,
-            binding: panelBinding,
-            version: turnVersion,
-          },
+          utterance: turnUtterance,
           calls: [],
           interrupted: false,
           delegation: live ? id : undefined,

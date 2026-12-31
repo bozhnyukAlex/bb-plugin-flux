@@ -107,6 +107,7 @@ export type CanvasRequest = {
   rev?: number;
   fromBoard?: string;
   fromGeneration?: number;
+  callId?: string;
   command:
     | Command
     | { action: "tasks"; edit: TaskCommand; request: string }

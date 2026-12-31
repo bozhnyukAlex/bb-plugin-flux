@@ -238,6 +238,10 @@ export function registerConversation(
   writer: ReturnType<typeof createTrace>["writer"],
   savedFactory: (thread: string, project: string) => SavedTools,
   view: (thread: string, board: string) => number | undefined = () => undefined,
+  voiceCalls?: {
+    open: (thread: string, panel: string) => string;
+    close: (thread: string, panel: string, call: string) => void;
+  },
 ) {
   const settings = bb.settings.define({
     openaiApiKey: {
@@ -261,6 +265,8 @@ export function registerConversation(
     let emit: Emit | undefined;
     let recordingBoard: string | undefined;
     let panelId: string | undefined;
+    let voiceCall: string | undefined;
+    let released = false;
     const transcriptIds = new Set<string>();
     let bridge: ReturnType<typeof canvasBridge> | undefined;
     let socket: WebSocket | undefined;
@@ -279,7 +285,14 @@ export function registerConversation(
     let deadline: ReturnType<typeof setTimeout>;
     let idle: ReturnType<typeof setTimeout>;
 
+    function releaseCall() {
+      if (released) return;
+      released = true;
+      if (panelId) voiceCalls?.close(threadParam!, panelId, voiceCall ?? "");
+    }
+
     function finish(message?: string) {
+      releaseCall();
       if (signal.aborted) return;
       emit?.("call.ended", { message, state }, message ? "error" : "info");
       controller.abort();
@@ -465,6 +478,8 @@ export function registerConversation(
       }
       if (signal.aborted) return;
       live = choice.model === "gpt-live-1.2";
+      if (choice.access && panelId && voiceCalls)
+        voiceCall = voiceCalls.open(threadParam, panelId);
       const authorization = "Bearer " + secret;
       const result = await negotiate(
         choice,
@@ -490,6 +505,7 @@ export function registerConversation(
           recordingBoard,
           panelId,
           (board) => view(threadParam!, board),
+          voiceCall,
         );
       const endpoint = result.url;
       attach = () => connect(endpoint, authorization);

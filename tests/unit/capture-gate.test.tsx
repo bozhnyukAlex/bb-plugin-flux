@@ -158,6 +158,7 @@ function Panel({ panel, channel }: { panel: string; channel?: CanvasChannel }) {
     covered: false,
     threadId: "t1",
     boardId: "A",
+    generation: 0,
     visibleTab: true,
     s: base,
     level,

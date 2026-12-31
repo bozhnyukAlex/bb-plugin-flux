@@ -33,6 +33,7 @@ type Props = {
   covered: boolean;
   threadId: string;
   boardId: string;
+  generation: number;
   visibleTab: boolean;
   highlight?: string[] | null;
   s: Scene;
@@ -59,6 +60,7 @@ export function MapView({
   covered,
   threadId,
   boardId,
+  generation,
   visibleTab,
   highlight,
   s,
@@ -124,6 +126,7 @@ export function MapView({
     ink,
     channel,
     boardId,
+    generation,
     scene: s,
     widgets,
     camera,

@@ -131,21 +131,6 @@ function Board({
     report,
   });
   const widgets = useWidgets(scene?.nodes ?? [], trace.emit);
-  useLayoutEffect(() => {
-    const channel = call.canvas;
-    if (!channel || scene) return;
-    channel.bind({
-      key: board + ":unavailable",
-      context: { available: false, boardId: board },
-      details: () => ({}),
-      cancelCamera: () => {},
-      pause: () => {},
-      progress: () => {},
-      run: () => {
-        throw Error("Map unavailable.");
-      },
-    });
-  }, [call.canvas, board, scene]);
   const { level, levelRef, ready, blocked, setLevel, recordPlace } =
     useBoardPlace({
       thread: threadId,
@@ -155,6 +140,23 @@ function Board({
       report,
       visit: visitToken,
     });
+  useLayoutEffect(() => {
+    const channel = call.canvas;
+    if (!channel) return;
+    const failed = blocked || readFailed;
+    if (scene && !failed) return;
+    channel.bind({
+      key: board + ":unavailable",
+      context: { available: false, boardId: board, failed, generation },
+      details: () => ({}),
+      cancelCamera: () => {},
+      pause: () => {},
+      progress: () => {},
+      run: () => {
+        throw Error("Map unavailable.");
+      },
+    });
+  }, [call.canvas, board, scene, blocked, readFailed, generation]);
   const viewKey = board + ":" + (level.id ?? "");
   const onViewReady = useCallback(
     (isReady: boolean) => setViewReadyKey(isReady ? viewKey : undefined),
@@ -516,6 +518,7 @@ function Board({
             ink={ink}
             threadId={threadId}
             boardId={board}
+            generation={generation}
             visibleTab={visible}
             highlight={highlighted}
             key={level.id ?? ""}

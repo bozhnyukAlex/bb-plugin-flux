@@ -117,6 +117,7 @@ test("Live pointing at a saved note reports drawing ID and part, inspect returns
       ink: ink as never,
       channel,
       boardId: "b1",
+      generation: 0,
       scene: initial,
       widgets: widgets as never,
       camera: {
