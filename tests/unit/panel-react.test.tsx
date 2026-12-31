@@ -18142,6 +18142,527 @@ test.each([
   ["gpt-live-1.2", "canvas", true],
   ["gpt-live-1.2", "agents", false],
 ] as const)(
+  "W4-20 deleting a map from another thread finishes a waiting operation once (%s, %s, record=%s)",
+  async (model, mode, record) => {
+    const h = await realLiveHarness({ model, mode, record });
+    const original = hoisted.rpc.call;
+    let releaseOpen = () => {};
+    const openGate = new Promise<void>((resolve) => {
+      releaseOpen = resolve;
+    });
+    let openCommitted!: () => void;
+    const committed = new Promise<void>((resolve) => {
+      openCommitted = resolve;
+    });
+    const channels = ["board:t1", "boards"];
+    let held: Array<{
+      listeners: Set<(payload: unknown) => void> | undefined;
+      saved: Array<(payload: unknown) => void>;
+    }> = [];
+    try {
+      await h.relayApp();
+      const live = model === "gpt-live-1.2";
+      const responseCreates = () =>
+        h.provider.sent.filter(
+          (text) => JSON.parse(text).type === "response.create",
+        ).length;
+      let intercepted = false;
+      hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
+        if (
+          method === "openBoard" &&
+          !intercepted &&
+          (input as { guard?: unknown }).guard
+        ) {
+          intercepted = true;
+          const result = await original(method, input);
+          openCommitted();
+          await openGate;
+          return result;
+        }
+        return original(method, input);
+      });
+      const before = responseCreates();
+      h.emit("input_audio_buffer.speech_started");
+      h.emitTool(
+        [
+          {
+            name: "canvas",
+            callId: "deleteWaiting",
+            args: {
+              action: "switch",
+              boardId: h.B.id,
+              targets: [],
+              option: "",
+            },
+          },
+        ],
+        live,
+      );
+      await h.forwardCommand((message) => message.command?.action === "switch");
+      await committed;
+      expect(await h.rpc("boardFor", "t1")).toBe(h.B.id);
+      held = channels.map((channel) => {
+        const listeners = hoisted.realtime.get(channel);
+        const saved = [...(listeners ?? [])];
+        listeners?.clear();
+        return { listeners, saved };
+      });
+      const viewsBefore = h
+        .appMessages()
+        .filter((message) => message.type === "view").length;
+      const resultsBefore = h
+        .appMessages()
+        .filter((message) => message.type === "result").length;
+      // The bound map is deleted from another thread of the same project while
+      // the ready view and the Open reply are still withheld.
+      await h.rpc("deleteBoard", { thread: "t2", board: h.B.id });
+      const out = await h.waitOutput("deleteWaiting", 0);
+      expect(JSON.parse(out.output ?? "")).toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/view changed|cancel|unavailable/i),
+      });
+      expect(
+        h.outputs().filter((item) => item.call_id === "deleteWaiting"),
+      ).toHaveLength(1);
+      expect(responseCreates()).toBe(before + 1);
+      expect(
+        h.appMessages().filter((message) => message.type === "view").length,
+      ).toBe(viewsBefore);
+      expect(
+        h.appMessages().filter((message) => message.type === "result").length,
+      ).toBe(resultsBefore);
+      expect(await h.rpc("boardFor", "t1")).toBeNull();
+      expect(
+        ((await h.rpc("boards", "t1")) as { id: string }[]).map(
+          (board) => board.id,
+        ),
+      ).not.toContain(h.B.id);
+      // Release the withheld reply and updates, then recover with a new map
+      // and a successful following voice command.
+      for (const { listeners, saved } of held) {
+        if (!listeners) continue;
+        listeners.clear();
+        for (const listener of saved) listeners.add(listener);
+      }
+      releaseOpen();
+      await act(async () => {
+        await h.state().refreshMaps();
+      });
+      await h.relayApp();
+      await h.rpc("openBoard", { thread: "t1", board: h.C.id });
+      await act(async () => {
+        await h.state().refreshMaps();
+      });
+      await vi.waitFor(() => expect(h.state().board).toBe(h.C.id));
+      await h.relayApp();
+      h.emit("input_audio_buffer.speech_started");
+      h.emitTool(
+        [
+          {
+            name: "canvas",
+            callId: "afterDelete",
+            args: {
+              action: "switch",
+              boardId: h.A.id,
+              targets: [],
+              option: "",
+            },
+          },
+        ],
+        live,
+      );
+      await h.forwardCommand((message) => message.command?.action === "switch");
+      await vi.waitFor(() => expect(h.state().board).toBe(h.A.id));
+      await h.relayApp();
+      const next = await h.waitOutput("afterDelete", 0);
+      expect(JSON.parse(next.output ?? "")).toMatchObject({
+        ok: true,
+        boardId: h.A.id,
+      });
+      expect(
+        h.outputs().filter((item) => item.call_id === "afterDelete"),
+      ).toHaveLength(1);
+      expect(await h.rpc("boardFor", "t1")).toBe(h.A.id);
+      hoisted.rpc.call = original;
+      if (record) {
+        await act(async () => {
+          await h.trace().stopOwn();
+        });
+      }
+      await act(async () => {
+        h.call().stop();
+      });
+      await h.serverClient.close();
+      await h.view.cleanup();
+    } finally {
+      releaseOpen();
+      for (const { listeners, saved } of held) {
+        if (!listeners) continue;
+        listeners.clear();
+        for (const listener of saved) listeners.add(listener);
+      }
+      hoisted.rpc.call = original;
+      await h.host.harness.lifecycle.dispose();
+    }
+  },
+);
+
+test.each([
+  ["gpt-realtime-2.1", "canvas", false],
+  ["gpt-realtime-2.1", "agents", true],
+  ["gpt-live-1.2", "canvas", true],
+  ["gpt-live-1.2", "agents", false],
+] as const)(
+  "W4-21 repeating a reservation leaves the active owner's ticket intact (%s, %s, record=%s)",
+  async (model, mode, record) => {
+    let holdGet = false;
+    let enteredResolve!: () => void;
+    let releaseGet!: () => void;
+    let gateGet: Promise<void> = Promise.resolve();
+    let entered: Promise<void> = Promise.resolve();
+    function armGet() {
+      entered = new Promise<void>((resolve) => {
+        enteredResolve = resolve;
+      });
+      gateGet = new Promise<void>((resolve) => {
+        releaseGet = resolve;
+      });
+      holdGet = true;
+      return entered;
+    }
+    const sdk = {
+      get: async ({ threadId }: { threadId: string }) => {
+        if (threadId === "t1" && holdGet) {
+          holdGet = false;
+          enteredResolve();
+          await gateGet;
+        }
+        return makeThreadResponse({ id: threadId, projectId: "p1" });
+      },
+    };
+    const h = await realLiveHarness({ model, mode, record, sdk });
+    const original = hoisted.rpc.call;
+    try {
+      await h.relayApp();
+      const live = model === "gpt-live-1.2";
+      const responseCreates = () =>
+        h.provider.sent.filter(
+          (text) => JSON.parse(text).type === "response.create",
+        ).length;
+      const initialBoards = ((await h.rpc("boards", "t1")) as { id: string }[])
+        .length;
+      let ownerInput:
+        | {
+            thread: string;
+            panel: string;
+            generation?: number;
+            guard: { id: string; call: string };
+          }
+        | undefined;
+      const duplicateResults: Array<{ ticket: number | null }> = [];
+      const duplicateStatus: Array<{ status: string }> = [];
+      const repeatReservation = async (expected: "reserved" | "applied") => {
+        expect(ownerInput).toBeDefined();
+        expect(ownerInput!.guard).toBeDefined();
+        const base = ownerInput!;
+        const { generation: omitted, ...rest } = base;
+        void omitted;
+        const larger = (base.generation ?? 0) + 5;
+        for (const payload of [rest, { ...rest, generation: larger }]) {
+          const result = (await h.rpc("reserveBoardSwitch", payload)) as {
+            ticket: number | null;
+          };
+          duplicateResults.push(result);
+          expect(result.ticket).toBeNull();
+          const status = (await h.rpc("boardSwitchStatus", {
+            thread: "t1",
+            panel: base.panel,
+            id: base.guard.id,
+            call: base.guard.call,
+            boardId: h.B.id,
+          })) as { status: string };
+          duplicateStatus.push(status);
+          expect(status.status).toBe(expected);
+        }
+        expect(
+          h.outputs().filter((item) => item.call_id === "reserveOwner"),
+        ).toHaveLength(0);
+      };
+      let interceptedOwner = false;
+      let interceptedOpen = false;
+      hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
+        if (
+          method === "reserveBoardSwitch" &&
+          (input as { guard?: unknown }).guard &&
+          !ownerInput
+        ) {
+          ownerInput = input as typeof ownerInput;
+          interceptedOwner = true;
+          return original(method, input);
+        }
+        if (
+          method === "openBoard" &&
+          !interceptedOpen &&
+          (input as { guard?: unknown }).guard
+        ) {
+          interceptedOpen = true;
+          // (1) Repeat before the Open handler starts.
+          await repeatReservation("reserved");
+          const gate = armGet();
+          const pending = original(method, input);
+          await gate;
+          // (2) Repeat while the SDK check holds the handler.
+          await repeatReservation("reserved");
+          releaseGet();
+          const result = await pending;
+          // (3) Repeat after the commit, before the command completes.
+          await repeatReservation("applied");
+          return result;
+        }
+        return original(method, input);
+      });
+      const before = responseCreates();
+      h.emit("input_audio_buffer.speech_started");
+      h.emitTool(
+        [
+          {
+            name: "canvas",
+            callId: "reserveOwner",
+            args: {
+              action: "switch",
+              boardId: h.B.id,
+              targets: [],
+              option: "",
+            },
+          },
+        ],
+        live,
+      );
+      const command = await h.forwardCommand(
+        (message) => message.command?.action === "switch",
+      );
+      expect(interceptedOwner).toBe(true);
+      await vi.waitFor(() => expect(h.state().board).toBe(h.B.id));
+      await h.relayApp();
+      const out = await h.waitOutput("reserveOwner", 0);
+      expect(JSON.parse(out.output ?? "")).toMatchObject({
+        ok: true,
+        boardId: h.B.id,
+      });
+      expect(
+        h.outputs().filter((item) => item.call_id === "reserveOwner"),
+      ).toHaveLength(1);
+      expect(responseCreates()).toBe(before + 1);
+      expect(duplicateResults).toHaveLength(6);
+      expect(duplicateStatus).toHaveLength(6);
+      expect(await h.rpc("boardFor", "t1")).toBe(h.B.id);
+      expect(
+        await h.rpc("boardState", { thread: "t1", panel: h.state().panel }),
+      ).toMatchObject({ board: h.B.id, generation: 1 });
+      expect(((await h.rpc("boards", "t1")) as { id: string }[]).length).toBe(
+        initialBoards,
+      );
+      const applied = (await h.rpc("boardSwitchStatus", {
+        thread: "t1",
+        panel: h.state().panel,
+        id: (ownerInput as { guard: { id: string } }).guard.id,
+        call: (ownerInput as { guard: { call: string } }).guard.call,
+        boardId: h.B.id,
+      })) as { status: string };
+      expect(applied.status).toBe("applied");
+      expect(command.id).toBeTruthy();
+      hoisted.rpc.call = original;
+      if (record) {
+        await act(async () => {
+          await h.trace().stopOwn();
+        });
+      }
+      await act(async () => {
+        h.call().stop();
+      });
+      await h.serverClient.close();
+      await h.view.cleanup();
+    } finally {
+      hoisted.rpc.call = original;
+      await h.host.harness.lifecycle.dispose();
+    }
+  },
+);
+
+test.each([
+  ["gpt-realtime-2.1", "canvas", false],
+  ["gpt-realtime-2.1", "agents", true],
+  ["gpt-live-1.2", "canvas", true],
+  ["gpt-live-1.2", "agents", false],
+] as const)(
+  "W4-22 a voice ticket pins its target map and refuses another map (%s, %s, record=%s)",
+  async (model, mode, record) => {
+    const h = await realLiveHarness({ model, mode, record });
+    const original = hoisted.rpc.call;
+    try {
+      await h.relayApp();
+      const live = model === "gpt-live-1.2";
+      const responseCreates = () =>
+        h.provider.sent.filter(
+          (text) => JSON.parse(text).type === "response.create",
+        ).length;
+      const initialBoards = (
+        (await h.rpc("boards", "t1")) as { id: string }[]
+      ).map((board) => board.id);
+      let guardInput:
+        | {
+            panel: string;
+            guard: {
+              id: string;
+              call: string;
+              from: string;
+              generation: number;
+            };
+            ticket?: number;
+          }
+        | undefined;
+      let redirectRejected = false;
+      let interceptedOpen = false;
+      hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
+        if (
+          method === "reserveBoardSwitch" &&
+          (input as { guard?: unknown }).guard &&
+          !guardInput
+        ) {
+          const result = await original(method, input);
+          guardInput = {
+            ...(input as {
+              panel: string;
+              guard: {
+                id: string;
+                call: string;
+                from: string;
+                generation: number;
+              };
+            }),
+            ticket: (result as { ticket?: number }).ticket,
+          };
+          return result;
+        }
+        if (
+          method === "openBoard" &&
+          !interceptedOpen &&
+          (input as { guard?: unknown }).guard
+        ) {
+          interceptedOpen = true;
+          expect(guardInput?.ticket).toBeGreaterThan(0);
+          // The same panel and guard present the owner's ticket for another
+          // existing map of the same project.
+          await expect(
+            original("openBoard", { ...(input as object), board: h.C.id }),
+          ).rejects.toThrow(/view changed/i);
+          redirectRejected = true;
+          expect(await h.rpc("boardFor", "t1")).toBe(h.A.id);
+          expect(
+            await h.rpc("boardState", {
+              thread: "t1",
+              panel: h.state().panel,
+            }),
+          ).toMatchObject({ board: h.A.id, generation: 0 });
+          expect(
+            ((await h.rpc("boards", "t1")) as { id: string }[]).length,
+          ).toBe(initialBoards.length);
+          const owner = guardInput!;
+          const reservedForB = (await h.rpc("boardSwitchStatus", {
+            thread: "t1",
+            panel: owner.panel,
+            id: owner.guard.id,
+            call: owner.guard.call,
+            boardId: h.B.id,
+          })) as { status: string; board?: string; from?: string };
+          expect(reservedForB).toMatchObject({
+            status: "reserved",
+            board: h.B.id,
+            from: h.A.id,
+          });
+          const unknownForC = (await h.rpc("boardSwitchStatus", {
+            thread: "t1",
+            panel: owner.panel,
+            id: owner.guard.id,
+            call: owner.guard.call,
+            boardId: h.C.id,
+          })) as { status: string };
+          expect(unknownForC.status).toBe("unknown");
+          // The untouched ticket still opens its pinned target.
+          return original(method, input);
+        }
+        return original(method, input);
+      });
+      const before = responseCreates();
+      h.emit("input_audio_buffer.speech_started");
+      h.emitTool(
+        [
+          {
+            name: "canvas",
+            callId: "pinnedTarget",
+            args: {
+              action: "switch",
+              boardId: h.B.id,
+              targets: [],
+              option: "",
+            },
+          },
+        ],
+        live,
+      );
+      const command = await h.forwardCommand(
+        (message) => message.command?.action === "switch",
+      );
+      await vi.waitFor(() => expect(h.state().board).toBe(h.B.id));
+      expect(redirectRejected).toBe(true);
+      await h.relayApp();
+      const out = await h.waitOutput("pinnedTarget", 0);
+      expect(JSON.parse(out.output ?? "")).toMatchObject({
+        ok: true,
+        boardId: h.B.id,
+      });
+      expect(
+        h.outputs().filter((item) => item.call_id === "pinnedTarget"),
+      ).toHaveLength(1);
+      expect(responseCreates()).toBe(before + 1);
+      expect(await h.rpc("boardFor", "t1")).toBe(h.B.id);
+      expect(
+        await h.rpc("boardState", { thread: "t1", panel: h.state().panel }),
+      ).toMatchObject({ board: h.B.id, generation: 1 });
+      const owner = guardInput!;
+      const applied = (await h.rpc("boardSwitchStatus", {
+        thread: "t1",
+        panel: owner.panel,
+        id: owner.guard.id,
+        call: owner.guard.call,
+        boardId: h.B.id,
+      })) as { status: string; board?: string };
+      expect(applied).toMatchObject({ status: "applied", board: h.B.id });
+      expect(command.id).toBeTruthy();
+      hoisted.rpc.call = original;
+      if (record) {
+        await act(async () => {
+          await h.trace().stopOwn();
+        });
+      }
+      await act(async () => {
+        h.call().stop();
+      });
+      await h.serverClient.close();
+      await h.view.cleanup();
+    } finally {
+      hoisted.rpc.call = original;
+      await h.host.harness.lifecycle.dispose();
+    }
+  },
+);
+
+test.each([
+  ["gpt-realtime-2.1", "canvas", false],
+  ["gpt-realtime-2.1", "agents", true],
+  ["gpt-live-1.2", "canvas", true],
+  ["gpt-live-1.2", "agents", false],
+] as const)(
   "W4-01 a delayed source replica keeps its own view generation and the new replica works (%s, %s, record=%s)",
   async (model, mode, record) => {
     const h = await realLiveHarness({ model, mode, record });

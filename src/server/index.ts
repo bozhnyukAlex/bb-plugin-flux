@@ -211,6 +211,7 @@ export default function plugin(
           input.source,
           input.generation,
           input.opening,
+          input.boardId,
         );
     },
     switchFail(input: { id: string; error: string }) {

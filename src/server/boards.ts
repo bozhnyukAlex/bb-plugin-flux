@@ -626,6 +626,9 @@ export function createBoards(
             id: guard.id,
             from: guard.from,
             generation: guard.generation,
+            ...(existing?.target === undefined
+              ? {}
+              : { target: existing.target }),
             ticket: 0,
             status: "failed",
             error,
@@ -645,9 +648,11 @@ export function createBoards(
       if (manualPending(thread))
         return stale("The view changed. Switch again from the current map.");
       const existing = voiceOperations.get(operationKey(thread, guard.id));
-      // A terminal failure ends this operation: no later reservation or
-      // duplicate can revive it.
-      if (existing && existing.status !== "reserved") return stale();
+      // Only the initial reservation of a registered operation may issue a
+      // ticket. A duplicate of an active or finished operation leaves its
+      // owner and ticket untouched instead of revoking them.
+      if (existing && (existing.status !== "reserved" || existing.ticket !== 0))
+        return stale();
       if (
         existing &&
         (existing.opening === undefined ||
@@ -718,6 +723,7 @@ export function createBoards(
         id: guard.id,
         from: guard.from,
         generation: guard.generation,
+        ...(existing?.target === undefined ? {} : { target: existing.target }),
         ticket,
         status: "reserved",
         ...(opening === undefined ? {} : { opening }),
@@ -734,6 +740,7 @@ export function createBoards(
     from: string,
     generation: number,
     opening?: number,
+    target?: string,
   ) {
     const key = operationKey(thread, id);
     const existing = voiceOperations.get(key);
@@ -746,6 +753,7 @@ export function createBoards(
       from,
       generation,
       ...(opening === undefined ? {} : { opening }),
+      ...(target === undefined ? {} : { target }),
       ticket: 0,
       status: "reserved",
     });
@@ -1526,6 +1534,10 @@ export function createBoards(
         operation.generation !== guard.generation
       )
         throw Error("The view changed. Switch again from the current map.");
+      // The command pinned its target map at registration; a ticket for that
+      // command cannot apply another map and stays untouched when refused.
+      if (operation.target !== undefined && operation.target !== board)
+        throw Error("The view changed. Switch again from the current map.");
     }
     let applied = false;
     const {
@@ -1949,7 +1961,10 @@ export function createBoards(
       cleanDeletion(board);
       publish(p);
       publishList();
-      notifyThreadOperations(thread);
+      // Deletion invalidates every thread bound to the map, so each affected
+      // thread's waiting operations must observe the new epoch.
+      const affected = new Set([thread, ...bound.map(({ thread: t }) => t)]);
+      for (const boundThread of affected) notifyThreadOperations(boundThread);
     });
     const running = task.catch(() => {});
     deletions.set(board, running);
