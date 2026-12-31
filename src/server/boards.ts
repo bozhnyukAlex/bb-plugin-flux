@@ -274,6 +274,7 @@ export function createBoards(
     archived?: boolean;
     name?: string;
     error?: string;
+    released?: boolean;
   };
   const voiceOperations = new Map<string, VoiceOperation>();
   const operationListeners = new Map<string, Set<() => void>>();
@@ -305,8 +306,10 @@ export function createBoards(
     listeners.add(listener);
     return () => {
       listeners!.delete(listener);
-      if (!listeners!.size && operationListeners.get(key) === listeners)
+      if (!listeners!.size && operationListeners.get(key) === listeners) {
         operationListeners.delete(key);
+        if (voiceOperations.get(key)?.released) voiceOperations.delete(key);
+      }
     };
   }
   function failOperation(
@@ -408,14 +411,28 @@ export function createBoards(
       if (!calls.size) voiceCalls.delete(key);
     }
   }
+  function releaseMatchingOperations(
+    match: (operation: VoiceOperation) => boolean,
+    error: string,
+  ) {
+    for (const [key, operation] of [...voiceOperations]) {
+      if (!match(operation)) continue;
+      const waiting = (operationListeners.get(key)?.size ?? 0) > 0;
+      operation.released = true;
+      failOperation(operation.thread, operation.id, error, false);
+      // Waiting bridges get notified before the record is removed; the last
+      // unsubscribing waiter removes it afterwards.
+      if (!waiting) voiceOperations.delete(key);
+    }
+  }
   function pruneOperations(thread: string, panel: string, call: string) {
-    for (const [key, operation] of voiceOperations)
-      if (
+    releaseMatchingOperations(
+      (operation) =>
         operation.thread === thread &&
         operation.panel === panel &&
-        operation.call === call
-      )
-        voiceOperations.delete(key);
+        operation.call === call,
+      "The voice call ended.",
+    );
   }
   function closeVoiceCall(thread: string, panel: string, call: string) {
     if (!call) return;
@@ -424,19 +441,28 @@ export function createBoards(
     pruneOperations(thread, panel, call);
   }
   function releasePanelVoiceCalls(thread: string, panel: string) {
-    for (const [key, connection] of voiceConnections)
+    for (const [key, connection] of [...voiceConnections])
       if (connection.thread === thread && connection.panel === panel)
         voiceConnections.delete(key);
     voiceCalls.delete(thread + "\0" + panel);
-    for (const [key, operation] of voiceOperations)
-      if (operation.thread === thread && operation.panel === panel)
-        voiceOperations.delete(key);
+    releaseMatchingOperations(
+      (operation) => operation.thread === thread && operation.panel === panel,
+      "The visible Flux panel is unavailable.",
+    );
   }
   function manualPending(thread: string) {
-    for (const [ticket, pending] of pendingSwitches) {
+    for (const [ticket, pending] of [...pendingSwitches]) {
       if (pending.thread !== thread || pending.voice) continue;
       if (latest.get(thread) !== ticket) continue;
-      return true;
+      if (switching(thread, pending.panel)) return true;
+      // A live manual handler keeps priority. A reservation whose handler
+      // never started is reconciled here instead of blocking later voice.
+      revokePending(
+        thread,
+        ticket,
+        pending,
+        "The view changed. Switch again from the current map.",
+      );
     }
     return false;
   }
@@ -494,9 +520,17 @@ export function createBoards(
   function closePanel(thread: string, panel: string) {
     const entry = registerPanel(thread, panel);
     entry.closed = true;
-    for (const [ticket, pending] of pendingSwitches)
-      if (pending.thread === thread && pending.panel === panel)
-        pendingSwitches.delete(ticket);
+    for (const [ticket, pending] of [...pendingSwitches]) {
+      if (pending.thread !== thread || pending.panel !== panel) continue;
+      pendingSwitches.delete(ticket);
+      if (pending.operation)
+        failOperation(
+          thread,
+          pending.operation,
+          "The visible Flux panel is unavailable.",
+          false,
+        );
+    }
     releasePanelVoiceCalls(thread, panel);
     panelClosedListener(thread, panel);
     if (activePanel.get(thread) !== panel) return null;
@@ -556,10 +590,11 @@ export function createBoards(
           existing.call === guard.call &&
           existing.from === guard.from &&
           existing.generation === guard.generation;
+        // A rejected duplicate never touches the owner's operation: only the
+        // operation registered by its own command (ticket 0) may fail here.
         if (
           !existing ||
-          existing.status === "failed" ||
-          (existing.status === "reserved" && same)
+          (existing.status === "reserved" && existing.ticket === 0 && same)
         ) {
           voiceOperations.set(key, {
             thread,
@@ -621,23 +656,20 @@ export function createBoards(
       byThread.set(panel, attempt);
     }
     // A newer reservation supersedes older attempts that can no longer apply.
-    for (const [pendingTicket, pending] of pendingSwitches) {
+    for (const [pendingTicket, pending] of [...pendingSwitches]) {
       if (pending.thread !== thread) continue;
       pendingSwitches.delete(pendingTicket);
-      if (pending.operation) {
-        const operation = voiceOperations.get(pending.operation);
-        if (operation?.status === "reserved") {
-          operation.status = "failed";
-          operation.error = "Map switch superseded by a newer request.";
-          notifyOperation(thread, operation.id);
-        }
-      }
+      if (pending.operation)
+        failOperation(
+          thread,
+          pending.operation,
+          "Map switch superseded by a newer request.",
+        );
     }
     const ticket = ++order;
     latest.set(thread, ticket);
     latestOwner.set(thread, { ticket, panel });
-    const operationId =
-      guard && panel ? operationKey(thread, guard.id) : undefined;
+    const operationId = guard && panel ? guard.id : undefined;
     pendingSwitches.set(ticket, {
       thread,
       voice: !!guard,
@@ -800,9 +832,10 @@ export function createBoards(
     else byThread.delete(key);
     if (!byThread.size) activeSwitches.delete(thread);
   }
-  function switching(thread: string) {
+  function switching(thread: string, panel?: string) {
     const byThread = activeSwitches.get(thread);
     if (!byThread) return false;
+    if (panel !== undefined) return (byThread.get(panel) ?? 0) > 0;
     for (const count of byThread.values()) if (count > 0) return true;
     return false;
   }
@@ -1219,7 +1252,9 @@ export function createBoards(
         return {
           status: "failed",
           ...identity,
-          board: operation.target,
+          ...(operation.target === undefined
+            ? {}
+            : { board: operation.target }),
           generation: currentGeneration,
           error: "The view changed. Switch again from the current map.",
           currentBoard,
@@ -1229,10 +1264,14 @@ export function createBoards(
       return {
         status: "applied",
         ...identity,
-        board: operation.target,
-        generation: operation.appliedGeneration,
-        archived: operation.archived,
-        name: operation.name,
+        ...(operation.target === undefined ? {} : { board: operation.target }),
+        ...(operation.appliedGeneration === undefined
+          ? {}
+          : { generation: operation.appliedGeneration }),
+        ...(operation.archived === undefined
+          ? {}
+          : { archived: operation.archived }),
+        ...(operation.name === undefined ? {} : { name: operation.name }),
         currentBoard,
         currentGeneration,
       };
@@ -1243,9 +1282,9 @@ export function createBoards(
       return {
         status: "failed",
         ...identity,
-        board: operation.target,
+        ...(operation.target === undefined ? {} : { board: operation.target }),
         generation: currentGeneration,
-        error: operation.error,
+        ...(operation.error === undefined ? {} : { error: operation.error }),
         currentBoard,
         currentGeneration,
       };
@@ -1264,7 +1303,7 @@ export function createBoards(
       return {
         status: "failed",
         ...identity,
-        board: operation.target,
+        ...(operation.target === undefined ? {} : { board: operation.target }),
         generation: currentGeneration,
         error: "The view changed. Switch again from the current map.",
         currentBoard,
@@ -1274,11 +1313,15 @@ export function createBoards(
     return {
       status: operation.status,
       ...identity,
-      board: operation.target,
-      generation: operation.appliedGeneration,
-      archived: operation.archived,
-      name: operation.name,
-      error: operation.error,
+      ...(operation.target === undefined ? {} : { board: operation.target }),
+      ...(operation.appliedGeneration === undefined
+        ? {}
+        : { generation: operation.appliedGeneration }),
+      ...(operation.archived === undefined
+        ? {}
+        : { archived: operation.archived }),
+      ...(operation.name === undefined ? {} : { name: operation.name }),
+      ...(operation.error === undefined ? {} : { error: operation.error }),
       currentBoard,
       currentGeneration,
     };

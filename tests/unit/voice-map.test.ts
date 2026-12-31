@@ -958,7 +958,10 @@ test.each([
       undefined,
       saved,
     );
-    bridge.view(1, JSON.stringify({ boardId: "A", sceneRevision: 1 }));
+    bridge.view(
+      1,
+      JSON.stringify({ boardId: "A", sceneRevision: 1, generation: 0 }),
+    );
     bridge.event({ type: "response.created", response: { id: "r" } });
     bridge.event({
       type: "response.output_item.done",
@@ -1033,7 +1036,10 @@ test.each([true, false])(
       undefined,
       saved,
     );
-    bridge.view(1, JSON.stringify({ boardId: "A", sceneRevision: 1 }));
+    bridge.view(
+      1,
+      JSON.stringify({ boardId: "A", sceneRevision: 1, generation: 0 }),
+    );
     let seq = 0;
     const call = async (name: string, args: object) => {
       const id = "r" + ++seq;
@@ -1446,7 +1452,10 @@ test.each([true, false])(
         { response: { id: "r" + turn, status: "completed" } },
         delegation,
       );
-    bridge.view(1, JSON.stringify({ boardId: "A", sceneRevision: 1 }));
+    bridge.view(
+      1,
+      JSON.stringify({ boardId: "A", sceneRevision: 1, generation: 0 }),
+    );
     bridge.event({ type: "input_audio_buffer.speech_started" });
     if (live)
       bridge.event({
@@ -1479,7 +1488,10 @@ test.each([true, false])(
       command: { action: "switch", targets: [], option: "" },
     });
     binding = 1;
-    bridge.view(2, JSON.stringify({ boardId: "B", sceneRevision: 1 }));
+    bridge.view(
+      2,
+      JSON.stringify({ boardId: "B", sceneRevision: 1, generation: 1 }),
+    );
     bridge.result(
       send.mock.calls[0][0].id,
       JSON.stringify({ ok: true, boardId: "B", ready: true }),
@@ -1494,9 +1506,15 @@ test.each([true, false])(
     // even when an empty invalidate view arrives before the response.
     turn = 2;
     binding = 2;
-    bridge.view(3, JSON.stringify({ boardId: "C", sceneRevision: 1 }));
+    bridge.view(
+      3,
+      JSON.stringify({ boardId: "C", sceneRevision: 1, generation: 2 }),
+    );
     binding = 3;
-    bridge.view(4, JSON.stringify({ boardId: "A", sceneRevision: 1 }));
+    bridge.view(
+      4,
+      JSON.stringify({ boardId: "A", sceneRevision: 1, generation: 3 }),
+    );
     bridge.view(5, "");
     event("response.created", { response: { id: "r2" } }, "delegation");
     call("late", "delegation");
@@ -1583,7 +1601,10 @@ test.each([true, false])(
           });
         else bridge.event({ ...e, response_id: "r" });
       };
-      bridge.view(1, JSON.stringify({ boardId: "A", sceneRevision: 1 }));
+      bridge.view(
+        1,
+        JSON.stringify({ boardId: "A", sceneRevision: 1, generation: 0 }),
+      );
       bridge.event({ type: "input_audio_buffer.speech_started" });
       if (live)
         bridge.event({
@@ -1624,5 +1645,225 @@ test.each([true, false])(
       expect(JSON.stringify(write.mock.calls)).not.toContain('"already":true');
       bridge.close();
     }
+  },
+);
+
+test("a displaced generation of the same target map ends the wait once", async () => {
+  for (const order of ["outcome-first", "ready-first"] as const) {
+    const sent: FromCanvas[] = [];
+    const calls: { signal?: AbortSignal }[] = [];
+    let release!: (value: object) => void;
+    const channel = new CanvasChannel(
+      (message) => sent.push(message),
+      "map",
+      vi.fn(),
+      undefined,
+      undefined,
+      (_board, _guard, signal) => {
+        calls.push({ signal });
+        return new Promise((resolve) => {
+          release = (value) => resolve(value as { ok: boolean });
+        });
+      },
+    );
+    const view = (boardId: string, generation: number) => ({
+      key: boardId + ":root:" + generation,
+      context: { boardId, sceneRevision: 2, generation },
+      details: () => ({}),
+      run: () => ({}),
+      cancelCamera: vi.fn(),
+      pause: vi.fn(),
+      progress: vi.fn(),
+    });
+    const results = () =>
+      sent.filter(
+        (message): message is Extract<FromCanvas, { type: "result" }> =>
+          message.type === "result",
+      );
+    channel.bind(view("A", 0));
+    const switching = channel.dispatch({
+      type: "command",
+      id: "switch-displaced-" + order,
+      version: 1,
+      boardId: "B",
+      fromBoard: "A",
+      fromGeneration: 0,
+      callId: "call-1",
+      command: { action: "switch", targets: [], option: "" },
+    });
+    await Promise.resolve();
+    if (order === "outcome-first") {
+      release({ ok: true, archived: false, name: "B", generation: 1 });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(results()).toHaveLength(0);
+      // Only the final B/3 view is delivered; B/1 never becomes ready.
+      channel.bind(view("B", 3));
+    } else {
+      channel.bind(view("B", 3));
+      await Promise.resolve();
+      expect(results()).toHaveLength(0);
+      release({ ok: true, archived: false, name: "B", generation: 1 });
+    }
+    await switching;
+    expect(results()).toHaveLength(1);
+    expect(JSON.parse(results()[0].text)).toMatchObject({
+      ok: false,
+      error: expect.stringMatching(/interrupted|view changed/i),
+    });
+    expect(calls[0].signal?.aborted).toBe(true);
+    await Promise.resolve();
+    expect(results()).toHaveLength(1);
+  }
+});
+
+test.each([true, false])(
+  "bridge verifies a positive result against the concrete operation and finishes once (Live = %s)",
+  async (live) => {
+    const send = vi.fn();
+    const write = vi.fn();
+    type Status = {
+      status: "applied" | "failed" | "unknown" | "reserved";
+      board?: string;
+      from?: string;
+      sourceGeneration?: number;
+      generation?: number;
+      currentBoard?: string | null;
+      currentGeneration?: number;
+      archived?: boolean;
+      name?: string;
+      error?: string;
+    };
+    let statusCall = 0;
+    let resolveStatus!: (value: Status) => void;
+    const saved = {
+      list: vi.fn(),
+      canvas: vi.fn(),
+      change: vi.fn(),
+      memory: vi.fn(),
+      tasks: vi.fn(),
+      switchMap: vi.fn(async () => ({
+        ok: true,
+        already: false,
+        board: "B",
+        name: "B",
+      })),
+      switchStatus: vi.fn(() => {
+        statusCall++;
+        return new Promise<Status>((resolve) => {
+          resolveStatus = resolve;
+        });
+      }),
+      switchBegin: vi.fn(),
+      switchFail: vi.fn(),
+      watchSwitch: vi.fn(() => () => {}),
+      switchLive: vi.fn(() => true),
+    };
+    const bridge = canvasBridge(
+      live,
+      "map",
+      send,
+      write,
+      "memory",
+      true,
+      undefined,
+      undefined,
+      saved,
+      undefined,
+      "panel-1",
+      () => 1,
+      "call-1",
+    );
+    bridge.view(1, JSON.stringify({ boardId: "A", generation: 0 }));
+    bridge.event({ type: "input_audio_buffer.speech_started" });
+    if (live)
+      bridge.event({
+        type: "session.delegation.created",
+        delegation: { id: "delegation" },
+      });
+    const event = (type: string, fields: object = {}) => {
+      const e = { type, ...fields };
+      if (live)
+        bridge.event({
+          type: "response.event",
+          delegation_id: "delegation",
+          event: e,
+        });
+      else bridge.event({ ...e, response_id: "r" });
+    };
+    event("response.created", { response: { id: "r" } });
+    event("response.output_item.done", {
+      item: {
+        type: "function_call",
+        name: "canvas",
+        call_id: "c",
+        arguments: JSON.stringify({
+          action: "switch",
+          boardId: "B",
+          targets: [],
+          option: "",
+        }),
+      },
+    });
+    event(live ? "response.completed" : "response.done", {
+      response: { id: "r", status: "completed" },
+    });
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+    const command = send.mock.calls[0][0] as { id: string };
+    expect(statusCall).toBeGreaterThan(0);
+    // The ready view and positive result arrive while the status RPC is pending.
+    bridge.view(2, JSON.stringify({ boardId: "B", generation: 1 }));
+    bridge.result(
+      command.id,
+      JSON.stringify({
+        ok: true,
+        boardId: "B",
+        ready: true,
+        generation: 1,
+      }),
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    resolveStatus({
+      status: "applied",
+      board: "B",
+      from: "A",
+      sourceGeneration: 0,
+      generation: 1,
+      currentBoard: "B",
+      currentGeneration: 1,
+      archived: false,
+      name: "B",
+    });
+    await vi.waitFor(() =>
+      expect(JSON.stringify(write.mock.calls)).toContain(
+        '"type":"response.create"',
+      ),
+    );
+    expect(
+      write.mock.calls.filter(
+        (call) => (call[0] as { type?: string }).type === "response.create",
+      ),
+    ).toHaveLength(1);
+    // A repeated result after completion changes nothing.
+    bridge.result(
+      command.id,
+      JSON.stringify({
+        ok: true,
+        boardId: "B",
+        ready: true,
+        generation: 1,
+      }),
+    );
+    await Promise.resolve();
+    expect(
+      write.mock.calls.filter(
+        (call) => (call[0] as { type?: string }).type === "response.create",
+      ),
+    ).toHaveLength(1);
+    expect(
+      JSON.stringify(write.mock.calls).match(/function_call_output/g) ?? [],
+    ).toHaveLength(1);
+    bridge.close();
   },
 );

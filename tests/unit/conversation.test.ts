@@ -1018,7 +1018,7 @@ test.each([
       expect(canvas.parameters.properties.action.enum).toContain("switch");
       expect(canvas.description).toMatch(/manual switcher|visible panel/);
       expect(instructions).toMatch(/directly asks to switch|duplicate names/i);
-      await w4View(client, 1, A.id);
+      await w4View(client, 1, A.id, { generation: 0 });
 
       // Working with another map by request never switches the visible panel.
       w4EmitTool(
@@ -1243,7 +1243,7 @@ test.each(models)(
       };
       const { client, api } = await w4Open(h, saved, "map", panel);
       const live = model === "gpt-live-1.2";
-      await w4View(client, 1, A.id);
+      await w4View(client, 1, A.id, { generation: 0 });
       api.emit("input_audio_buffer.speech_started");
       // Original utterance view generation: A binding generation 0.
       const reserve = async (board: string, generation: number) => {
@@ -1263,9 +1263,9 @@ test.each(models)(
       };
       // A -> C -> A by hand while the utterance is delayed.
       await reserve(C.id, 1);
-      await w4View(client, 2, C.id);
+      await w4View(client, 2, C.id, { generation: 1 });
       await reserve(A.id, 2);
-      await w4View(client, 3, A.id);
+      await w4View(client, 3, A.id, { generation: 2 });
       w4EmitTool(
         api,
         live,
@@ -1415,7 +1415,7 @@ test("a lost switch result reconciles the applied ready B view without repeating
     await client.receive(connected);
     const api = sockets.at(-1)!;
     api.onopen!();
-    await w4View(client, 1, A.id);
+    await w4View(client, 1, A.id, { generation: 0 });
     api.emit("input_audio_buffer.speech_started");
     w4EmitTool(
       api,
@@ -1557,7 +1557,7 @@ test("switch refuses deleted and foreign maps without changing the binding", asy
       snapshots: true,
     };
     const { client, api } = await w4Open(h, saved, "map", panel);
-    await w4View(client, 1, A.id);
+    await w4View(client, 1, A.id, { generation: 0 });
     let seen = 0;
     for (const [i, target] of [deleted.id, foreign.id].entries()) {
       api.emit("input_audio_buffer.speech_started");
@@ -1666,7 +1666,7 @@ test.each([
       };
       const { client, api } = await w4Open(h, saved, "map", panel);
       const live = model === "gpt-live-1.2";
-      await w4View(client, 1, A.id);
+      await w4View(client, 1, A.id, { generation: 0 });
       api.emit("input_audio_buffer.speech_started");
       // Manual A -> C -> A advances the binding generation to 2.
       const toC = (await h.behavior.callRpc("reserveBoardSwitch", {
@@ -1681,7 +1681,7 @@ test.each([
         panel,
         ticket: toC.ticket,
       });
-      await w4View(client, 2, C.id);
+      await w4View(client, 2, C.id, { generation: 1 });
       const toA = (await h.behavior.callRpc("reserveBoardSwitch", {
         thread: "map",
         panel,
@@ -1694,7 +1694,7 @@ test.each([
         panel,
         ticket: toA.ticket,
       });
-      await w4View(client, 3, A.id);
+      await w4View(client, 3, A.id, { generation: 2 });
       // A plain invalidation view must not replace the utterance generation.
       await client.receive(
         JSON.stringify({ type: "view", version: 4, text: "" }),
@@ -1864,7 +1864,7 @@ test.each(models)(
       };
       const { client, api } = await w4Open(h, saved, "map", panel);
       const live = model === "gpt-live-1.2";
-      await w4View(client, 1, A.id);
+      await w4View(client, 1, A.id, { generation: 0 });
       const recording = (await h.behavior.callRpc("startTrace", {
         thread: "map",
         board: A.id,
@@ -1973,7 +1973,7 @@ test.each(["open", "new"] as const)(
         snapshots: true,
       };
       const { client, api } = await w4Open(h, saved, "map", panel);
-      await w4View(client, 1, A.id);
+      await w4View(client, 1, A.id, { generation: 0 });
       api.emit("input_audio_buffer.speech_started");
       const reservation = (await h.behavior.callRpc("reserveBoardSwitch", {
         thread: "map",
@@ -2051,7 +2051,7 @@ test("voice earlier than manual leaves the later manual choice applied", async (
       snapshots: true,
     };
     const { client, api } = await w4Open(h, saved, "map", panel);
-    await w4View(client, 1, A.id);
+    await w4View(client, 1, A.id, { generation: 0 });
     api.emit("input_audio_buffer.speech_started");
     w4EmitTool(
       api,
@@ -2084,7 +2084,7 @@ test("voice earlier than manual leaves the later manual choice applied", async (
       panel,
       ticket: manual.ticket,
     });
-    await w4View(client, 2, C.id);
+    await w4View(client, 2, C.id, { generation: 1 });
     const guard = {
       id: command.id as string,
       from: command.fromBoard as string,
@@ -2150,7 +2150,7 @@ test("voice switch requires a live registered panel and call, and call end revok
     };
     // Without a live panel/call token, switching is refused.
     const bare = await w4Open(h, saved, "map");
-    await w4View(bare.client, 1, A.id);
+    await w4View(bare.client, 1, A.id, { generation: 0 });
     bare.api.emit("input_audio_buffer.speech_started");
     w4EmitTool(
       bare.api,
@@ -2179,7 +2179,7 @@ test("voice switch requires a live registered panel and call, and call end revok
 
     const panel = await w4Panel(h, "map");
     const { client, api } = await w4Open(h, saved, "map", panel);
-    await w4View(client, 2, A.id);
+    await w4View(client, 2, A.id, { generation: 0 });
     api.emit("input_audio_buffer.speech_started");
     w4EmitTool(
       api,
@@ -2247,7 +2247,7 @@ test("closing and reopening a panel does not confirm a revoked voice switch", as
       snapshots: true,
     };
     const { client, api } = await w4Open(h, saved, "map", panel);
-    await w4View(client, 1, A.id);
+    await w4View(client, 1, A.id, { generation: 0 });
     api.emit("input_audio_buffer.speech_started");
     w4EmitTool(
       api,
@@ -2319,7 +2319,7 @@ test.each([
         parallel,
       };
       const { client, api } = await w4Open(h, saved, "map", panel);
-      await w4View(client, 1, A.id);
+      await w4View(client, 1, A.id, { generation: 0 });
       api.emit("input_audio_buffer.speech_started");
       api.emit("session.delegation.created", {
         delegation: { id: "delegation-1" },
@@ -2486,7 +2486,7 @@ test("voice switch never reports success for a loading placeholder or a stale ge
       snapshots: true,
     };
     const { client, api } = await w4Open(h, saved, "map", panel);
-    await w4View(client, 1, A.id);
+    await w4View(client, 1, A.id, { generation: 0 });
     api.emit("input_audio_buffer.speech_started");
     w4EmitTool(
       api,
@@ -2513,7 +2513,11 @@ test("voice switch never reports success for a loading placeholder or a stale ge
       JSON.stringify({
         type: "view",
         version: 3,
-        text: JSON.stringify({ boardId: B.id, available: false }),
+        text: JSON.stringify({
+          boardId: B.id,
+          available: false,
+          generation: 1,
+        }),
       }),
     );
     api.emit("input_audio_buffer.speech_started");
@@ -2654,7 +2658,7 @@ test.each(models)(
         snapshots: true,
       };
       const { client, api } = await w4Open(h, saved, "map", panel);
-      await w4View(client, 1, A.id);
+      await w4View(client, 1, A.id, { generation: 0 });
       api.emit("input_audio_buffer.speech_started");
       await h.behavior.callRpc("openBoard", {
         thread: "map",
@@ -2662,7 +2666,7 @@ test.each(models)(
         generation: 1,
         panel,
       });
-      await w4View(client, 2, B.id);
+      await w4View(client, 2, B.id, { generation: 1 });
       api.emit("input_audio_buffer.speech_started");
       holdGet = true;
       enteredPromise = new Promise((resolve) => (entered = resolve));
@@ -2726,7 +2730,7 @@ test("ending an old voice connection revokes only its call, not a new call on th
     const secondCall = w4ReadyCall(second.client);
     expect(secondCall).toBeTruthy();
     expect(secondCall).not.toBe(firstCall);
-    await w4View(second.client, 1, A.id);
+    await w4View(second.client, 1, A.id, { generation: 0 });
     await first.client.close();
     // The finished call cannot authorize another switch.
     const oldCall = (await h.behavior.callRpc("reserveBoardSwitch", {
@@ -2802,7 +2806,7 @@ test("a late voiceCall registration does not revive an ended call and audio only
     const { client, api } = await w4Open(h, saved, "map", panel);
     const call = w4ReadyCall(client);
     expect(call).toBeTruthy();
-    await w4View(client, 1, A.id);
+    await w4View(client, 1, A.id, { generation: 0 });
     holdGet = true;
     enteredPromise = new Promise((resolve) => (entered = resolve));
     gatePromise = new Promise((resolve) => (release = resolve));
@@ -2894,7 +2898,7 @@ test.each(["gpt-realtime-2.1", "gpt-live-1.2"] as const)(
       await client.receive(connected);
       const api = sockets.at(-1)!;
       api.onopen!();
-      await w4View(client, 1, A.id);
+      await w4View(client, 1, A.id, { generation: 0 });
       api.emit("input_audio_buffer.speech_started");
       const live = model === "gpt-live-1.2";
       w4EmitTool(

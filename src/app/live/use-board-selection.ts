@@ -23,6 +23,8 @@ type BoardSnapshot = {
 type SwitchStatus = {
   status: "unknown" | "reserved" | "applied" | "failed";
   board?: string;
+  from?: string;
+  sourceGeneration?: number;
   generation?: number;
   archived?: boolean;
   name?: string;
@@ -39,7 +41,6 @@ export function usePanelBoards(
 ) {
   const [panel] = useState(() => crypto.randomUUID());
   const [generation, setGeneration] = useState(0);
-  const generationRef = useRef(0);
   const attemptRef = useRef(0);
   const [intent, setIntent] = useState(0);
   const requestRef = useRef(0);
@@ -63,19 +64,30 @@ export function usePanelBoards(
       !current || current.includes(id) ? current : [...current, id],
     );
   }, []);
-  // Only server-confirmed binding generations are exposed to the map view.
-  const syncGeneration = useCallback((value: number | undefined) => {
-    if (typeof value !== "number") return;
-    generationRef.current = value;
-    setGeneration(value);
-  }, []);
+  // A confirmed snapshot is the only source of the (board, generation) pair.
+  const applySnapshot = useCallback(
+    (
+      nextBoard: string | null,
+      value: number | undefined,
+      boards?: BoardCard[],
+    ) => {
+      if (typeof value !== "number") return false;
+      setGeneration(value);
+      setBoard(nextBoard);
+      boardRef.current = nextBoard;
+      if (typeof nextBoard === "string") addKnownBoard(nextBoard);
+      if (boards) {
+        setMaps(boards);
+        setKnownBoards(boards.map((item) => item.id));
+      }
+      return true;
+    },
+    [addKnownBoard],
+  );
   // Manual attempts whose completion was not confirmed by the server yet.
   // Each record is kept until an explicit idempotent revocation succeeds.
   const revocations = useRef(
-    new Map<
-      number,
-      { thread: string; panel: string; intent: number; ticket?: number }
-    >(),
+    new Map<number, { thread: string; panel: string; intent: number }>(),
   );
   const flushRef = useRef<Promise<void>>(Promise.resolve());
   const flushRevocations = useCallback(async () => {
@@ -100,25 +112,13 @@ export function usePanelBoards(
     return run;
   }, [report, rpc]);
   const rememberRevocation = useCallback(
-    (intent: number, ticket?: number) => {
-      revocations.current.set(intent, {
-        thread: threadId,
-        panel,
-        intent,
-        ...(ticket === undefined ? {} : { ticket }),
-      });
+    (intent: number) => {
+      revocations.current.set(intent, { thread: threadId, panel, intent });
     },
     [panel, threadId],
   );
-  const connection = useRealtimeConnectionState();
-  useEffect(() => {
-    if (connection !== "connected") return;
-    if (!revocations.current.size) return;
-    void flushRevocations();
-  }, [connection, flushRevocations]);
-  const refreshMaps = useCallback(
+  const fetchConfirmed = useCallback(
     async (intent?: number) => {
-      if (revocations.current.size) await flushRevocations();
       const request = requestRef.current;
       const state = ++stateRequest.current;
       const snapshot = await rpc.call("boardState", {
@@ -131,7 +131,7 @@ export function usePanelBoards(
         state !== stateRequest.current ||
         request !== requestRef.current
       )
-        return snapshot.boards;
+        return { stale: true as const, boards: snapshot.boards };
       const confirmed = await rpc.call("confirmPanel", {
         thread: threadId,
         panel,
@@ -142,15 +142,34 @@ export function usePanelBoards(
         state !== stateRequest.current ||
         request !== requestRef.current
       )
-        return confirmed.boards;
-      syncGeneration(confirmed.generation);
-      setMaps(confirmed.boards);
-      setKnownBoards(confirmed.boards.map((item) => item.id));
-      setBoard(confirmed.board);
+        return { stale: true as const, boards: confirmed.boards };
+      return { stale: false as const, confirmed };
+    },
+    [panel, rpc, threadId],
+  );
+  const refreshMaps = useCallback(
+    async (intent?: number) => {
+      if (revocations.current.size) await flushRevocations();
+      const result = await fetchConfirmed(intent);
+      if (result.stale) return result.boards;
+      const { confirmed } = result;
+      applySnapshot(confirmed.board, confirmed.generation, confirmed.boards);
       return confirmed.boards;
     },
-    [flushRevocations, panel, rpc, threadId, syncGeneration],
+    [applySnapshot, fetchConfirmed, flushRevocations],
   );
+  const connection = useRealtimeConnectionState();
+  const previousConnection = useRef(connection);
+  useEffect(() => {
+    const previous = previousConnection.current;
+    previousConnection.current = connection;
+    if (connection !== "connected" || previous === "connected") return;
+    void (async () => {
+      if (revocations.current.size) await flushRevocations();
+      if (!alive.current) return;
+      await refreshMaps().catch(report);
+    })();
+  }, [connection, flushRevocations, refreshMaps, report]);
   function beginSwitch() {
     switches.current++;
     switchingRef.current = true;
@@ -199,15 +218,19 @@ export function usePanelBoards(
     setIntent(next);
     return next;
   }
+  async function reconcileSnapshot(request: number, intent?: number) {
+    if (requestRef.current !== request) return undefined;
+    const result = await fetchConfirmed(intent);
+    if (result.stale || requestRef.current !== request) return undefined;
+    const { confirmed } = result;
+    applySnapshot(confirmed.board, confirmed.generation, confirmed.boards);
+    return confirmed;
+  }
   async function reconcileBoard(request: number) {
     try {
-      const actual = await rpc.call("boardFor", threadId);
-      if (requestRef.current === request) {
-        if (actual) addKnownBoard(actual);
-        setBoard(actual);
-      }
+      await reconcileSnapshot(request);
     } catch {
-      // Keep the last confirmed selection when reconciliation is unavailable.
+      // Keep the last confirmed pair when reconciliation is unavailable.
     }
   }
   async function reconcileManual(
@@ -215,10 +238,10 @@ export function usePanelBoards(
     next: string,
     value: unknown,
   ): Promise<BoardSwitchResult> {
-    let actual: string | null | undefined;
+    let state: BoardSnapshot | undefined;
     let failed = false;
     try {
-      actual = await rpc.call("boardFor", threadId);
+      state = await reconcileSnapshot(request);
     } catch {
       failed = true;
     }
@@ -232,55 +255,26 @@ export function usePanelBoards(
         ok: false,
         error: "The map switch outcome is unknown. Check the current view.",
       };
-    if (actual === next) {
-      let state: BoardSnapshot | undefined;
-      try {
-        state = await rpc.call("boardState", { thread: threadId, panel });
-      } catch {
-        state = undefined;
-      }
-      if (requestRef.current !== request)
-        return {
-          ok: false,
-          error: "The view changed. Switch again from the current map.",
-        };
-      if (state && state.board === next) {
-        syncGeneration(state.generation);
-        if (alive.current) setMaps(state.boards);
-        addKnownBoard(next);
-        setBoard(next);
-        const card = state.boards.find((item) => item.id === next);
-        return {
-          ok: true,
-          board: next,
-          archived: card?.archived,
-          name: card?.name,
-          generation: state.generation,
-          reconciled: true,
-        };
-      }
-      if (state) {
-        syncGeneration(state.generation);
-        if (alive.current) setMaps(state.boards);
-        if (state.board) addKnownBoard(state.board);
-        setBoard(state.board);
-      } else if (actual) {
-        addKnownBoard(actual);
-      }
-      report(value);
+    if (!state)
       return {
         ok: false,
         error: "The map switch outcome is unknown. Check the current view.",
       };
-    }
-    if (typeof actual === "string") {
-      addKnownBoard(actual);
-      setBoard(actual);
+    if (state.board === next) {
+      const card = state.boards.find((item) => item.id === next);
+      return {
+        ok: true,
+        board: next,
+        archived: card?.archived,
+        name: card?.name,
+        generation: state.generation,
+        reconciled: true,
+      };
     }
     report(value);
     return {
       ok: false,
-      board: typeof actual === "string" ? actual : undefined,
+      board: typeof state.board === "string" ? state.board : undefined,
       error:
         value instanceof Error
           ? value.message
@@ -313,13 +307,13 @@ export function usePanelBoards(
     if (
       status?.status === "applied" &&
       status.board === next &&
+      status.from === guard.from &&
+      status.sourceGeneration === guard.generation &&
       status.currentBoard === next &&
       status.generation !== undefined &&
       status.currentGeneration === status.generation
     ) {
-      syncGeneration(status.generation);
-      addKnownBoard(next);
-      if (alive.current) setBoard(next);
+      applySnapshot(next, status.generation);
       return {
         ok: true,
         board: next,
@@ -329,10 +323,12 @@ export function usePanelBoards(
         reconciled: true,
       };
     }
-    if (typeof status?.currentBoard === "string") {
-      addKnownBoard(status.currentBoard);
-      if (alive.current) setBoard(status.currentBoard);
-    }
+    if (
+      status &&
+      status.currentGeneration !== undefined &&
+      (typeof status.currentBoard === "string" || status.currentBoard === null)
+    )
+      applySnapshot(status.currentBoard, status.currentGeneration);
     report(value);
     if (status?.status === "failed")
       return {
@@ -389,6 +385,7 @@ export function usePanelBoards(
     let reconciled: Promise<void> | undefined;
     let intent: number | undefined;
     let consumed = false;
+    let staleResponse = false;
     let reservedTicket: number | null | undefined;
     let outcome: BoardSwitchResult = {
       ok: false,
@@ -396,7 +393,7 @@ export function usePanelBoards(
     };
     beginSwitch();
     try {
-      if (revocations.current.size) await flushRevocations();
+      if (revocations.current.size) void flushRevocations();
       const reservation = await rpc.call("reserveBoardSwitch", {
         thread: threadId,
         panel,
@@ -406,10 +403,16 @@ export function usePanelBoards(
       reservedTicket = reservation.ticket;
       if (!alive.current)
         return { ok: false, error: "The Flux panel is no longer visible." };
-      if (requestRef.current === request)
-        syncGeneration(reservation.generation);
+      if (requestRef.current !== request) {
+        // A delayed reservation of an older request has no side effects.
+        staleResponse = true;
+        return {
+          ok: false,
+          error: "The view changed. Switch again from the current map.",
+        };
+      }
       if (reservation.ticket === null) {
-        if (requestRef.current === request) await reconcileBoard(request);
+        await reconcileBoard(request);
         return {
           ok: false,
           error: signal?.aborted
@@ -445,7 +448,6 @@ export function usePanelBoards(
             !alive.current
           )
             return;
-          syncGeneration(selected.generation);
           if (!selected.selected) {
             reconciled = reconcileBoard(request);
             outcome = {
@@ -454,8 +456,7 @@ export function usePanelBoards(
             };
             return;
           }
-          addKnownBoard(selected.id);
-          setBoard(selected.id);
+          applySnapshot(selected.id, selected.generation);
           outcome = {
             ok: true,
             board: selected.id,
@@ -484,11 +485,14 @@ export function usePanelBoards(
       try {
         // A sent RPC is not a consumed reservation: keep an unconfirmed
         // completion until the server confirms the idempotent revocation.
-        if (!consumed && !outcome.ok && reservedTicket !== null) {
-          rememberRevocation(attempt, reservedTicket);
-          await flushRevocations();
-        } else if (consumed && !outcome.ok && reservedTicket !== null) {
-          // The handler ran; its own finally already released the ticket.
+        if (
+          !staleResponse &&
+          !consumed &&
+          !outcome.ok &&
+          reservedTicket !== null
+        ) {
+          rememberRevocation(attempt);
+          void flushRevocations();
         }
         if (alive.current && requestRef.current === request) {
           pending.current = null;
@@ -520,10 +524,11 @@ export function usePanelBoards(
     pending.current = "new";
     let intent: number | undefined;
     let consumed = false;
+    let staleResponse = false;
     let reservedTicket: number | null | undefined;
     beginSwitch();
     try {
-      if (revocations.current.size) await flushRevocations();
+      if (revocations.current.size) void flushRevocations();
       const reservation = await rpc.call("reserveBoardSwitch", {
         thread: threadId,
         panel,
@@ -531,8 +536,10 @@ export function usePanelBoards(
       });
       reservedTicket = reservation.ticket;
       if (!alive.current) return;
-      if (requestRef.current !== request) return;
-      syncGeneration(reservation.generation);
+      if (requestRef.current !== request) {
+        staleResponse = true;
+        return;
+      }
       if (reservation.ticket === null) {
         await reconcileBoard(request);
         return;
@@ -555,13 +562,11 @@ export function usePanelBoards(
             }),
         apply: (created) => {
           if (requestRef.current !== request || !alive.current) return;
-          syncGeneration(created.generation);
           if (!created.selected) {
             void reconcileBoard(request);
             return;
           }
-          addKnownBoard(created.id);
-          setBoard(created.id);
+          applySnapshot(created.id, created.generation);
         },
       });
     } catch (value) {
@@ -575,9 +580,9 @@ export function usePanelBoards(
       try {
         // Keep an unconfirmed manual completion until the server confirms its
         // idempotent revocation; a newer attempt is never touched.
-        if (!consumed && reservedTicket !== null) {
-          rememberRevocation(attempt, reservedTicket);
-          await flushRevocations();
+        if (!staleResponse && !consumed && reservedTicket !== null) {
+          rememberRevocation(attempt);
+          void flushRevocations();
         }
         if (alive.current && requestRef.current === request) {
           pending.current = null;

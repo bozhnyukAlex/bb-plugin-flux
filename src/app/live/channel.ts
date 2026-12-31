@@ -232,6 +232,20 @@ export class CanvasChannel {
         }
         continue;
       }
+      if (
+        contextGeneration !== undefined &&
+        waiting.outcomeGeneration !== undefined &&
+        contextGeneration !== waiting.outcomeGeneration
+      ) {
+        // Another panel moved the same target map to a newer generation while
+        // this opening was still waiting; that opening can never confirm.
+        this.failWait(
+          operation,
+          waiting,
+          "Map switch interrupted. Check the current view.",
+        );
+        continue;
+      }
       if (failed) {
         this.failWait(
           operation,
@@ -292,7 +306,14 @@ export class CanvasChannel {
         : undefined;
     let generation: number | undefined;
     if (waiting.outcomeGeneration !== undefined) {
-      if (contextGeneration !== waiting.outcomeGeneration) return;
+      if (contextGeneration !== waiting.outcomeGeneration) {
+        this.failWait(
+          operation,
+          waiting,
+          "Map switch interrupted. Check the current view.",
+        );
+        return;
+      }
       generation = waiting.outcomeGeneration;
     } else generation = contextGeneration;
     waiting.settled = true;
@@ -428,11 +449,7 @@ export class CanvasChannel {
         "Map switch superseded by a newer command.",
       );
     const controller = new AbortController();
-    const sourceGeneration =
-      request.fromGeneration ??
-      (typeof this.view.context.generation === "number"
-        ? this.view.context.generation
-        : 0);
+    const sourceGeneration = request.fromGeneration ?? 0;
     let settleWait!: (result: SwitchWaitResult) => void;
     const waiting = new Promise<SwitchWaitResult>((resolve) => {
       settleWait = resolve;
