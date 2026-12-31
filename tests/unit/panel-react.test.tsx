@@ -6090,6 +6090,156 @@ test("a delayed Start request after a normal panel close is rejected and stops n
   }
 });
 
+test("closing a panel during the server access check rejects Start without a recording or map.initial", async () => {
+  let holdGet = false;
+  let getArrived!: () => void;
+  const getHeld = new Promise<void>((resolve) => {
+    getArrived = resolve;
+  });
+  let releaseGet!: () => void;
+  const getGate = new Promise<void>((resolve) => {
+    releaseGet = resolve;
+  });
+  const host = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk({
+      get: async ({ threadId }: { threadId: string }) => {
+        if (threadId === "t1" && holdGet) {
+          holdGet = false;
+          getArrived();
+          await getGate;
+        }
+        return makeThreadResponse({ id: threadId, projectId: "p1" });
+      },
+    }),
+  });
+  plugin(host.bb);
+  const rpc = host.harness.behavior.callRpc;
+  try {
+    const A = await createMap(host.harness, "t1", "A");
+    const B = await createMap(host.harness, "t2", "B");
+    // A neighbouring panel owns an active recording on B of the same thread.
+    const panel2 = crypto.randomUUID();
+    const snapshot2 = (await rpc("boardState", {
+      thread: "t1",
+      panel: panel2,
+    })) as { lease: number };
+    await rpc("confirmPanel", {
+      thread: "t1",
+      panel: panel2,
+      lease: snapshot2.lease,
+    });
+    const toB = (await rpc("reserveBoardSwitch", {
+      thread: "t1",
+      panel: panel2,
+      generation: 1,
+    })) as { ticket: number | null };
+    expect(toB.ticket).not.toBeNull();
+    await rpc("openBoard", {
+      thread: "t1",
+      board: B.id,
+      generation: 1,
+      panel: panel2,
+      ticket: toB.ticket,
+    });
+    const neighbour = (await rpc("startTrace", {
+      thread: "t1",
+      board: B.id,
+      panel: panel2,
+    })) as { session: string };
+    const panel3 = crypto.randomUUID();
+    const snapshot3 = (await rpc("boardState", {
+      thread: "t1",
+      panel: panel3,
+    })) as { lease: number };
+    await rpc("confirmPanel", {
+      thread: "t1",
+      panel: panel3,
+      lease: snapshot3.lease,
+    });
+    const backA = (await rpc("reserveBoardSwitch", {
+      thread: "t1",
+      panel: panel3,
+      generation: 2,
+    })) as { ticket: number | null };
+    expect(backA.ticket).not.toBeNull();
+    await rpc("openBoard", {
+      thread: "t1",
+      board: A.id,
+      generation: 2,
+      panel: panel3,
+      ticket: backA.ticket,
+    });
+    expect(await rpc("boardFor", "t1")).toBe(A.id);
+    const closing: Promise<unknown>[] = [];
+    hoisted.rpc.call = vi.fn((method: string, input: unknown) => {
+      const result = rpc(method, input);
+      if (method === "closePanel") closing.push(result);
+      return result;
+    });
+    const report = () => {};
+    let first: ReturnType<typeof usePanelBoards> | undefined;
+    let firstTrace: ReturnType<typeof useTrace> | undefined;
+    function First() {
+      const stopRef = useRef<() => Promise<void>>(async () => {});
+      first = usePanelBoards(
+        "t1",
+        hoisted.rpc as unknown as Parameters<typeof usePanelBoards>[1],
+        report,
+        stopRef,
+      );
+      firstTrace = useTrace(
+        "t1",
+        first.board ?? "",
+        report,
+        first.panel,
+        first.switchingRef,
+      );
+      stopRef.current = firstTrace.stopOwn;
+      return null;
+    }
+    const view = await mount(createElement(First));
+    await vi.waitFor(() => expect(first?.board).toBe(A.id));
+    expect(firstTrace?.owned).toEqual([]);
+    holdGet = true;
+    let starting!: Promise<void>;
+    await act(async () => {
+      starting = firstTrace!.control("start");
+    });
+    await getHeld;
+    // Close the panel while Start waits inside the SDK access check.
+    await view.cleanup();
+    await act(async () => {
+      await Promise.all(closing);
+    });
+    releaseGet();
+    await act(async () => {
+      await starting;
+    });
+    expect(
+      host.bb.storage
+        .database()
+        .prepare("SELECT board,id,ended FROM recordings ORDER BY board")
+        .all(),
+    ).toEqual([{ board: B.id, id: neighbour.session, ended: null }]);
+    expect(
+      host.bb.storage
+        .database()
+        .prepare("SELECT count(*) AS n FROM recordings WHERE board=?")
+        .get(A.id),
+    ).toEqual({ n: 0 });
+    expect(
+      host.bb.storage
+        .database()
+        .prepare("SELECT count(*) AS n FROM trace_events")
+        .get(),
+    ).toEqual({ n: 1 });
+  } finally {
+    await host.harness.lifecycle.dispose();
+  }
+});
+
 test("a refused panel switch or creation is visible on the open map, not only in the chooser", async () => {
   vi.stubGlobal(
     "ResizeObserver",

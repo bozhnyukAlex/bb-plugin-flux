@@ -402,6 +402,9 @@ export function createTrace(
       }) => {
         if (boards.panelClosed(caller, panel)) throw Error("Panel is closed.");
         await boards.bound(caller, board);
+        // Closing the panel during the asynchronous access check must not
+        // leave an active recording without a client.
+        if (boards.panelClosed(caller, panel)) throw Error("Panel is closed.");
         if (boards.switching(caller)) throw Error("Map is switching.");
         if (active.has(board)) throw Error("Already recording this map.");
         const scene = read(board);
