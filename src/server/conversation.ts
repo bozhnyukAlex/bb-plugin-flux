@@ -260,6 +260,7 @@ export function registerConversation(
     const { signal } = controller;
     let emit: Emit | undefined;
     let recordingBoard: string | undefined;
+    let panelId: string | undefined;
     const transcriptIds = new Set<string>();
     let bridge: ReturnType<typeof canvasBridge> | undefined;
     let socket: WebSocket | undefined;
@@ -267,8 +268,10 @@ export function registerConversation(
     let state: "offer" | "negotiating" | "answer" | "attaching" | "ready" =
       "offer";
     const threadParam = url.searchParams.get("thread");
+    const panelParam = url.searchParams.get("panel");
     const choiceParams = new URLSearchParams(url.searchParams);
     choiceParams.delete("thread");
+    choiceParams.delete("panel");
     let scopeProject: string | undefined;
     let attach: () => void;
     let send: (message: FromProvider) => void;
@@ -447,6 +450,12 @@ export function registerConversation(
         );
       if (!threadParam || !/^[A-Za-z0-9_-]+$/.test(threadParam))
         return finish("Voice session thread identity is unavailable.");
+      if (panelParam !== null) {
+        const parsed = z.uuid().safeParse(panelParam);
+        if (!parsed.success)
+          return finish("Voice session panel identity is unavailable.");
+        panelId = parsed.data;
+      }
       try {
         const thread = await bb.sdk.threads.get({ threadId: threadParam });
         if (thread.deletedAt) throw Error("Thread unavailable.");
@@ -479,6 +488,8 @@ export function registerConversation(
           emit,
           savedFactory(threadParam!, scopeProject!),
           recordingBoard,
+          panelId,
+          (board) => view(threadParam!, board),
         );
       const endpoint = result.url;
       attach = () => connect(endpoint, authorization);

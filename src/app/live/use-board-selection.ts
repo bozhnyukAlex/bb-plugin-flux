@@ -2,7 +2,11 @@ import { useRealtime, type useRpc } from "@get-bb/plugin-sdk/app";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { rpcContract } from "../../server";
-import type { BoardCard } from "../../shared/boards";
+import type {
+  BoardCard,
+  BoardSwitchGuard,
+  BoardSwitchResult,
+} from "../../shared/boards";
 import { switchPanelBoard } from "./board-switch";
 
 type Rpc = ReturnType<typeof useRpc<typeof rpcContract>>;
@@ -136,26 +140,47 @@ export function usePanelBoards(
       // Keep the last confirmed selection when reconciliation is unavailable.
     }
   }
-  async function switchBoard(next: string) {
-    if (next === boardRef.current && pending.current === null) return;
+  async function runSwitch(
+    next: string,
+    guard?: BoardSwitchGuard,
+  ): Promise<BoardSwitchResult> {
+    if (next === boardRef.current && pending.current === null) {
+      const currentMap = maps.find((item) => item.id === next);
+      return {
+        ok: true,
+        board: next,
+        already: true,
+        archived: currentMap?.archived,
+        name: currentMap?.name,
+      };
+    }
     report("");
     const request = ++requestRef.current;
     const attempt = nextGeneration();
     pending.current = next;
     let reconciled: Promise<void> | undefined;
     let intent: number | undefined;
+    let outcome: BoardSwitchResult = {
+      ok: false,
+      error: "Map switch failed.",
+    };
     beginSwitch();
     try {
       const reservation = await rpc.call("reserveBoardSwitch", {
         thread: threadId,
         panel,
         generation: attempt,
+        ...(guard ? { guard } : {}),
       });
-      if (!alive.current) return;
+      if (!alive.current)
+        return { ok: false, error: "The Flux panel is no longer visible." };
       syncGeneration(reservation.generation);
       if (reservation.ticket === null) {
         if (requestRef.current === request) await reconcileBoard(request);
-        return;
+        return {
+          ok: false,
+          error: "The view changed. Switch again from the current map.",
+        };
       }
       const ticket = reservation.ticket;
       await switchPanelBoard({
@@ -168,26 +193,42 @@ export function usePanelBoards(
             generation: attempt,
             panel,
             ticket,
+            ...(guard ? { guard } : {}),
           }),
         apply: (selected) => {
           if (requestRef.current !== request) return;
           syncGeneration(selected.generation);
           if (!selected.selected) {
             reconciled = reconcileBoard(request);
+            outcome = {
+              ok: false,
+              error: "The view changed. Switch again from the current map.",
+            };
             return;
           }
           addKnownBoard(selected.id);
           setBoard(selected.id);
+          outcome = {
+            ok: true,
+            board: selected.id,
+            archived: selected.archived,
+            name: selected.name,
+            generation: selected.generation,
+          };
         },
       });
       if (reconciled) await reconciled;
+      return outcome;
     } catch (value) {
       if (requestRef.current === request) {
         intent = attempt;
         await reconcileBoard(request);
         report(value);
       }
-      return;
+      return {
+        ok: false,
+        error: value instanceof Error ? value.message : "Map switch failed.",
+      };
     } finally {
       try {
         if (alive.current && requestRef.current === request) {
@@ -199,6 +240,12 @@ export function usePanelBoards(
         await reconcile();
       }
     }
+  }
+  async function switchBoard(next: string) {
+    await runSwitch(next);
+  }
+  async function switchBoardGuarded(next: string, guard?: BoardSwitchGuard) {
+    return runSwitch(next, guard);
   }
   async function newBoard() {
     report("");
@@ -286,6 +333,7 @@ export function usePanelBoards(
     switchingRef,
     refreshMaps,
     switchBoard,
+    switchBoardGuarded,
     newBoard,
     renameBoard,
     archiveBoard,

@@ -46,6 +46,22 @@ export type BoardCard = z.infer<typeof boardCard>;
 
 export const boardRef = z.strictObject({ thread, board: thread });
 export type BoardRef = z.infer<typeof boardRef>;
+/** A voice map switch is accepted only from the view generation that asked for it. */
+export const boardSwitchGuard = z.strictObject({
+  id: z.string().min(1).max(128),
+  from: thread,
+  generation: z.number().int().nonnegative(),
+});
+export type BoardSwitchGuard = z.infer<typeof boardSwitchGuard>;
+export type BoardSwitchResult = {
+  ok: boolean;
+  board?: string;
+  error?: string;
+  already?: boolean;
+  archived?: boolean;
+  name?: string;
+  generation?: number;
+};
 
 /** A visit boundary keeps scene revisions and out-of-rev activity separate. */
 export const boardBoundary = z.strictObject({

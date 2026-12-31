@@ -1,6 +1,9 @@
 import { setImmediate } from "node:timers/promises";
 
-import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+import {
+  createFakePluginHost,
+  makeThreadResponse,
+} from "@get-bb/plugin-sdk/testing";
 import { afterEach, expect, test, vi } from "vitest";
 
 import plugin from "../../src/server";
@@ -41,7 +44,7 @@ class Provider {
   }
 }
 
-async function setup(secret = key) {
+async function setup(secret = key, sdk = threadSdk()) {
   vi.stubGlobal("WebSocket", Provider);
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
     expect(new Headers(init.headers).get("Authorization")).toBe(
@@ -69,7 +72,7 @@ async function setup(secret = key) {
   const host = createFakePluginHost({
     pluginId: "flux",
     settings: { openaiApiKey: secret },
-    sdk: threadSdk(),
+    sdk,
   });
   plugin(host.bb);
   const h = host.harness;
@@ -761,3 +764,835 @@ test.each(models)(
     }
   },
 );
+
+async function w4Open(
+  h: Awaited<ReturnType<typeof setup>>,
+  saved: typeof defaultPreferences,
+  thread: string,
+  panel?: string,
+) {
+  await h.behavior.callRpc("saveVoiceSettings", saved);
+  const params = new URLSearchParams({
+    ...voiceChoice(saved),
+    thread,
+    ...(panel ? { panel } : {}),
+  });
+  const client = await h.behavior.experimental_openWebSocket(
+    "/conversation?" + params,
+  );
+  await client.receive(offer);
+  await setImmediate();
+  if (!client.closeCalls.length) {
+    expect(JSON.parse(String(client.sent[0]))).toEqual({
+      type: "answer",
+      sdp: "test-answer",
+    });
+    await client.receive(connected);
+    sockets.at(-1)!.onopen!();
+  }
+  return { client, api: sockets.at(-1)! };
+}
+
+async function w4Panel(h: Awaited<ReturnType<typeof setup>>, thread: string) {
+  const panel = crypto.randomUUID();
+  const state = (await h.behavior.callRpc("boardState", {
+    thread,
+    panel,
+  })) as { lease: number };
+  await h.behavior.callRpc("confirmPanel", {
+    thread,
+    panel,
+    lease: state.lease,
+  });
+  return panel;
+}
+
+type W4Command = {
+  type?: string;
+  id?: string;
+  boardId?: string;
+  fromBoard?: string;
+  fromGeneration?: number;
+  version?: number;
+  command?: { action?: string; targets?: string[]; option?: string };
+};
+
+function w4Commands(client: { sent: readonly unknown[] }) {
+  return client.sent
+    .map((item) => JSON.parse(String(item)) as W4Command)
+    .filter((message) => message.type === "command");
+}
+
+function w4EmitTool(
+  api: Provider,
+  live: boolean,
+  calls: { name: string; callId: string; args: object }[],
+  sequence: number,
+) {
+  if (live) {
+    const id = "w4d" + sequence;
+    api.emit("response.event", {
+      delegation_id: id,
+      event_id: "w4created" + sequence,
+      event: { type: "response.created", response: { id: "w4r" + sequence } },
+    });
+    for (const [i, call] of calls.entries())
+      api.emit("response.event", {
+        delegation_id: id,
+        event_id: "w4item" + sequence + i,
+        event: {
+          type: "response.output_item.done",
+          item: {
+            type: "function_call",
+            name: call.name,
+            call_id: call.callId,
+            arguments: JSON.stringify(call.args),
+          },
+        },
+      });
+    api.emit("response.event", {
+      delegation_id: id,
+      event_id: "w4done" + sequence,
+      event: {
+        type: "response.completed",
+        response: { id: "w4r" + sequence, status: "completed" },
+      },
+    });
+  } else {
+    api.emit("response.created", { response: { id: "w4r" + sequence } });
+    for (const call of calls)
+      api.emit("response.output_item.done", {
+        response_id: "w4r" + sequence,
+        item: {
+          type: "function_call",
+          name: call.name,
+          call_id: call.callId,
+          arguments: JSON.stringify(call.args),
+        },
+      });
+    api.emit("response.done", {
+      response: { id: "w4r" + sequence, status: "completed" },
+    });
+  }
+}
+
+function w4Outputs(api: Provider) {
+  return api.sent.flatMap((message) => {
+    const item = message.item as
+      { type?: string; call_id?: string; output?: string } | undefined;
+    return item?.type === "function_call_output"
+      ? [{ callId: item.call_id, output: item.output ?? "" }]
+      : [];
+  });
+}
+
+async function w4OutputsAfter(api: Provider, previous: number, count: number) {
+  await vi.waitFor(() =>
+    expect(w4Outputs(api).length).toBeGreaterThanOrEqual(previous + count),
+  );
+  return w4Outputs(api).slice(previous);
+}
+
+async function w4View(
+  client: { receive: (data: string) => Promise<void> },
+  version: number,
+  boardId: string,
+  extra: Record<string, unknown> = {},
+) {
+  await client.receive(
+    JSON.stringify({
+      type: "view",
+      version,
+      text: JSON.stringify({ boardId, sceneRevision: 1, ...extra }),
+    }),
+  );
+}
+
+async function w4ApplySwitch(
+  h: Awaited<ReturnType<typeof setup>>,
+  client: {
+    sent: readonly unknown[];
+    receive: (data: string) => Promise<void>;
+  },
+  panel: string,
+  thread: string,
+  attempt: number,
+  nextVersion: number,
+  expectedBoard: string,
+) {
+  await vi.waitFor(() =>
+    expect(
+      w4Commands(client).filter(
+        (message) => message.command?.action === "switch",
+      ),
+    ).not.toHaveLength(0),
+  );
+  const command = w4Commands(client)
+    .filter((message) => message.command?.action === "switch")
+    .at(-1)!;
+  expect(command.boardId).toBe(expectedBoard);
+  const target = command.boardId!;
+  const guard = {
+    id: command.id as string,
+    from: command.fromBoard as string,
+    generation: command.fromGeneration as number,
+  };
+  const reservation = (await h.behavior.callRpc("reserveBoardSwitch", {
+    thread,
+    panel,
+    generation: attempt,
+    guard,
+  })) as { ticket: number | null };
+  expect(reservation.ticket).not.toBeNull();
+  const opened = (await h.behavior.callRpc("openBoard", {
+    thread,
+    board: target,
+    generation: attempt,
+    panel,
+    ticket: reservation.ticket,
+    guard,
+  })) as { id: string; selected: boolean };
+  expect(opened).toMatchObject({ id: target, selected: true });
+  await w4View(client, nextVersion, target);
+  await client.receive(
+    JSON.stringify({
+      type: "result",
+      id: command.id,
+      text: JSON.stringify({
+        ok: true,
+        boardId: target,
+        ready: true,
+      }),
+    }),
+  );
+  return command;
+}
+
+test.each([
+  ["gpt-realtime-2.1", "canvas"],
+  ["gpt-realtime-2.1", "agents"],
+  ["gpt-live-1.2", "canvas"],
+  ["gpt-live-1.2", "agents"],
+] as const)(
+  "voice %s / %s switches the visible map through the manual switcher without a new offer",
+  async (model, mode) => {
+    const h = await setup();
+    try {
+      const A = (await createMap(h, "map", "A")) as { id: string };
+      const B = (await createMap(h, "other", "Авторизация")) as {
+        id: string;
+      };
+      const panel = await w4Panel(h, "map");
+      const saved = {
+        ...defaultPreferences,
+        model,
+        mode,
+        snapshots: true,
+      };
+      const { client, api } = await w4Open(h, saved, "map", panel);
+      expect(HasSwitchTool(sessions, saved)).toBe(true);
+      const live = model === "gpt-live-1.2";
+      const session = sessions.at(-1) as {
+        instructions?: string;
+        delegation?: { responses: { instructions: string; tools: object[] } };
+        tools?: object[];
+      };
+      const tools = (
+        live ? session.delegation!.responses.tools : session.tools!
+      ) as {
+        name: string;
+        description: string;
+        parameters: {
+          properties: Record<string, { enum?: string[] }>;
+        };
+      }[];
+      const instructions = live
+        ? session.delegation!.responses.instructions
+        : session.instructions!;
+      const canvas = tools.find((tool) => tool.name === "canvas")!;
+      expect(canvas.parameters.properties.action.enum).toContain("switch");
+      expect(canvas.description).toMatch(/manual switcher|visible panel/);
+      expect(instructions).toMatch(/directly asks to switch|duplicate names/i);
+      await w4View(client, 1, A.id);
+
+      // Working with another map by request never switches the visible panel.
+      w4EmitTool(
+        api,
+        live,
+        [
+          {
+            name: "edit_graph",
+            callId: "editB",
+            args: {
+              boardId: B.id,
+              rev: 0,
+              nodes: [
+                {
+                  id: "bnode",
+                  template: "service",
+                  title: "B CONTENT",
+                  placement: { x: 0, y: 0 },
+                },
+              ],
+            },
+          },
+        ],
+        1,
+      );
+      let out = await w4OutputsAfter(api, 0, 1);
+      let seen = 1;
+      expect(JSON.parse(out[0].output)).toMatchObject({
+        ok: true,
+        boardId: B.id,
+      });
+      expect(await h.behavior.callRpc("boardFor", "map")).toBe(A.id);
+      expect(w4Commands(client)).toHaveLength(0);
+
+      // An explicit voice switch uses the common panel switcher and waits for
+      // the new view; one WebRTC/offer and one provider session stay in place.
+      await h.behavior.callRpc("archiveBoard", {
+        thread: "map",
+        board: B.id,
+        archived: true,
+      });
+      api.emit("input_audio_buffer.speech_started");
+      w4EmitTool(
+        api,
+        live,
+        [
+          {
+            name: "canvas",
+            callId: "switchB",
+            args: {
+              action: "switch",
+              boardId: B.id,
+              targets: [],
+              option: "",
+            },
+          },
+        ],
+        2,
+      );
+      const command = await w4ApplySwitch(h, client, panel, "map", 1, 2, B.id);
+      expect(command).toMatchObject({
+        boardId: B.id,
+        fromBoard: A.id,
+        fromGeneration: 0,
+        version: 1,
+        command: { action: "switch", targets: [], option: "" },
+      });
+      out = await w4OutputsAfter(api, seen, 1);
+      seen += 1;
+      expect(JSON.parse(out[0].output)).toMatchObject({
+        ok: true,
+        boardId: B.id,
+        ready: true,
+      });
+      expect(await h.behavior.callRpc("boardFor", "map")).toBe(B.id);
+      const listed = (await h.behavior.callRpc("boards", {
+        thread: "map",
+        panel,
+      })) as { id: string; archived: boolean; selected: boolean }[];
+      expect(listed.find((item) => item.id === B.id)).toMatchObject({
+        archived: true,
+        selected: true,
+      });
+      expect(sockets).toHaveLength(1);
+      expect(
+        client.sent.filter(
+          (item) => JSON.parse(String(item)).type === "answer",
+        ),
+      ).toHaveLength(1);
+
+      // The next navigation operates on the confirmed B view and old addressed
+      // work on A still completes without moving the panel back.
+      w4EmitTool(
+        api,
+        live,
+        [
+          {
+            name: "canvas",
+            callId: "fitB",
+            args: { action: "fit", boardId: B.id, targets: [], option: "" },
+          },
+          {
+            name: "edit_graph",
+            callId: "lateA",
+            args: {
+              boardId: A.id,
+              rev: 0,
+              nodes: [
+                {
+                  id: "anode",
+                  template: "service",
+                  title: "A AFTER SWITCH",
+                  placement: { x: 40, y: 40 },
+                },
+              ],
+            },
+          },
+        ],
+        3,
+      );
+      await vi.waitFor(() =>
+        expect(
+          w4Commands(client).filter(
+            (message) => message.command?.action === "fit",
+          ),
+        ).toHaveLength(1),
+      );
+      const fit = w4Commands(client).find(
+        (message) => message.command?.action === "fit",
+      )!;
+      expect(fit).toMatchObject({ boardId: B.id, version: 2 });
+      await client.receive(
+        JSON.stringify({
+          type: "result",
+          id: fit.id,
+          text: JSON.stringify({
+            ok: true,
+            boardId: B.id,
+            sceneRevision: 1,
+          }),
+        }),
+      );
+      out = await w4OutputsAfter(api, seen, 2);
+      seen += 2;
+      const byCall = new Map(
+        out.map((item) => [item.callId, JSON.parse(item.output)]),
+      );
+      expect(byCall.get("fitB")).toMatchObject({ ok: true, boardId: B.id });
+      expect(byCall.get("lateA")).toMatchObject({ ok: true, boardId: A.id });
+      expect(await h.behavior.callRpc("boardFor", "map")).toBe(B.id);
+      const sceneA = (await h.behavior.callRpc("read", {
+        thread: "map",
+        board: A.id,
+      })) as { nodes: { title?: string }[] };
+      expect(sceneA.nodes.map((node) => node.title)).toContain(
+        "A AFTER SWITCH",
+      );
+      await client.close();
+    } finally {
+      await h.lifecycle.dispose();
+    }
+  },
+);
+
+function HasSwitchTool(
+  recorded: object[],
+  saved: { model: (typeof models)[number] },
+) {
+  const session = recorded.at(-1) as
+    | {
+        delegation?: { responses: { tools: object[] } };
+        tools?: object[];
+      }
+    | undefined;
+  const live = saved.model === "gpt-live-1.2";
+  const tools = (
+    live ? session?.delegation?.responses.tools : session?.tools
+  ) as
+    | {
+        name?: string;
+        parameters?: { properties?: { action?: { enum?: string[] } } };
+      }[]
+    | undefined;
+  return (
+    tools?.some(
+      (tool) =>
+        tool.name === "canvas" &&
+        tool.parameters?.properties?.action?.enum?.includes("switch"),
+    ) ?? false
+  );
+}
+
+test("audio only never declares map switching or tools", async () => {
+  const h = await setup();
+  try {
+    const saved = { ...defaultPreferences, mode: "audio" as const };
+    const { client } = await w4Open(h, saved, "map");
+    const session = JSON.stringify(sessions.at(-1));
+    expect(session).not.toContain('"switch"');
+    expect(session).not.toContain('"name":"canvas"');
+    expect(session).toMatch(/You only have this voice conversation/);
+    await client.close();
+  } finally {
+    await h.lifecycle.dispose();
+  }
+});
+
+test.each(models)(
+  "voice %s rejects late, closed-panel and invalid switches without changing the map",
+  async (model) => {
+    const h = await setup();
+    try {
+      const A = (await createMap(h, "map", "A")) as { id: string };
+      const B = (await createMap(h, "other", "B")) as { id: string };
+      const C = (await createMap(h, "third", "C")) as { id: string };
+      const panel = await w4Panel(h, "map");
+      const saved = {
+        ...defaultPreferences,
+        model,
+        mode: "canvas" as const,
+        snapshots: true,
+      };
+      const { client, api } = await w4Open(h, saved, "map", panel);
+      const live = model === "gpt-live-1.2";
+      await w4View(client, 1, A.id);
+      api.emit("input_audio_buffer.speech_started");
+      // Original utterance view generation: A binding generation 0.
+      const reserve = async (board: string, generation: number) => {
+        const reservation = (await h.behavior.callRpc("reserveBoardSwitch", {
+          thread: "map",
+          panel,
+          generation,
+        })) as { ticket: number | null };
+        expect(reservation.ticket).not.toBeNull();
+        await h.behavior.callRpc("openBoard", {
+          thread: "map",
+          board,
+          generation,
+          panel,
+          ticket: reservation.ticket,
+        });
+      };
+      // A -> C -> A by hand while the utterance is delayed.
+      await reserve(C.id, 1);
+      await w4View(client, 2, C.id);
+      await reserve(A.id, 2);
+      await w4View(client, 3, A.id);
+      w4EmitTool(
+        api,
+        live,
+        [
+          {
+            name: "canvas",
+            callId: "lateSwitch",
+            args: {
+              action: "switch",
+              boardId: B.id,
+              targets: [],
+              option: "",
+            },
+          },
+        ],
+        1,
+      );
+      let out = await w4OutputsAfter(api, 0, 1);
+      let seen = 1;
+      expect(JSON.parse(out[0].output)).toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/view changed/i),
+      });
+      expect(w4Commands(client)).toHaveLength(0);
+      expect(await h.behavior.callRpc("boardFor", "map")).toBe(A.id);
+
+      // Missing or deleted targets are refused without switching.
+      api.emit("input_audio_buffer.speech_started");
+      const missing = "b_missing_target";
+      w4EmitTool(
+        api,
+        live,
+        [
+          {
+            name: "canvas",
+            callId: "missingSwitch",
+            args: {
+              action: "switch",
+              boardId: missing,
+              targets: [],
+              option: "",
+            },
+          },
+        ],
+        2,
+      );
+      out = await w4OutputsAfter(api, seen, 1);
+      seen += 1;
+      expect(JSON.parse(out[0].output)).toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/unavailable/i),
+      });
+      expect(w4Commands(client)).toHaveLength(0);
+      expect(await h.behavior.callRpc("boardFor", "map")).toBe(A.id);
+
+      // Invalid names are not parsed as targets.
+      w4EmitTool(
+        api,
+        live,
+        [
+          {
+            name: "canvas",
+            callId: "nameSwitch",
+            args: {
+              action: "switch",
+              boardId: "Авторизация",
+              targets: [],
+              option: "",
+            },
+          },
+        ],
+        3,
+      );
+      out = await w4OutputsAfter(api, seen, 1);
+      seen += 1;
+      expect(out[0].output).toMatch(/boardId/);
+      expect(w4Commands(client)).toHaveLength(0);
+
+      // Closing the visible panel prevents a later switch.
+      api.emit("input_audio_buffer.speech_started");
+      await h.behavior.callRpc("closePanel", { thread: "map", panel });
+      w4EmitTool(
+        api,
+        live,
+        [
+          {
+            name: "canvas",
+            callId: "closedSwitch",
+            args: {
+              action: "switch",
+              boardId: B.id,
+              targets: [],
+              option: "",
+            },
+          },
+        ],
+        4,
+      );
+      out = await w4OutputsAfter(api, seen, 1);
+      seen += 1;
+      expect(JSON.parse(out[0].output)).toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/panel is unavailable/i),
+      });
+      expect(w4Commands(client)).toHaveLength(0);
+      expect(await h.behavior.callRpc("boardFor", "map")).toBe(A.id);
+      await client.close();
+    } finally {
+      await h.lifecycle.dispose();
+    }
+  },
+);
+
+test("a lost switch confirmation is reconciled without applying it twice and stays out of A's trace", async () => {
+  const h = await setup();
+  try {
+    const A = (await createMap(h, "map", "A")) as { id: string };
+    const B = (await createMap(h, "other", "B SECRET_8821")) as { id: string };
+    const panel = await w4Panel(h, "map");
+    const recording = (await h.behavior.callRpc("startTrace", {
+      thread: "map",
+      board: A.id,
+      panel,
+    })) as { session: string };
+    const saved = {
+      ...defaultPreferences,
+      model: models[0],
+      mode: "canvas" as const,
+      snapshots: true,
+    };
+    await h.behavior.callRpc("saveVoiceSettings", saved);
+    const params = new URLSearchParams({
+      ...voiceChoice(saved),
+      thread: "map",
+      panel,
+    });
+    const client = await h.behavior.experimental_openWebSocket(
+      "/conversation?" + params,
+    );
+    await client.receive(
+      JSON.stringify({
+        ...JSON.parse(offer),
+        trace: { ...recording, call: crypto.randomUUID() },
+      }),
+    );
+    await setImmediate();
+    await client.receive(connected);
+    const api = sockets.at(-1)!;
+    api.onopen!();
+    await w4View(client, 1, A.id);
+    api.emit("input_audio_buffer.speech_started");
+    w4EmitTool(
+      api,
+      false,
+      [
+        {
+          name: "canvas",
+          callId: "switchLost",
+          args: {
+            action: "switch",
+            boardId: B.id,
+            targets: [],
+            option: "",
+          },
+        },
+      ],
+      1,
+    );
+    await vi.waitFor(() =>
+      expect(
+        w4Commands(client).filter(
+          (message) => message.command?.action === "switch",
+        ),
+      ).toHaveLength(1),
+    );
+    const first = w4Commands(client)[0];
+    const guard = {
+      id: first.id as string,
+      from: first.fromBoard as string,
+      generation: first.fromGeneration as number,
+    };
+    const reservation = (await h.behavior.callRpc("reserveBoardSwitch", {
+      thread: "map",
+      panel,
+      generation: 1,
+      guard,
+    })) as { ticket: number | null };
+    // The owning panel finishes its local A recording before opening B.
+    await h.behavior.callRpc("stopTrace", {
+      thread: "map",
+      board: A.id,
+      session: recording.session,
+      panel,
+    });
+    await h.behavior.callRpc("openBoard", {
+      thread: "map",
+      board: B.id,
+      generation: 1,
+      panel,
+      ticket: reservation.ticket,
+      guard,
+    });
+    // The panel shows B, but its result is lost before delivery.
+    await w4View(client, 2, B.id);
+    expect(await h.behavior.callRpc("boardFor", "map")).toBe(B.id);
+    api.emit("input_audio_buffer.speech_started");
+    await w4OutputsAfter(api, 0, 1).then((out) => {
+      expect(out[0].output).toContain("Outcome unknown");
+    });
+    w4EmitTool(
+      api,
+      false,
+      [
+        {
+          name: "canvas",
+          callId: "switchRetry",
+          args: {
+            action: "switch",
+            boardId: B.id,
+            targets: [],
+            option: "",
+          },
+        },
+      ],
+      2,
+    );
+    const out = await w4OutputsAfter(api, 1, 1);
+    expect(JSON.parse(out[0].output)).toMatchObject({
+      ok: true,
+      boardId: B.id,
+      already: true,
+    });
+    expect(
+      w4Commands(client).filter(
+        (message) => message.command?.action === "switch",
+      ),
+    ).toHaveLength(1);
+    expect(await h.behavior.callRpc("boardFor", "map")).toBe(B.id);
+    await h.behavior.callRpc("openBoard", {
+      thread: "reader",
+      board: A.id,
+    });
+    const rows = (await h.behavior.callRpc("trace", {
+      thread: "reader",
+      board: A.id,
+      session: recording.session,
+    })) as { seq: number }[];
+    const details = await Promise.all(
+      rows.map((row) =>
+        h.behavior.callRpc("traceEvent", {
+          thread: "reader",
+          board: A.id,
+          session: recording.session,
+          seq: row.seq,
+        }),
+      ),
+    );
+    const raw = JSON.stringify(details);
+    expect(raw).not.toContain(B.id);
+    expect(raw).not.toContain("SECRET_8821");
+    await client.close();
+  } finally {
+    await h.lifecycle.dispose();
+  }
+});
+
+test("switch refuses deleted and foreign maps without changing the binding", async () => {
+  const sdk = threadSdk({
+    get: async ({ threadId }: { threadId: string }) =>
+      makeThreadResponse({
+        id: threadId,
+        projectId: threadId === "foreign" ? "p2" : "p1",
+      }),
+    list: async ({ threadIds }: { threadIds?: string[] } = {}) =>
+      (threadIds ?? []).map((id) =>
+        makeThreadResponse({
+          id,
+          projectId: id === "foreign" ? "p2" : "p1",
+        }),
+      ),
+  });
+  const h = await setup(key, sdk);
+  try {
+    const A = (await createMap(h, "map", "A")) as { id: string };
+    const deleted = (await createMap(h, "other", "Deleted")) as { id: string };
+    const foreign = (await createMap(h, "foreign", "Foreign SECRET_77")) as {
+      id: string;
+    };
+    await h.behavior.callRpc("deleteBoard", {
+      thread: "map",
+      board: deleted.id,
+    });
+    const panel = await w4Panel(h, "map");
+    const saved = {
+      ...defaultPreferences,
+      model: models[0],
+      mode: "canvas" as const,
+      snapshots: true,
+    };
+    const { client, api } = await w4Open(h, saved, "map", panel);
+    await w4View(client, 1, A.id);
+    let seen = 0;
+    for (const [i, target] of [deleted.id, foreign.id].entries()) {
+      api.emit("input_audio_buffer.speech_started");
+      w4EmitTool(
+        api,
+        false,
+        [
+          {
+            name: "canvas",
+            callId: "refused" + i,
+            args: {
+              action: "switch",
+              boardId: target,
+              targets: [],
+              option: "",
+            },
+          },
+        ],
+        i + 1,
+      );
+      const out = await w4OutputsAfter(api, seen, 1);
+      seen += 1;
+      expect(JSON.parse(out[0].output)).toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/unavailable/i),
+      });
+    }
+    expect(w4Commands(client)).toHaveLength(0);
+    expect(await h.behavior.callRpc("boardFor", "map")).toBe(A.id);
+    await client.close();
+  } finally {
+    await h.lifecycle.dispose();
+  }
+});

@@ -1,3 +1,4 @@
+import type { BoardSwitchGuard, BoardSwitchResult } from "../../shared/boards";
 import {
   allowsImages,
   type CanvasRequest,
@@ -54,6 +55,12 @@ export class CanvasChannel {
   private seen = new Set<string>();
   private pointing?: Pointer;
   private referenced?: Pointer;
+  private switchWait?: {
+    target: string;
+    source: string;
+    resolve: (context: Record<string, unknown>) => void;
+    reject: (error: Error) => void;
+  };
 
   constructor(
     private send: (frame: FromCanvas) => void,
@@ -64,6 +71,10 @@ export class CanvasChannel {
       execute: (command: WorkCommand, boardId: string) => Promise<object>;
     },
     private emit?: Emit,
+    private mapSwitch?: (
+      board: string,
+      guard: BoardSwitchGuard,
+    ) => Promise<BoardSwitchResult>,
   ) {}
 
   private workspace?: Workspace;
@@ -166,6 +177,22 @@ export class CanvasChannel {
       clearTimeout(this.timer);
       this.timer = setTimeout(() => this.publish(false), 180);
     }
+    const waiting = this.switchWait;
+    if (
+      waiting &&
+      typeof nextBoard === "string" &&
+      view.context.available !== false
+    ) {
+      if (nextBoard === waiting.target) {
+        this.switchWait = undefined;
+        waiting.resolve(view.context);
+      } else if (nextBoard !== waiting.source) {
+        this.switchWait = undefined;
+        waiting.reject(
+          Error("Map switch interrupted. Check the current view."),
+        );
+      }
+    }
   }
 
   private current() {
@@ -244,7 +271,71 @@ export class CanvasChannel {
     this.commits.delete(id);
   }
 
-  async dispatch({ id, version, boardId, rev, command }: CanvasRequest) {
+  private async switchMap(request: CanvasRequest, boardId: string | undefined) {
+    const id = request.id;
+    if (!this.view) throw Error("No visible map.");
+    if (!boardId || !/^[A-Za-z0-9_-]+$/.test(boardId))
+      throw Error("Pass a valid boardId from the map list.");
+    const viewBoard =
+      typeof this.view.context.boardId === "string"
+        ? this.view.context.boardId
+        : undefined;
+    if (!viewBoard) throw Error("No visible map.");
+    const from = request.fromBoard ?? viewBoard;
+    if (from !== viewBoard)
+      throw Error("The view changed. Switch again from the current map.");
+    if (boardId === viewBoard)
+      return JSON.stringify({
+        ok: true,
+        boardId,
+        already: true,
+        rev: this.view.context.sceneRevision,
+        selected: this.view.context.selected ?? null,
+        level: this.view.context.level ?? null,
+      });
+    if (!this.mapSwitch) throw Error("Map switching is unavailable.");
+    const waiting = new Promise<Record<string, unknown>>((resolve, reject) => {
+      this.switchWait = {
+        target: boardId,
+        source: viewBoard,
+        resolve,
+        reject,
+      };
+    });
+    let outcome: BoardSwitchResult;
+    try {
+      outcome = await this.mapSwitch(boardId, {
+        id,
+        from,
+        generation: request.fromGeneration ?? 0,
+      });
+    } catch (error) {
+      if (this.switchWait?.target === boardId) this.switchWait = undefined;
+      throw error;
+    }
+    if (!outcome.ok) {
+      if (this.switchWait?.target === boardId) this.switchWait = undefined;
+      return JSON.stringify({
+        ok: false,
+        error: outcome.error ?? "Map switch failed.",
+      });
+    }
+    const context = await waiting;
+    return JSON.stringify({
+      ok: true,
+      boardId,
+      ready: true,
+      archived: outcome.archived,
+      name: outcome.name,
+      generation: outcome.generation,
+      rev: context.sceneRevision,
+      selected: context.selected ?? null,
+      level: context.level ?? null,
+    });
+  }
+
+  async dispatch(request: CanvasRequest) {
+    const { id, version, boardId, rev, command } = request;
     if (this.closed || this.seen.has(id)) {
       this.emit?.(
         "ignored",
@@ -254,6 +345,19 @@ export class CanvasChannel {
       return;
     }
     this.seen.add(id);
+    if (command.action === "switch") {
+      let text: string;
+      try {
+        text = await this.switchMap(request, boardId);
+      } catch (error) {
+        text = JSON.stringify({
+          ok: false,
+          error: error instanceof Error ? error.message : "Map switch failed.",
+        });
+      }
+      if (!this.closed) this.send({ type: "result", id, text });
+      return;
+    }
     let text: string, image: string | undefined, advanced: number | undefined;
     const startKey = this.view?.key;
     try {
@@ -396,6 +500,9 @@ export class CanvasChannel {
     this.closed = true;
     this.finishCommit(false);
     clearTimeout(this.timer);
+    const waiting = this.switchWait;
+    this.switchWait = undefined;
+    waiting?.reject(Error("Disconnected."));
     this.view?.cancelCamera();
     this.view = undefined;
   }

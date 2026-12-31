@@ -705,6 +705,7 @@ function Source({ threadId }: { threadId: string }) {
     knownBoards,
     switchingRef,
     switchBoard,
+    switchBoardGuarded,
     newBoard,
     renameBoard,
     archiveBoard,
@@ -719,7 +720,14 @@ function Source({ threadId }: { threadId: string }) {
     knownBoards,
   );
   stopOwnRef.current = trace.stopOwn;
-  const call = useConversation(visible, threadId, board ?? "", trace);
+  const call = useConversation(
+    visible,
+    threadId,
+    board ?? "",
+    trace,
+    panel,
+    switchBoardGuarded,
+  );
   const stopCall = call.stop;
   useEffect(() => {
     if (board === null) stopCall();
@@ -730,7 +738,9 @@ function Source({ threadId }: { threadId: string }) {
       <Chooser
         maps={maps}
         error={error}
-        open={switchBoard}
+        open={async (next) => {
+          await switchBoard(next);
+        }}
         archive={archiveBoard}
         remove={deleteBoard}
         create={newBoard}

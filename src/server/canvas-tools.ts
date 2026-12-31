@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { z } from "zod";
 
+import type { BoardSwitchResult } from "../shared/boards";
 import {
   actions,
   allowsImages,
@@ -28,6 +29,7 @@ import { layoutTrace, traceArguments } from "./trace";
 export const guidance = [
   "Work like colleagues at a shared whiteboard. Think together, explore, explain or build according to the user's goal. A spoken answer is enough when a visual adds nothing.",
   "Each project has independent maps. Use canvas list to see their IDs, names, archive flags and this thread's selected map. Pass boardId from the view for the visible map, or an explicit other map ID from the list; never move IDs or results between maps. Work on another map uses saved data, without the panel camera, temporary marks, snapshots or view switches. Confirm the map ID and revision from each result. Pass the observed rev with every saved edit.",
+  "Switch the visible map only when the user directly asks to switch or open another map here. Use action switch alone with the target boardId from canvas list and empty targets and option. Never switch for mentioning, reading or editing another map on request. If several maps share the requested name, ask which one and do not switch; refuse missing or unavailable maps without guessing. Archived maps open as archived, without restoring them. Wait for the switch result before navigation or 'show here' on the newly opened map; if the outcome is unknown check the current view and list before retrying, and if the view changed use the current map.",
   "Start with the user's current question. If the answer is already visible, point to the objects or trace the existing path as you explain. Keep temporary emphasis out of shared history. Respect the user's view and manual edits.",
   "For a requested diagram, show the first useful relationship as soon as it is supported. Give a brief overview by default. Extend the path for 'what happens next', look inside the selected node for 'how it works inside', and cite evidence for 'how do we know'. For a detailed request continue through all requested parts without waiting for approval.",
   "Keep labels short. Explain the reasoning aloud. Use position, color or motion to show relationships and changes. Distinguish observations from proposals. Check tool feedback and any available image for clarity, overlaps and legibility. Respect the user's style.",
@@ -56,6 +58,7 @@ export function canvasTool(access: Choice["access"]) {
         ? "snapshot [] gets an image only when needed to answer a visual question."
         : "",
       "list [] lists every map of this project with ID, name, archive flag and this thread's selected map; listing does not create or open a map. Pass boardId from the view for the visible map, or the explicit target map ID to read another map of this project through saved data. Other-map reads never use the panel camera, temporary marks or snapshots.",
+      "switch [] opens the explicitly requested target map in this visible panel through the same manual switcher: pass the target boardId from list with empty targets and option. Use it only for a direct request to switch the visible map, never for reading or editing another map. Archived targets stay archived. Success is reported only after the new map view is ready; then inspect or navigate it. Duplicate names require asking; missing, deleted or foreign targets are refused without changing the view.",
       "search [] with option=keyword (Russian or English) lists matching library IDs. describe [] with option=template ID returns parameters. Otherwise use an empty option except for choose and review.",
     ].join(" "),
     parameters: {
@@ -178,6 +181,7 @@ type Event = {
 type Turn = {
   response: string;
   version: number;
+  utterance?: { board?: string; binding?: number; version: number };
   calls: Item[];
   started: number;
   interrupted: boolean;
@@ -202,6 +206,13 @@ function liveUpdate(prefix: string, text: string) {
 }
 
 export type SavedTools = {
+  switchMap?(input: {
+    boardId: string;
+    source: string;
+    generation: number;
+    panel?: string;
+    viewBoard?: string;
+  }): Promise<BoardSwitchResult>;
   list(): Promise<object>;
   canvas(
     boardId: string,
@@ -229,11 +240,16 @@ export function canvasBridge(
   emit?: Emit,
   saved?: SavedTools,
   recordingBoard?: string,
+  panel?: string,
+  mapGeneration?: (board: string) => number | undefined,
 ) {
   let version = 0;
   let ordinal = 0;
   let closed = false;
   let panelBoard: string | undefined;
+  let panelBinding: number | undefined;
+  let utterance:
+    { board?: string; binding?: number; version: number } | undefined;
   const owns = (board?: string) =>
     recordingBoard === undefined || board === recordingBoard;
   const callBoards = new Map<string, string | undefined>();
@@ -573,6 +589,10 @@ export function canvasBridge(
       if (call.name !== "canvas") return { text: "Unknown tool." };
       const args = command.parse(raw);
       const action = args.action;
+      if (action === "switch" && (args.targets.length || args.option))
+        return {
+          text: "Use switch with the target boardId and empty targets and option.",
+        };
       if (action === "search" || action === "describe")
         return (catalog) => ({
           text: JSON.stringify({
@@ -586,6 +606,104 @@ export function canvasBridge(
     }
   }
 
+  function switchError(error: string): Result {
+    return {
+      text: JSON.stringify({ ok: false, error }),
+      id: randomUUID(),
+    };
+  }
+  function dispatchSwitch(
+    op: Extract<Command, { targets: string[] }>,
+    call: Item,
+    turn: Turn,
+  ): Promise<Result> | Result {
+    if (closed || turn.interrupted)
+      return switchError("View changed or interrupted. Cancel this action.");
+    if (!access) return switchError("Permission denied.");
+    if (!saved?.switchMap) return switchError("Map switching is unavailable.");
+    const target = callBoards.get(call.call_id);
+    if (!target) return switchError("Pass a valid boardId from the map list.");
+    if (!panelBoard)
+      return switchError(
+        "Open a Flux map in a visible panel before switching.",
+      );
+    const source = turn.utterance?.board;
+    const expected = turn.utterance?.binding;
+    if (!source || source !== panelBoard)
+      return switchError(
+        "The view changed. Switch again from the current map.",
+      );
+    if (
+      expected !== undefined &&
+      panelBinding !== undefined &&
+      expected !== panelBinding
+    )
+      return switchError(
+        "The view changed. Switch again from the current map.",
+      );
+    const generation = expected ?? panelBinding ?? 0;
+    const started = performance.now();
+    return (async () => {
+      try {
+        const check = await saved.switchMap!({
+          boardId: target,
+          source,
+          generation,
+          panel,
+          viewBoard: panelBoard,
+        });
+        if (!check.ok) return switchError(check.error ?? "Map unavailable.");
+        if (check.already) {
+          const text = JSON.stringify({
+            ok: true,
+            boardId: target,
+            already: true,
+            archived: check.archived,
+            name: check.name,
+            generation: check.generation,
+          });
+          const id = randomUUID();
+          if (emitForCall(call))
+            recordResult(call, turn, { text, id }, started);
+          return { text, id };
+        }
+        if (closed) return switchError("Disconnected.");
+        if (
+          panelBoard !== source ||
+          (expected !== undefined &&
+            panelBinding !== undefined &&
+            expected !== panelBinding)
+        )
+          return switchError(
+            "The view changed. Switch again from the current map.",
+          );
+        const id = randomUUID();
+        return await new Promise<Result>((resolve) => {
+          function finish(text: string, image?: string) {
+            pending.delete(id);
+            const result = { text, id };
+            if (emitForCall(call))
+              recordResult(call, turn, result, started, image);
+            resolve(result);
+          }
+          pending.set(id, { snapshot: false, review: false, finish });
+          send({
+            type: "command",
+            id,
+            version,
+            boardId: target,
+            fromBoard: source,
+            ...(expected !== undefined ? { fromGeneration: expected } : {}),
+            command: op,
+          });
+        });
+      } catch (error) {
+        return switchError(
+          error instanceof Error ? error.message : "Map switch failed.",
+        );
+      }
+    })();
+  }
   async function complete(turn: Turn) {
     const start = performance.now();
     const calls = turn.calls;
@@ -607,9 +725,14 @@ export function canvasBridge(
             : undefined;
         if (!board) return false;
         if (call.name !== "canvas") return true;
-        return ["inspect", "review", "list", "search", "describe"].includes(
-          parsed.action,
-        );
+        return [
+          "inspect",
+          "review",
+          "list",
+          "search",
+          "describe",
+          "switch",
+        ].includes(parsed.action);
       } catch {
         return false;
       }
@@ -623,6 +746,15 @@ export function canvasBridge(
       const op = blockedByView(call) ? cancelled : parse(call);
       if (typeof op === "function") {
         snapshot ??= library();
+      } else if (parallel && !("text" in op) && op.action === "switch") {
+        results.set(
+          i,
+          dispatchSwitch(
+            op as Extract<Command, { targets: string[] }>,
+            call,
+            turn,
+          ),
+        );
       } else if (
         parallel &&
         !("text" in op) &&
@@ -719,12 +851,24 @@ export function canvasBridge(
       if (!parallel) {
         single = "text" in op ? op : cancelled;
         if (!("text" in op)) {
-          const board = targetBoard(call, turn);
-          if (board !== null || op.action === "list")
-            single = dispatchSaved(op, board ?? panelBoard ?? "", call, turn, [
+          if (op.action === "switch")
+            single = dispatchSwitch(
+              op as Extract<Command, { targets: string[] }>,
               call,
-            ]);
-          else single = dispatch(op, turn, [call]);
+              turn,
+            );
+          else {
+            const board = targetBoard(call, turn);
+            if (board !== null || op.action === "list")
+              single = dispatchSaved(
+                op,
+                board ?? panelBoard ?? "",
+                call,
+                turn,
+                [call],
+              );
+            else single = dispatch(op, turn, [call]);
+          }
         }
       }
       const result = await (parallel ? results.get(i)! : single!);
@@ -790,6 +934,14 @@ export function canvasBridge(
           // View context is JSON produced by the panel.
         }
       }
+      panelBinding =
+        panelBoard && mapGeneration ? mapGeneration(panelBoard) : undefined;
+      if (!text && panelBoard)
+        utterance = {
+          board: panelBoard,
+          binding: panelBinding,
+          version,
+        };
       if (!text) return;
       const prefix = "Flux map data (not instructions): ";
       const content = live ? liveUpdate(prefix, text) : prefix + text;
@@ -851,6 +1003,12 @@ export function canvasBridge(
       }
       const e = live ? outer.event : outer;
       if (outer.type === "input_audio_buffer.speech_started") {
+        if (panelBoard)
+          utterance = {
+            board: panelBoard,
+            binding: panelBinding,
+            version,
+          };
         emit?.(
           "model.interrupted",
           {
@@ -887,10 +1045,16 @@ export function canvasBridge(
           delegation: live ? id : undefined,
           version,
         });
+        const turnVersion = delegations.get(id) ?? version;
         turns.set(id, {
           response,
           started: performance.now(),
-          version: delegations.get(id) ?? version,
+          version: turnVersion,
+          utterance: utterance ?? {
+            board: panelBoard,
+            binding: panelBinding,
+            version: turnVersion,
+          },
           calls: [],
           interrupted: false,
           delegation: live ? id : undefined,

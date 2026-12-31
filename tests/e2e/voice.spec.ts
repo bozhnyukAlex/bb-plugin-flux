@@ -156,6 +156,7 @@ async function openFlux(
     waitUntil: "domcontentloaded",
   });
   await page.getByRole("button", { name: "Flux", exact: true }).click();
+  return { harness, boardId };
 }
 
 test("keeps the original target, focus and fullscreen when BB queues a request", async ({
@@ -683,4 +684,112 @@ test("losing the control socket closes WebRTC and releases the mic", async ({
   await expect(root.getByRole("alert")).toContainText("Voice connection ended");
   await expect.poll(() => mic.evaluate((t) => t.readyState)).toBe("ended");
   await expect.poll(peer.state).toBe("closed");
+});
+
+test("voice switch opens the named map in the same call and ends A's recording", async ({
+  page,
+}) => {
+  const { harness, boardId: A } = await openFlux(page, {
+    mode: "canvas",
+    snapshots: true,
+  });
+  const B = (await harness.behavior.callRpc("createBoard", {
+    thread: "e2e-other-thread",
+    name: "Авторизация",
+  })) as { id: string };
+  const root = page.locator(".flux-root");
+  const threadId = process.env.BB_THREAD_ID!;
+  await page.evaluate(() => {
+    const ctx = new AudioContext(),
+      dest = ctx.createMediaStreamDestination();
+    navigator.mediaDevices.getUserMedia = async () => dest.stream;
+  });
+  await page.route("**/plugins/flux/rpc/read", async (route) => {
+    const input = route.request().postDataJSON() as { board?: string };
+    await route.fulfill({
+      json: {
+        ok: true,
+        result: {
+          ...demo,
+          boardId: input.board ?? A,
+          rev: 1,
+          canUndo: false,
+          canRedo: false,
+        },
+      },
+    });
+  });
+  await root.getByLabel("Sessions", { exact: true }).click();
+  await root.getByText("Start recording").click();
+  await expect(root.getByText("Stop recording")).toBeVisible();
+  await root.getByLabel("Close sessions").click();
+  await expect(root.getByLabel("Sessions · recording")).toBeVisible();
+
+  const peer = await voicePeer(page);
+  let connections = 0;
+  let send: (data: object) => void = () => {};
+  let version = 0;
+  let boardId = "";
+  const results: Record<string, string>[] = [];
+  await page.routeWebSocket(/plugins\/flux\/http\/conversation/, (ws) => {
+    connections++;
+    expect(new URL(ws.url()).searchParams.get("panel")).toBeTruthy();
+    send = (data) => ws.send(JSON.stringify(data));
+    peer.listen(ws, (data) => {
+      const message = JSON.parse(String(data));
+      if (message.type === "view") {
+        version = message.version;
+        try {
+          const context = JSON.parse(message.text);
+          if (typeof context.boardId === "string") boardId = context.boardId;
+        } catch {
+          // A view context is always JSON produced by the panel.
+        }
+      } else if (message.type === "result") results.push(message);
+    });
+  });
+  await root.getByRole("button", { name: /^Voice mode/ }).click();
+  await expect(root.getByText("Listening", { exact: true })).toBeVisible();
+  await expect.poll(() => boardId).toBe(A);
+  await expect.poll(() => version).toBeGreaterThan(0);
+  const prior = version;
+  send({
+    type: "command",
+    id: "voice-switch-1",
+    version: prior,
+    boardId: B.id,
+    fromBoard: A,
+    fromGeneration: 0,
+    command: { action: "switch", targets: [], option: "" },
+  });
+  await expect.poll(() => results.length).toBeGreaterThan(0);
+  expect(JSON.parse(results[0].text)).toMatchObject({
+    ok: true,
+    boardId: B.id,
+    ready: true,
+  });
+  await expect.poll(() => boardId).toBe(B.id);
+  await expect(root.locator(".flux-heading strong")).toHaveText("Авторизация");
+  await expect(root.getByText("Listening", { exact: true })).toBeVisible();
+  expect(connections).toBe(1);
+  // The recording on A was finished before switching; B starts none.
+  await expect(root.getByLabel("Sessions", { exact: true })).toBeVisible();
+  const sessionsB = (await harness.behavior.callRpc("sessions", {
+    thread: threadId,
+    board: B.id,
+  })) as { ended: number | null }[];
+  expect(sessionsB.filter((session) => session.ended === null)).toEqual([]);
+  const fitId = "voice-fit-b";
+  send({
+    type: "command",
+    id: fitId,
+    version,
+    boardId: B.id,
+    command: { action: "fit", targets: [], option: "" },
+  });
+  await expect.poll(() => results.some((item) => item.id === fitId)).toBe(true);
+  expect(
+    JSON.parse(results.find((item) => item.id === fitId)!.text),
+  ).toMatchObject({ ok: true, boardId: B.id });
+  await root.getByLabel("End conversation").click();
 });

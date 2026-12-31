@@ -3,7 +3,12 @@ import { randomUUID } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
-import { boardCard, boardInfo, boardVisit } from "../shared/boards";
+import {
+  boardCard,
+  boardInfo,
+  boardSwitchGuard,
+  boardVisit,
+} from "../shared/boards";
 import { placeInput, placeState } from "../shared/place";
 import {
   type Activity,
@@ -52,6 +57,7 @@ export const workContract = {
       thread,
       panel: z.uuid(),
       generation: z.number().int().nonnegative().optional(),
+      guard: boardSwitchGuard.optional(),
     }),
     output: z.strictObject({
       ticket: z.number().int().positive().nullable(),
@@ -74,6 +80,7 @@ export const workContract = {
       panel: z.uuid().optional(),
       lease: z.number().int().nonnegative().optional(),
       ticket: z.number().int().positive().optional(),
+      guard: boardSwitchGuard.optional(),
     }),
     output: boardInfo,
   },
@@ -574,8 +581,9 @@ export function createWork(
         thread,
         panel,
         generation,
+        guard,
       }: z.infer<typeof workContract.reserveBoardSwitch.input>) =>
-        boards.reserveBoardSwitch(thread, panel, generation),
+        boards.reserveBoardSwitch(thread, panel, generation, guard),
       boardState: ({
         thread,
         panel,
@@ -589,8 +597,14 @@ export function createWork(
         panel,
         lease,
         ticket,
+        guard,
       }: z.infer<typeof workContract.openBoard.input>) =>
-        boards.open(thread, board, generation, { panel, lease, ticket }),
+        boards.open(thread, board, generation, {
+          panel,
+          lease,
+          ticket,
+          guard,
+        }),
       createBoard: ({
         thread,
         name,

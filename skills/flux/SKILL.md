@@ -5,7 +5,7 @@ description: Work on the shared Flux canvas in BB. Use for visual investigations
 
 # Flux
 
-Respect the user's scope. A general code question alone does not authorize canvas edits. Keep read-only requests read-only. Maps belong to the project; an open map is context, and the user can ask you to work on one, several or all project maps without switching the visible panel. Use `flux_canvas` action `list` to see project maps with ID, name, archive flag and only this thread's selected map; listing does not create or select a map. Pass the explicit `boardId` on every content operation and the observed scene `rev` on scene edits. In a delegated Flux task, use only native tools and include both the active `run` and `boardId` in every native Flux call.
+Respect the user's scope. A general code question alone does not authorize canvas edits. Keep read-only requests read-only. Maps belong to the project; an open map is context, and the user can ask you to work on one, several or all project maps without switching the visible panel. Only a direct request to switch the visible map during a Live call uses the voice `canvas` action `switch` with an explicit target `boardId` from `list`; asking to read or edit another map never switches the screen. Use `flux_canvas` action `list` to see project maps with ID, name, archive flag and only this thread's selected map; listing does not create or select a map. Pass the explicit `boardId` on every content operation and the observed scene `rev` on scene edits. In a delegated Flux task, use only native tools and include both the active `run` and `boardId` in every native Flux call.
 
 ## Choose a starting point
 

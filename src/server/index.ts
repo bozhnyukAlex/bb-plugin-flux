@@ -147,6 +147,22 @@ export default function plugin(
       .map((value) => customTemplate.parse(value));
   }
   const savedFactory = (thread: string, project: string) => ({
+    async switchMap(input: {
+      boardId: string;
+      source: string;
+      generation: number;
+      panel?: string;
+      viewBoard?: string;
+    }) {
+      return boards.switchCheck(
+        thread,
+        input.boardId,
+        input.source,
+        input.generation,
+        input.panel,
+        input.viewBoard,
+      );
+    },
     async list() {
       return { boards: await boards.listProject(project, thread) };
     },

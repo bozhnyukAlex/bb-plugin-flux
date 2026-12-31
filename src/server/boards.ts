@@ -6,6 +6,8 @@ import {
   type BoardCard,
   type BoardInfo,
   boardName,
+  type BoardSwitchGuard,
+  type BoardSwitchResult,
   type BoardThumbnail,
   type BoardVisit,
   stableBoardValue,
@@ -59,7 +61,12 @@ export const boardMigrations = [
 ];
 
 type Db = ReturnType<BbPluginApi["storage"]["database"]>;
-type PanelRequest = { panel?: string; lease?: number; ticket?: number };
+type PanelRequest = {
+  panel?: string;
+  lease?: number;
+  ticket?: number;
+  guard?: BoardSwitchGuard;
+};
 
 const legacyTables = [
   ["scenes", "thread"],
@@ -250,6 +257,22 @@ export function createBoards(
   function panelEntry(thread: string, panel: string) {
     return panels.get(thread)?.get(panel);
   }
+  function panelLive(thread: string, panel?: string) {
+    if (!panel) return true;
+    const entry = panelEntry(thread, panel);
+    return !!entry && entry.confirmed && !entry.closed;
+  }
+  function guardCurrent(
+    thread: string,
+    panel: string | undefined,
+    guard: BoardSwitchGuard,
+  ) {
+    return (
+      panelLive(thread, panel) &&
+      selected(thread) === guard.from &&
+      bindingGeneration(thread) === guard.generation
+    );
+  }
   function confirmGeneration(
     thread: string,
     panel: string,
@@ -344,6 +367,7 @@ export function createBoards(
     thread: string,
     panel: string,
     generation?: number,
+    guard?: BoardSwitchGuard,
   ) {
     const entry = registerPanel(thread, panel);
     const stale = () => ({
@@ -353,6 +377,7 @@ export function createBoards(
     if (entry.closed || !entry.confirmed) return stale();
     if (confirmed.get(thread)?.get(panel) !== bindingGeneration(thread))
       return stale();
+    if (guard && !guardCurrent(thread, panel, guard)) return stale();
     if (generation !== undefined) {
       let byThread = generations.get(thread);
       if (!byThread) {
@@ -734,6 +759,60 @@ export function createBoards(
     const p = await project(thread);
     return projectCards(p, thread, lease ?? activeLease(thread));
   }
+  async function switchCheck(
+    thread: string,
+    board: string,
+    source: string,
+    generation: number,
+    panel?: string,
+    viewBoard?: string,
+  ): Promise<BoardSwitchResult> {
+    await chain;
+    if (!panelLive(thread, panel))
+      return {
+        ok: false,
+        error: "The visible Flux panel is unavailable.",
+      };
+    const p = await project(thread);
+    if (!panelLive(thread, panel))
+      return {
+        ok: false,
+        error: "The visible Flux panel is unavailable.",
+      };
+    if (deleted(board)) return { ok: false, error: "Map unavailable." };
+    const r = row(board);
+    if (!r || r.project !== p) return { ok: false, error: "Map unavailable." };
+    const current = selected(thread);
+    const currentGeneration = bindingGeneration(thread);
+    if (current === board) {
+      if (viewBoard === board)
+        return {
+          ok: true,
+          already: true,
+          board,
+          archived: !!r.archived,
+          name: r.name,
+          generation: currentGeneration,
+        };
+      return {
+        ok: false,
+        error: "The map switch is not confirmed yet. Check the current view.",
+      };
+    }
+    if (current !== source || currentGeneration !== generation)
+      return {
+        ok: false,
+        error: "The view changed. Switch again from the current map.",
+      };
+    return {
+      ok: true,
+      already: false,
+      board,
+      archived: !!r.archived,
+      name: r.name,
+      generation: currentGeneration,
+    };
+  }
   async function panelState(
     thread: string,
     panel: string,
@@ -821,6 +900,15 @@ export function createBoards(
       const p = await project(thread);
       const r = row(board);
       if (!r || r.project !== p) throw Error("Map unavailable.");
+      if (currentAttempt(thread, ticket) && request?.guard) {
+        if (!panelLive(thread, request.panel))
+          throw Error("The visible Flux panel is unavailable.");
+        if (
+          selected(thread) !== request.guard.from ||
+          bindingGeneration(thread) !== request.guard.generation
+        )
+          throw Error("The view changed. Switch again from the current map.");
+      }
       if (currentAttempt(thread, ticket)) {
         assertCanSwitch(thread, board, request?.panel);
       }
@@ -1228,6 +1316,8 @@ export function createBoards(
     list,
     listProject,
     panelState,
+    switchCheck,
+    panelLive,
     confirmPanel,
     closePanel,
     panelClosed(thread: string, panel: string) {

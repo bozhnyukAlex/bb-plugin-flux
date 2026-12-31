@@ -10,6 +10,7 @@ import {
 } from "react";
 
 import type { rpcContract } from "../../server";
+import type { BoardSwitchGuard, BoardSwitchResult } from "../../shared/boards";
 import {
   type Choice,
   type FromCanvas,
@@ -29,13 +30,17 @@ type Phase =
   | "listening"
   | "speaking";
 
-function endpoint(id: string, choice: Choice, thread: string) {
+function endpoint(id: string, choice: Choice, thread: string, panel?: string) {
   const url = new URL(
     "/api/v1/plugins/" + encodeURIComponent(id) + "/http/conversation",
     location.href,
   );
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  url.search = new URLSearchParams({ ...choice, thread }).toString();
+  url.search = new URLSearchParams({
+    ...choice,
+    thread,
+    ...(panel ? { panel } : {}),
+  }).toString();
   return url.href;
 }
 
@@ -52,6 +57,11 @@ export function useConversation(
   thread: string,
   board: string,
   trace: Trace,
+  panel?: string,
+  switchBoard?: (
+    next: string,
+    guard?: BoardSwitchGuard,
+  ) => Promise<BoardSwitchResult>,
 ) {
   const rpc = useRpc<typeof rpcContract>();
   const pluginId = experimental_usePluginId();
@@ -137,7 +147,7 @@ export function useConversation(
       });
       call.audio = audio;
       setPhase("connecting");
-      const ws = new WebSocket(endpoint(pluginId, choice, thread));
+      const ws = new WebSocket(endpoint(pluginId, choice, thread, panel));
       const timeout = setTimeout(
         () => fail("Connection timed out. Check your network."),
         18000,
@@ -267,6 +277,14 @@ export function useConversation(
                       }
                     : undefined,
                   call.emit,
+                  async (next, guard) => {
+                    if (!switchBoard)
+                      return {
+                        ok: false,
+                        error: "Map switching is unavailable.",
+                      };
+                    return switchBoard(next, guard);
+                  },
                 );
                 setCanvas(call.canvas);
               }
