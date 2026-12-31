@@ -146,6 +146,20 @@ class FakeSocket {
   }
 }
 
+class MeasuredResizeObserver {
+  constructor(
+    private callback: (
+      entries: {
+        contentRect: { width: number; height: number };
+      }[],
+    ) => void,
+  ) {}
+  observe() {
+    this.callback([{ contentRect: { width: 800, height: 600 } }]);
+  }
+  disconnect() {}
+}
+
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.clearAllMocks();
@@ -6262,13 +6276,7 @@ test("closing a panel during the server access check rejects Start without a rec
 });
 
 test("a refused panel switch or creation is visible on the open map, not only in the chooser", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  );
+  vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
   const host = createFakePluginHost({
     pluginId: "flux",
     agentSkillIds: ["flux"],
@@ -6312,13 +6320,7 @@ test("a refused panel switch or creation is visible on the open map, not only in
 });
 
 test("map list shows safe thumbnails and archive, restore and confirmed delete through real RPCs", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  );
+  vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
   const host = createFakePluginHost({
     pluginId: "flux",
     agentSkillIds: ["flux"],
@@ -6457,13 +6459,7 @@ test("map list shows safe thumbnails and archive, restore and confirmed delete t
 });
 
 test("return summary highlights only its shown range without camera or history changes and hidden panels do not advance the visit", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  );
+  vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
   const host = createFakePluginHost({
     pluginId: "flux",
     agentSkillIds: ["flux"],
@@ -6677,13 +6673,7 @@ async function startVoiceCall(
 
 test("Delete from the current or a neighbouring panel ends the live call and late commands are ignored", async () => {
   vi.stubGlobal("WebSocket", FakeSocket);
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  );
+  vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
   for (const source of ["current", "neighbour"] as const) {
     hoisted.realtime.clear();
     hoisted.preferences = { ...defaultPreferences, mode: "canvas" };
@@ -6782,13 +6772,7 @@ test("Delete from the current or a neighbouring panel ends the live call and lat
 });
 
 test("hidden, unmounted or lost visit responses do not consume an unshown summary", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  );
+  vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
   const host = createFakePluginHost({
     pluginId: "flux",
     agentSkillIds: ["flux"],
@@ -6960,13 +6944,7 @@ test("hidden, unmounted or lost visit responses do not consume an unshown summar
 });
 
 test("visible changes are confirmed across panels and a delayed markBoardSeen blocks duplicate summaries on quick re-entry", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  );
+  vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
   const host = createFakePluginHost({
     pluginId: "flux",
     agentSkillIds: ["flux"],
@@ -7099,13 +7077,7 @@ test("visible changes are confirmed across panels and a delayed markBoardSeen bl
 });
 
 test("Show changes ignores a replacement with the same ID and leaves the other panel, rev and camera untouched", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  );
+  vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
   const host = createFakePluginHost({
     pluginId: "flux",
     agentSkillIds: ["flux"],
@@ -7233,13 +7205,7 @@ test("Show changes ignores a replacement with the same ID and leaves the other p
 });
 
 test("Dismiss keeps concurrent scene and material events for the next visible visit", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  );
+  vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
   const host = createFakePluginHost({
     pluginId: "flux",
     agentSkillIds: ["flux"],
@@ -7683,13 +7649,7 @@ async function clickText(
 }
 
 test("workspace display confirms event boundary only after shown data, keeping delayed and lost material for the next summary", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  );
+  vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
   const host = createFakePluginHost({
     pluginId: "flux",
     agentSkillIds: ["flux"],
@@ -7832,13 +7792,7 @@ test("workspace display confirms event boundary only after shown data, keeping d
 });
 
 test("delayed confirmation for one thread blocks duplicate summary on the same card in another thread", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  );
+  vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
   const host = createFakePluginHost({
     pluginId: "flux",
     agentSkillIds: ["flux"],
@@ -7951,13 +7905,7 @@ test("delayed confirmation for one thread blocks duplicate summary on the same c
 test.each(["Dismiss", "Show changes"] as const)(
   "%s keeps material published after the boundary when an extra Watch notification arrives",
   async (buttonLabel) => {
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        disconnect() {}
-      },
-    );
+    vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
     const host = createFakePluginHost({
       pluginId: "flux",
       agentSkillIds: ["flux"],
@@ -8073,13 +8021,7 @@ test.each(["Dismiss", "Show changes"] as const)(
 );
 
 test("Show changes rejects identical replacement before and after the click while keeping unchanged range objects", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  );
+  vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
   const host = createFakePluginHost({
     pluginId: "flux",
     agentSkillIds: ["flux"],
@@ -8217,13 +8159,7 @@ test.each([
 ] as const)(
   "deleting the recorded map from %s releases ownership so the same panel can %s",
   async (source, action) => {
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        disconnect() {}
-      },
-    );
+    vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
     vi.stubGlobal("WebSocket", FakeSocket);
     hoisted.preferences = { ...defaultPreferences, mode: "canvas" };
     FakeSocket.instances = [];
@@ -8451,13 +8387,7 @@ test("a pending start on a deleted map is released without blocking the owner wh
 });
 
 test("workspace hidden by Node gallery does not confirm material until a later visible workspace", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  );
+  vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
   const host = createFakePluginHost({
     pluginId: "flux",
     agentSkillIds: ["flux"],
@@ -8541,13 +8471,7 @@ test("workspace hidden by Node gallery does not confirm material until a later v
 });
 
 test("a revision shown while visitBoard is delayed is confirmed instead of repeated on another thread", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  );
+  vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
   const host = createFakePluginHost({
     pluginId: "flux",
     agentSkillIds: ["flux"],
@@ -8646,13 +8570,7 @@ test("a revision shown while visitBoard is delayed is confirmed instead of repea
 });
 
 test("a delayed non-empty visit summary keeps a concurrently displayed tail for the next visit", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  );
+  vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
   const host = createFakePluginHost({
     pluginId: "flux",
     agentSkillIds: ["flux"],
@@ -8756,13 +8674,7 @@ test("a delayed non-empty visit summary keeps a concurrently displayed tail for 
 });
 
 test("Show changes keeps replaced objects excluded across hide and return within the highlight window", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  );
+  vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
   const host = createFakePluginHost({
     pluginId: "flux",
     agentSkillIds: ["flux"],
@@ -8875,13 +8787,7 @@ test("Show changes keeps replaced objects excluded across hide and return within
 });
 
 test("Show changes does not highlight before changes succeeds and revalidates after a failure", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  );
+  vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
   const host = createFakePluginHost({
     pluginId: "flux",
     agentSkillIds: ["flux"],
@@ -9039,13 +8945,7 @@ test("Show changes does not highlight before changes succeeds and revalidates af
 test.each(["reply", "lost create reply"] as const)(
   "New keeps confirmed creation through a lost list update and delayed reconcile (%s) so recording writes own events and PNG",
   async (createCase) => {
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        disconnect() {}
-      },
-    );
+    vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
     const host = createFakePluginHost({
       pluginId: "flux",
       agentSkillIds: ["flux"],
@@ -9186,13 +9086,7 @@ test.each(["reply", "lost create reply"] as const)(
 );
 
 test("a revision loaded before place is delivered is not confirmed until the map is shown", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  );
+  vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
   const host = createFakePluginHost({
     pluginId: "flux",
     agentSkillIds: ["flux"],
@@ -9312,13 +9206,7 @@ test("a revision loaded before place is delivered is not confirmed until the map
 });
 
 test("a revision behind Node gallery is not confirmed until the map is visible again", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  );
+  vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
   const host = createFakePluginHost({
     pluginId: "flux",
     agentSkillIds: ["flux"],
@@ -9401,13 +9289,7 @@ test("a revision behind Node gallery is not confirmed until the map is visible a
 });
 
 test("delayed place still confirms a displayed revision once without repeating on another thread", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  );
+  vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
   const host = createFakePluginHost({
     pluginId: "flux",
     agentSkillIds: ["flux"],
@@ -9501,13 +9383,7 @@ test("delayed place still confirms a displayed revision once without repeating o
 });
 
 test("reconnect revalidates Show changes exclusions after missed notifications", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  );
+  vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
   const host = createFakePluginHost({
     pluginId: "flux",
     agentSkillIds: ["flux"],
@@ -9610,6 +9486,290 @@ test("reconnect revalidates Show changes exclusions after missed notifications",
       ).toBe("true"),
     );
     await view.cleanup();
+  } finally {
+    await host.harness.lifecycle.dispose();
+  }
+});
+
+test("a revision shown before a gallery-covered delayed visit response is not repeated on return", async () => {
+  vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
+  const host = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk(),
+  });
+  plugin(host.bb);
+  const rpc = host.harness.behavior.callRpc;
+  const publish = host.bb.realtime.publish.bind(host.bb.realtime);
+  host.bb.realtime.publish = (channel: string, payload: unknown) => {
+    publish(channel, payload);
+    for (const listener of [...(hoisted.realtime.get(channel) ?? [])])
+      listener(payload);
+  };
+  try {
+    const A = await createMap(host.harness, "t1", "Auth");
+    await rpc("openBoard", { thread: "t1", board: A.id });
+    const baseline = boardVisit.parse(
+      await rpc("visitBoard", { thread: "t1", board: A.id }),
+    );
+    await rpc("markBoardSeen", {
+      thread: "t1",
+      board: A.id,
+      rev: baseline.head.rev,
+      event: baseline.head.event,
+    });
+    let release!: () => void;
+    let arrived!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const started = new Promise<void>((resolve) => {
+      arrived = resolve;
+    });
+    let holdVisit = true;
+    hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
+      if (method === "visitBoard" && holdVisit) {
+        holdVisit = false;
+        const result = await rpc(method, input);
+        arrived();
+        await gate;
+        return result;
+      }
+      return rpc(method, input);
+    });
+    const { default: Panel } = await import("../../src/app/panel");
+    const view = await mount(createElement(Panel, { threadId: "t1" }));
+    await started;
+    await rpc("patch", {
+      thread: "t1",
+      board: A.id,
+      edit: {
+        rev: 0,
+        nodes: [
+          {
+            id: "early",
+            kind: "service",
+            title: "Early",
+            color: "ice",
+            x: 0,
+            y: 0,
+          },
+        ],
+      },
+    });
+    await vi.waitFor(() =>
+      expect(view.container.querySelector('[data-node="early"]')).toBeTruthy(),
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    await clickLabel(view.container, "Node gallery");
+    await vi.waitFor(() =>
+      expect(
+        view.container.querySelector('[aria-label="Back to map"]'),
+      ).toBeTruthy(),
+    );
+    release();
+    await vi.waitFor(async () => {
+      const after = boardVisit.parse(
+        await rpc("visitBoard", { thread: "t1", board: A.id }),
+      );
+      expect(after.summary).toBeNull();
+    });
+    await view.cleanup();
+    const next = await mount(createElement(Panel, { threadId: "t1" }));
+    await vi.waitFor(() =>
+      expect(
+        next.container.querySelector('[aria-label="Choose map"]'),
+      ).toBeTruthy(),
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(next.container.querySelector(".flux-visit")).toBeNull();
+    await next.cleanup();
+  } finally {
+    await host.harness.lifecycle.dispose();
+  }
+});
+
+test("visit confirmation waits for delayed ResizeObserver and camera place before closing", async () => {
+  const resizeCallbacks: ((
+    entries: {
+      contentRect: { width: number; height: number };
+    }[],
+  ) => void)[] = [];
+  class DelayedResizeObserver {
+    constructor(
+      callback: (
+        entries: {
+          contentRect: { width: number; height: number };
+        }[],
+      ) => void,
+    ) {
+      resizeCallbacks.push(callback);
+    }
+    observe() {}
+    disconnect() {}
+  }
+  vi.stubGlobal("ResizeObserver", DelayedResizeObserver);
+  const host = createFakePluginHost({
+    pluginId: "flux",
+    agentSkillIds: ["flux"],
+    sdk: threadSdk(),
+  });
+  plugin(host.bb);
+  const rpc = host.harness.behavior.callRpc;
+  const publish = host.bb.realtime.publish.bind(host.bb.realtime);
+  host.bb.realtime.publish = (channel: string, payload: unknown) => {
+    publish(channel, payload);
+    for (const listener of [...(hoisted.realtime.get(channel) ?? [])])
+      listener(payload);
+  };
+  try {
+    const A = await createMap(host.harness, "t1", "Auth");
+    await rpc("openBoard", { thread: "t1", board: A.id });
+    const baseline = boardVisit.parse(
+      await rpc("visitBoard", { thread: "t1", board: A.id }),
+    );
+    await rpc("markBoardSeen", {
+      thread: "t1",
+      board: A.id,
+      rev: baseline.head.rev,
+      event: baseline.head.event,
+    });
+    await rpc("savePlace", {
+      thread: "t1",
+      board: A.id,
+      place: { path: [], view: { x: 10, y: 20, k: 1 }, at: 100 },
+    });
+    hoisted.rpc.call = vi.fn(async (method: string, input: unknown) =>
+      rpc(method, input),
+    );
+    const { default: Panel } = await import("../../src/app/panel");
+    const view = await mount(createElement(Panel, { threadId: "t1" }));
+    await vi.waitFor(() => expect(resizeCallbacks.length).toBeGreaterThan(0));
+    await rpc("patch", {
+      thread: "t1",
+      board: A.id,
+      edit: {
+        rev: 0,
+        nodes: [
+          {
+            id: "unmeasured",
+            kind: "service",
+            title: "Unmeasured",
+            color: "gold",
+            x: 0,
+            y: 0,
+          },
+        ],
+      },
+    });
+    await vi.waitFor(() =>
+      expect(
+        view.container.querySelector('[data-node="unmeasured"]'),
+      ).toBeTruthy(),
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    const pending = boardVisit.parse(
+      await rpc("visitBoard", { thread: "t1", board: A.id }),
+    );
+    expect(pending.summary!.ids).toEqual(["unmeasured"]);
+    // Closing before the camera is measured keeps the change for the summary.
+    await view.cleanup();
+    resizeCallbacks.length = 0;
+    vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
+    const next = await mount(createElement(Panel, { threadId: "t1" }));
+    await vi.waitFor(() =>
+      expect(
+        next.container.querySelector(".flux-visit")?.textContent,
+      ).toContain("1 component added"),
+    );
+    await vi.waitFor(async () => {
+      const after = boardVisit.parse(
+        await rpc("visitBoard", { thread: "t1", board: A.id }),
+      );
+      expect(after.summary).toBeNull();
+    });
+    await next.cleanup();
+
+    // After measurement and camera place application the shown revision is
+    // confirmed once and another thread does not repeat it.
+    const B = await createMap(host.harness, "t1", "B");
+    await rpc("openBoard", { thread: "t1", board: B.id });
+    await rpc("markBoardSeen", {
+      thread: "t1",
+      board: B.id,
+      rev: 0,
+      event: 0,
+    });
+    await rpc("savePlace", {
+      thread: "t1",
+      board: B.id,
+      place: { path: [], view: { x: 5, y: 5, k: 1 }, at: 100 },
+    });
+    resizeCallbacks.length = 0;
+    vi.stubGlobal("ResizeObserver", DelayedResizeObserver);
+    hoisted.rpc.call = vi.fn(async (method: string, input: unknown) =>
+      rpc(method, input),
+    );
+    const shown = await mount(createElement(Panel, { threadId: "t1" }));
+    await vi.waitFor(() => expect(resizeCallbacks.length).toBeGreaterThan(0));
+    await rpc("patch", {
+      thread: "t1",
+      board: B.id,
+      edit: {
+        rev: 0,
+        nodes: [
+          {
+            id: "measured",
+            kind: "service",
+            title: "Measured",
+            color: "mint",
+            x: 0,
+            y: 0,
+          },
+        ],
+      },
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    const beforeMeasure = boardVisit.parse(
+      await rpc("visitBoard", { thread: "t1", board: B.id }),
+    );
+    expect(beforeMeasure.summary!.ids).toEqual(["measured"]);
+    await act(async () => {
+      for (const callback of resizeCallbacks)
+        callback([{ contentRect: { width: 800, height: 600 } }]);
+    });
+    await vi.waitFor(() =>
+      expect(
+        shown.container.querySelector('[data-node="measured"]'),
+      ).toBeTruthy(),
+    );
+    await vi.waitFor(async () => {
+      const after = boardVisit.parse(
+        await rpc("visitBoard", { thread: "t1", board: B.id }),
+      );
+      expect(after.summary).toBeNull();
+    });
+    await rpc("openBoard", { thread: "t2", board: B.id });
+    const other = await mount(createElement(Panel, { threadId: "t2" }));
+    await vi.waitFor(() =>
+      expect(
+        other.container.querySelector('[data-node="measured"]'),
+      ).toBeTruthy(),
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(other.container.querySelector(".flux-visit")).toBeNull();
+    await other.cleanup();
+    await shown.cleanup();
   } finally {
     await host.harness.lifecycle.dispose();
   }

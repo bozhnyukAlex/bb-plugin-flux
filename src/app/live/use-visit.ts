@@ -55,6 +55,8 @@ export function useBoardVisit({
   summaryRef.current = summary;
   if (summary) ignoredRevRef.current = Math.max(ignoredRevRef.current, rev);
   const shownRev = shown ? rev : 0;
+  const shownMax = useRef(0);
+  if (shownRev > shownMax.current) shownMax.current = shownRev;
   const revRef = useRef(shownRev);
   revRef.current = shownRev;
   const seenRef = useRef({ rev: 0, event: 0 });
@@ -168,7 +170,7 @@ export function useBoardVisit({
         if (!active || !visible || !mounted.current) return;
         const boundaryRev = visit.summary
           ? visit.head.rev
-          : Math.max(visit.head.rev, revRef.current);
+          : Math.max(visit.head.rev, shownMax.current);
         const displayed = pendingWorkspaceEvent.current;
         pendingWorkspaceEvent.current = 0;
         const boundary = {

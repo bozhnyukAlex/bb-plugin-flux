@@ -151,7 +151,7 @@ function Board({
     board,
     visible,
     rev: scene?.rev ?? 0,
-    shown: !!scene && ready && !sample,
+    shown: !!scene && ready && !sample && viewReadyKey === viewKey,
   });
   const base = scene ?? empty;
   const highlighted = useMemo(
