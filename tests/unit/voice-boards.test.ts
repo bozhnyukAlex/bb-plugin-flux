@@ -1682,3 +1682,133 @@ test.each(["open", "new"] as const)(
     }
   },
 );
+
+test("voice call keeps late B transcripts out of A after returning to A and the ended recording does not block later Open/New", async () => {
+  const { h, bb, rpc, A, B, open } = await setup();
+  try {
+    const panel = crypto.randomUUID();
+    const trace = recording.parse(
+      await rpc("startTrace", { thread: "t1", board: A.id, panel }),
+    );
+    const client = await open("t1", trace);
+    const api = sockets[0];
+    const bodies = () =>
+      (
+        bb.storage
+          .database()
+          .prepare("SELECT body FROM trace_events WHERE session=?")
+          .all(trace.session) as { body: string }[]
+      )
+        .map((row) => row.body)
+        .join("\n");
+    const beforeMarker = "A_BEFORE_RETURN_6117";
+    api.emit("session.input_transcript.delta", {
+      event_id: "before",
+      item_id: "i1",
+      response_id: "r1",
+      start_ms: 1,
+      end_ms: 2,
+      delta: beforeMarker,
+    });
+    await vi.waitFor(() => expect(bodies()).toContain(beforeMarker));
+    const panel2 = crypto.randomUUID();
+    const snapshot = (await rpc("boardState", {
+      thread: "t1",
+      panel: panel2,
+    })) as { lease: number };
+    await rpc("confirmPanel", {
+      thread: "t1",
+      panel: panel2,
+      lease: snapshot.lease,
+    });
+    // Move the shared thread A -> B -> A through the real panel protocol.
+    const toB = (await rpc("reserveBoardSwitch", {
+      thread: "t1",
+      panel: panel2,
+      generation: 1,
+    })) as { ticket: number | null };
+    expect(toB.ticket).not.toBeNull();
+    await rpc("openBoard", {
+      thread: "t1",
+      board: B.id,
+      generation: 1,
+      panel: panel2,
+      ticket: toB.ticket,
+    });
+    expect(await rpc("boardFor", "t1")).toBe(B.id);
+    const backA = (await rpc("reserveBoardSwitch", {
+      thread: "t1",
+      panel: panel2,
+      generation: 2,
+    })) as { ticket: number | null };
+    expect(backA.ticket).not.toBeNull();
+    await rpc("openBoard", {
+      thread: "t1",
+      board: A.id,
+      generation: 2,
+      panel: panel2,
+      ticket: backA.ticket,
+    });
+    expect(await rpc("boardFor", "t1")).toBe(A.id);
+    // A delayed transcript from the previous B view must not enter A.
+    const lateMarker = "B_LATE_TRANSCRIPT_8827";
+    api.emit("session.input_transcript.delta", {
+      event_id: "late-b",
+      item_id: "i2",
+      response_id: "r2",
+      start_ms: 3,
+      end_ms: 4,
+      delta: lateMarker,
+    });
+    await setImmediate();
+    expect(bodies()).toContain(beforeMarker);
+    expect(bodies()).not.toContain(lateMarker);
+    await rpc("stopTrace", {
+      thread: "t1",
+      board: A.id,
+      session: trace.session,
+      panel,
+    });
+    expect(
+      bb.storage
+        .database()
+        .prepare("SELECT ended FROM recordings WHERE id=?")
+        .get(trace.session),
+    ).toEqual({ ended: expect.any(Number) });
+    // Sessions and selection are usable for later Open and New requests.
+    expect(await rpc("sessions", { thread: "t1", board: A.id })).toMatchObject([
+      { id: trace.session, ended: expect.any(Number), panel: null },
+    ]);
+    const openB = (await rpc("reserveBoardSwitch", {
+      thread: "t1",
+      panel: panel2,
+      generation: 3,
+    })) as { ticket: number | null };
+    expect(openB.ticket).not.toBeNull();
+    await rpc("openBoard", {
+      thread: "t1",
+      board: B.id,
+      generation: 3,
+      panel: panel2,
+      ticket: openB.ticket,
+    });
+    expect(await rpc("boardFor", "t1")).toBe(B.id);
+    const newMap = (await rpc("reserveBoardSwitch", {
+      thread: "t1",
+      panel: panel2,
+      generation: 4,
+    })) as { ticket: number | null };
+    expect(newMap.ticket).not.toBeNull();
+    const created = (await rpc("createBoard", {
+      thread: "t1",
+      name: "After call",
+      generation: 4,
+      panel: panel2,
+      ticket: newMap.ticket,
+    })) as { id: string };
+    expect(await rpc("boardFor", "t1")).toBe(created.id);
+    await client.close();
+  } finally {
+    await h.lifecycle.dispose();
+  }
+});

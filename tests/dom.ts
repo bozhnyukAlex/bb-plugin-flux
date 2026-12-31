@@ -260,6 +260,12 @@ export class DomElement extends DomNode {
   }
   focus() {}
   blur() {}
+  showModal() {
+    this.setAttribute("open", "");
+  }
+  close() {
+    this.removeAttribute("open");
+  }
   remove() {
     this.parentNode?.removeChild(this);
   }

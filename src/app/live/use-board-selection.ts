@@ -131,6 +131,7 @@ export function usePanelBoards(
         panel,
         generation: attempt,
       });
+      if (!alive.current) return;
       syncGeneration(reservation.generation);
       if (reservation.ticket === null) {
         if (requestRef.current === request) {
@@ -142,6 +143,7 @@ export function usePanelBoards(
       const ticket = reservation.ticket;
       await switchPanelBoard({
         stopOwn: () => stopOwnRef.current(),
+        active: () => alive.current,
         open: () =>
           rpc.call("openBoard", {
             thread: threadId,
@@ -170,7 +172,7 @@ export function usePanelBoards(
       return;
     } finally {
       try {
-        if (requestRef.current === request) {
+        if (alive.current && requestRef.current === request) {
           pending.current = null;
           await refreshMaps(intent).catch(report);
         }
@@ -193,6 +195,7 @@ export function usePanelBoards(
         panel,
         generation: attempt,
       });
+      if (!alive.current) return;
       syncGeneration(reservation.generation);
       if (reservation.ticket === null) {
         if (requestRef.current === request) {
@@ -204,6 +207,7 @@ export function usePanelBoards(
       const ticket = reservation.ticket;
       await switchPanelBoard({
         stopOwn: () => stopOwnRef.current(),
+        active: () => alive.current,
         open: () =>
           rpc.call("createBoard", {
             thread: threadId,
@@ -226,7 +230,7 @@ export function usePanelBoards(
       return;
     } finally {
       try {
-        if (requestRef.current === request) {
+        if (alive.current && requestRef.current === request) {
           pending.current = null;
           await refreshMaps(intent).catch(report);
         }

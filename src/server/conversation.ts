@@ -237,7 +237,7 @@ export function registerConversation(
   library: () => Promise<import("../shared/library/catalog").Template[]>,
   writer: ReturnType<typeof createTrace>["writer"],
   savedFactory: (thread: string, project: string) => SavedTools,
-  canWrite: (thread: string, board: string) => boolean = () => true,
+  view: (thread: string, board: string) => number | undefined = () => undefined,
 ) {
   const settings = bb.settings.define({
     openaiApiKey: {
@@ -515,10 +515,15 @@ export function registerConversation(
               if (record) {
                 recordingBoard = trace.board;
                 const callThread = threadParam!;
+                const callView = view(callThread, trace.board);
                 emit = (name, data, level, png) => {
-                  // A continuing call stops recording into map A as soon as
-                  // its thread moved to another map.
-                  if (!canWrite(callThread, trace.board)) return;
+                  // A continuing call records only for the map view that
+                  // started it; a later view of the same map is not its view.
+                  if (
+                    callView === undefined ||
+                    view(callThread, trace.board) !== callView
+                  )
+                    return;
                   record(
                     name,
                     { ...data, call: trace.call, panel: trace.panel },

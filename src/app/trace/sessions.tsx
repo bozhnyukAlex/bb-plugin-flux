@@ -18,6 +18,7 @@ export function Sessions({
   const [selected, select] = useState<string>();
   const { active, control, busy } = trace;
   const current = trace.sessions.find((s) => s.id === selected);
+  const owned = trace.owned.filter((item) => item.session !== active?.id);
   useEffect(() => {
     if (!open) return;
     const el = dialog.current!;
@@ -70,6 +71,18 @@ export function Sessions({
                 Stop recording
               </Button>
             )}
+            {owned.map((item) => (
+              <Button
+                key={item.session}
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                aria-label={"Stop recording on another map " + item.board}
+                onClick={() => void control("stop", item.session)}
+              >
+                Stop recording on another map
+              </Button>
+            ))}
             <Tool title="Close sessions" icon="X" action={() => show(false)} />
           </header>
           {trace.error && <p role="alert">{trace.error}</p>}

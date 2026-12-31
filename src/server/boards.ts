@@ -297,6 +297,8 @@ export function createBoards(
       generation: bindingGeneration(thread),
     });
     if (entry.closed || !entry.confirmed) return stale();
+    if (generation !== undefined && generation < bindingGeneration(thread))
+      return stale();
     if (generation !== undefined) {
       let byThread = generations.get(thread);
       if (!byThread) {
@@ -337,6 +339,8 @@ export function createBoards(
         return { lease, ticket: reserved };
       }
       if (entry.closed) return { lease, ticket: undefined };
+      if (generation !== undefined && generation < bindingGeneration(thread))
+        return { lease, ticket: undefined };
     }
     const key = panel ?? "";
     let byThread = generations.get(thread);
@@ -824,6 +828,9 @@ export function createBoards(
       return chain;
     },
     selected,
+    view(thread: string, board: string) {
+      return selected(thread) === board ? bindingGeneration(thread) : undefined;
+    },
     project,
     authorize,
     assertAlive,

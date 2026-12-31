@@ -251,7 +251,7 @@ export default function plugin(
     library,
     trace.writer,
     savedFactory,
-    (thread, board) => boards.selected(thread) === board,
+    (thread, board) => boards.view(thread, board),
   );
 
   function write(

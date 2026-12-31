@@ -421,6 +421,12 @@ export function createTrace(
           current.session === session &&
           current.thread === caller &&
           current.panel === panel;
+        // A repeated owner stop is idempotent after the recording left active,
+        // even when the thread no longer selects this map.
+        if (panel && current?.session !== session) {
+          const row = get.get(board, session);
+          if (row && row.ended !== null) return null;
+        }
         // The recording's own panel may stop it after the thread moved to
         // another map, without gaining access to that map's Sessions reads.
         if (!owner) await boards.bound(caller, board);

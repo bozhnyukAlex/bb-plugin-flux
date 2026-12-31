@@ -33,7 +33,32 @@ export function useTrace(
 ) {
   const rpc = useRpc<typeof rpcContract>();
   const connection = useRealtimeConnectionState();
-  const [owner, setOwner] = useState<Recording>();
+  const [owned, setOwned] = useState<Recording[]>([]);
+  const ownedRef = useRef<Recording[]>([]);
+  const setOwnedList = useCallback((next: Recording[]) => {
+    ownedRef.current = next;
+    setOwned(next);
+  }, []);
+  const addOwned = useCallback(
+    (started: Recording) => {
+      if (
+        ownedRef.current.some(
+          (item) =>
+            item.session === started.session && item.board === started.board,
+        )
+      )
+        return;
+      setOwnedList([...ownedRef.current, started]);
+    },
+    [setOwnedList],
+  );
+  const removeOwned = useCallback(
+    (session: string) => {
+      if (!ownedRef.current.some((item) => item.session === session)) return;
+      setOwnedList(ownedRef.current.filter((item) => item.session !== session));
+    },
+    [setOwnedList],
+  );
   const [sessions, setSessions] = useState<TraceSession[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -74,8 +99,9 @@ export function useTrace(
   const active = sessions.find((s) => s.ended === null);
   // Ownership survives a thread-map change; panels only emit on the board
   // whose view they currently show and recording belongs to.
-  const recording =
-    active?.id === owner?.session && owner?.board === board ? owner : undefined;
+  const recording = active
+    ? owned.find((item) => item.session === active.id && item.board === board)
+    : undefined;
   // A call or an asynchronous PNG encoder can outlive the recording.
   const enabled = useRef<Recording | undefined>(undefined);
   useLayoutEffect(() => {
@@ -104,20 +130,17 @@ export function useTrace(
         .catch(report);
     };
   }, [recording, rpc, report, thread]);
-  const ownerRef = useRef<Recording | undefined>(owner);
-  ownerRef.current = owner;
   useEffect(() => {
     const stop = () => {
-      const owned = ownerRef.current;
-      if (!owned) return;
-      void rpc
-        .call("stopTrace", {
-          thread,
-          board: owned.board,
-          session: owned.session,
-          panel: owned.panel,
-        })
-        .catch(report);
+      for (const item of ownedRef.current)
+        void rpc
+          .call("stopTrace", {
+            thread,
+            board: item.board,
+            session: item.session,
+            panel: item.panel,
+          })
+          .catch(report);
     };
     window.addEventListener("pagehide", stop);
     return () => {
@@ -205,32 +228,24 @@ export function useTrace(
   );
   const stopOwn = useCallback(async () => {
     const pending = claim.current;
-    if (!pending) {
-      if (!owner) return;
-      await stopSession(owner);
-      setOwner(undefined);
-      return;
-    }
-    pending.cancelled = true;
-    const started = await settle(pending);
-    if (!started) {
+    if (pending) {
+      pending.cancelled = true;
+      const started = await settle(pending);
+      if (started) addOwned(started);
       if (claim.current === pending) claim.current = null;
-      return;
     }
-    setOwner((current) =>
-      current?.board === started.board && current.session === started.session
-        ? current
-        : started,
-    );
-    // Keep ownership until the server confirms this recording ended.
-    await stopSession(started);
-    if (claim.current === pending) claim.current = null;
-    setOwner((current) =>
-      current?.board === started.board && current.session === started.session
-        ? undefined
-        : current,
-    );
-  }, [owner, settle, stopSession]);
+    let failed: unknown;
+    for (const item of [...ownedRef.current]) {
+      try {
+        // Keep ownership until the server confirms this recording ended.
+        await stopSession(item);
+        removeOwned(item.session);
+      } catch (error) {
+        failed ??= error;
+      }
+    }
+    if (failed) throw failed;
+  }, [addOwned, removeOwned, settle, stopSession]);
   async function control(
     action: "start" | "stop" | "delete",
     session?: string,
@@ -268,21 +283,23 @@ export function useTrace(
             await stopSession(started);
             if (claim.current === pending) claim.current = null;
           } catch {
-            // Keep the claim so a later switch retries stopping A.
+            // Keep ownership so a later switch retries stopping A.
+            addOwned(started);
+            if (claim.current === pending) claim.current = null;
           }
           return;
         }
-        setOwner(started);
+        addOwned(started);
       } else if (session) {
+        const owner = ownedRef.current.find((item) => item.session === session);
         await rpc.call(action === "stop" ? "stopTrace" : "deleteTrace", {
           thread,
-          board,
+          board: action === "stop" && owner ? owner.board : board,
           session,
+          ...(action === "stop" && owner ? { panel: owner.panel } : {}),
         });
         if (claim.current?.session === session) claim.current = null;
-        setOwner((current) =>
-          current?.session === session ? undefined : current,
-        );
+        removeOwned(session);
       }
       await refresh();
     } catch (e) {
@@ -297,6 +314,7 @@ export function useTrace(
     sessions,
     active,
     recording,
+    owned,
     emit,
     control,
     stopOwn,
