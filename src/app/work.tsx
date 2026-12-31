@@ -396,6 +396,12 @@ function Tray(props: TrayProps) {
                     )}
                   </>
                 )}
+                <small>
+                  {t.initiator
+                    ? "Started by " + t.initiator
+                    : "Started by unknown"}
+                  {t.bound ? " · Agent " + t.id : ""}
+                </small>
                 {t.updatedAt > 0 && <small>{time(t.updatedAt)}</small>}
                 <button
                   disabled={busy || (!t.bound && t.status === "starting")}
@@ -521,6 +527,10 @@ function Memory({
   const [error, fail] = useState("");
   const [edit, change] = useState<Material>();
   const [remove, confirm] = useState(false);
+  const [versions, showVersions] = useState<{
+    head: Heading;
+    items: Heading[];
+  }>();
   useEffect(() => {
     if (!query) return;
     let stale = false;
@@ -569,13 +579,13 @@ function Memory({
     }
     return body;
   }
-  async function read(h: Heading) {
+  async function read(h: Heading, head: Heading = h) {
     const body = await readBody(h.id);
     confirm(false);
     change({
       title: h.title,
       source: h.source,
-      previous: h.id,
+      previous: head.id,
       targets: h.targets,
       body,
     });
@@ -725,6 +735,41 @@ function Memory({
         </button>
       </div>
       {error && query && <div role="alert">{error}</div>}
+      {versions && (
+        <div
+          className="work-versions"
+          aria-label={"Versions of " + versions.head.title}
+        >
+          <div className="work-row">
+            <strong>Versions · {versions.head.title}</strong>
+            <button
+              className="work-end"
+              onClick={() => showVersions(undefined)}
+            >
+              Close
+            </button>
+          </div>
+          {[...versions.items].reverse().map((v, index) => (
+            <div className="work-row" key={v.id}>
+              <button
+                className="work-label"
+                disabled={busy}
+                onClick={() =>
+                  void act(async () => {
+                    await read(v, versions.head);
+                    showVersions(undefined);
+                  })
+                }
+              >
+                v{versions.items.length - index} · {v.title}
+                <small>
+                  {[v.author, new Date(v.time).toLocaleString()].join(" · ")}
+                </small>
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
       {(query ? results : data.materials)
         .filter((h) => !run || h.run === run)
         .map((h) => (
@@ -748,7 +793,27 @@ function Memory({
             ) : (
               <small>{h.origin}</small>
             )}
-            <small>{new Date(h.time).toLocaleString()}</small>
+            {(h.versions ?? 0) > 1 && (
+              <button
+                disabled={busy}
+                aria-label={"Versions of " + h.title}
+                onClick={() =>
+                  void act(async () => {
+                    const page = (await rpc.call("memory", {
+                      thread,
+                      board,
+                      command: { action: "versions", id: h.id },
+                    })) as { items?: Heading[] };
+                    showVersions({ head: h, items: page.items ?? [] });
+                  })
+                }
+              >
+                Versions ({h.versions})
+              </button>
+            )}
+            <small>
+              {[h.author, new Date(h.time).toLocaleString()].join(" · ")}
+            </small>
           </div>
         ))}
     </>

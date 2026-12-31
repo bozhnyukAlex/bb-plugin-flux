@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
 import { type BoardInfo, boardName } from "../shared/boards";
+import { type PlaceInput, placeInput, type PlaceState } from "../shared/place";
 
 export const boardMigrations = [
   `CREATE TABLE boards (
@@ -35,6 +36,7 @@ export const boardMigrations = [
   "ALTER TABLE runs ADD COLUMN initiator TEXT",
   "ALTER TABLE runs ADD COLUMN dismissed INTEGER NOT NULL DEFAULT 0",
   "ALTER TABLE board_bindings ADD COLUMN generation INTEGER NOT NULL DEFAULT 0",
+  "CREATE TABLE board_places (board TEXT PRIMARY KEY, place TEXT NOT NULL)",
 ];
 
 type Db = ReturnType<BbPluginApi["storage"]["database"]>;
@@ -289,6 +291,40 @@ export function createBoards(
     if (!byThread) return false;
     for (const count of byThread.values()) if (count > 0) return true;
     return false;
+  }
+  function readPlace(board: string): PlaceState {
+    const raw = db
+      .prepare<[string], { place: string }>(
+        "SELECT place FROM board_places WHERE board=?",
+      )
+      .get(board);
+    if (!raw) return { boardId: board, path: [], view: null, at: 0 };
+    try {
+      const parsed = placeInput.parse(JSON.parse(raw.place));
+      return { boardId: board, ...parsed };
+    } catch {
+      return { boardId: board, path: [], view: null, at: 0 };
+    }
+  }
+  async function place(thread: string, board: string) {
+    await authorize(thread, board);
+    return readPlace(board);
+  }
+  async function savePlace(thread: string, board: string, input: PlaceInput) {
+    await authorize(thread, board);
+    return db.transaction(() => {
+      assertAlive(board);
+      const existing = readPlace(board);
+      if (existing.at > input.at) return existing;
+      const next = { boardId: board, ...input };
+      db.prepare(
+        "INSERT OR REPLACE INTO board_places(board,place) VALUES(?,?)",
+      ).run(
+        board,
+        JSON.stringify({ path: input.path, view: input.view, at: input.at }),
+      );
+      return next;
+    })();
   }
   function row(id: string) {
     if (
@@ -585,6 +621,7 @@ export function createBoards(
           "DELETE FROM board_run_access WHERE board=? OR run IN (SELECT id FROM runs WHERE board=?)",
         ).run(board, board);
         db.prepare("DELETE FROM runs WHERE board=?").run(board);
+        db.prepare("DELETE FROM board_places WHERE board=?").run(board);
         db.prepare("DELETE FROM boards WHERE id=?").run(board);
       })();
       erase.trace(board);
@@ -675,6 +712,8 @@ export function createBoards(
     markWorker,
     deleting,
     switching,
+    place,
+    savePlace,
   };
 }
 

@@ -22,7 +22,8 @@ export type Level = {
 type CameraOptions = {
   svg: RefObject<SVGSVGElement | null>;
   level: Level;
-  navigate: (to: Level) => void;
+  navigate: (to: Level, explicit?: boolean) => void;
+  onPlace?: (view: Camera | null) => void;
   fitRequest: number;
   visible: Item[];
   counts: ReadonlyMap<string, number>;
@@ -35,6 +36,7 @@ export function useCamera({
   svg,
   level,
   navigate,
+  onPlace,
   fitRequest,
   visible,
   counts,
@@ -43,7 +45,14 @@ export function useCamera({
   roomForNotes,
 }: CameraOptions) {
   const [size, resize] = useState({ width: 1, height: 1 });
-  const [view, setView] = useState<Camera | null>(level.view ?? null);
+  const [view, setViewState] = useState<Camera | null>(level.view ?? null);
+  const viewRef = useRef<Camera | null>(level.view ?? null);
+  const onPlaceRef = useRef(onPlace);
+  onPlaceRef.current = onPlace;
+  const setView = useCallback((next: Camera | null) => {
+    viewRef.current = next;
+    setViewState(next);
+  }, []);
   const [lastFit, setLastFit] = useState(fitRequest);
   if (fitRequest !== lastFit) {
     setLastFit(fitRequest);
@@ -96,25 +105,28 @@ export function useCamera({
       observer.disconnect();
       document.removeEventListener("fullscreenchange", fullscreen);
     };
-  }, [svg]);
+  }, [svg, setView]);
 
-  function enter(n: Item, previous: Camera | null = view) {
+  function enter(n: Item, previous: Camera | null = view, explicit = true) {
     if (!counts.has(n.id)) return;
     const origin = { x: cam.x + n.x * cam.k, y: cam.y + n.y * cam.k };
-    navigate({
-      id: n.id,
-      back: { id: level.id, back: level.back, view: previous },
-      origin,
-    });
+    navigate(
+      {
+        id: n.id,
+        back: { id: level.id, back: level.back, view: previous },
+        origin,
+      },
+      explicit,
+    );
   }
-  function magnify(factor: number, p: Point, target?: Item) {
+  function magnify(factor: number, p: Point, target?: Item, explicit = true) {
     const now = performance.now();
     const next = zoom(cam, p, factor, fitted.k);
     if (!gesture.current || now - gesture.current.at > 320)
       gesture.current = { at: now, view };
     gesture.current.at = now;
     if (factor < 1 && level.back && next.k <= fitted.k * 0.8) {
-      navigate(level.back);
+      navigate(level.back, explicit);
       return;
     }
     const threshold = Math.min(
@@ -122,10 +134,11 @@ export function useCamera({
       Math.max(fitted.k * 1.85, Math.min(size.width, size.height) / 480),
     );
     if (factor > 1 && target && counts.has(target.id) && next.k >= threshold) {
-      enter(target, gesture.current.view);
+      enter(target, gesture.current.view, explicit);
       return;
     }
     setView(next);
+    if (explicit) onPlaceRef.current?.(next);
   }
 
   function wheelZoom(factor: number, p: Point, target?: Item) {
@@ -143,7 +156,7 @@ export function useCamera({
     magnify(factor, p, target);
   }
 
-  function frame(nodes: Item[], animate: boolean) {
+  function frame(nodes: Item[], animate: boolean, explicit = true) {
     cancelCamera();
     // Keep room for drill-down badges and the voice pointer.
     const inset = Math.min(32, usable.width / 12, usable.height / 12);
@@ -153,17 +166,25 @@ export function useCamera({
     });
     target.x += inset;
     target.y += inset;
-    if (!animate || matchMedia("(prefers-reduced-motion: reduce)").matches)
-      return setView(target);
+    if (!animate || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setView(target);
+      if (explicit) onPlaceRef.current?.(target);
+      return;
+    }
     const start = performance.now();
     function move(now: number) {
       const t = 1 - (1 - Math.min(1, Math.max(0, now - start) / 340)) ** 3;
-      setView({
+      const next = {
         x: cam.x + (target.x - cam.x) * t,
         y: cam.y + (target.y - cam.y) * t,
         k: cam.k + (target.k - cam.k) * t,
-      });
-      animation.current = t < 1 ? requestAnimationFrame(move) : 0;
+      };
+      setView(next);
+      if (t < 1) animation.current = requestAnimationFrame(move);
+      else {
+        animation.current = 0;
+        if (explicit) onPlaceRef.current?.(target);
+      }
     }
     animation.current = requestAnimationFrame(move);
   }
@@ -184,10 +205,18 @@ export function useCamera({
     frame,
     cancelCamera,
     setView,
+    commitView: () => onPlaceRef.current?.(viewRef.current),
     enter,
     wheelZoom,
     step,
-    focus: (node: Item) => setView(fit([node], usable)),
-    fitAll: () => setView(null),
+    focus: (node: Item) => {
+      const next = fit([node], usable);
+      setView(next);
+      onPlaceRef.current?.(next);
+    },
+    fitAll: (explicit = true) => {
+      setView(null);
+      if (explicit) onPlaceRef.current?.(null);
+    },
   };
 }

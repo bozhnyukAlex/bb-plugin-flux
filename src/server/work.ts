@@ -4,6 +4,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
 import { boardInfo } from "../shared/boards";
+import { placeInput, placeState } from "../shared/place";
 import {
   type Activity,
   type Heading,
@@ -100,6 +101,14 @@ export const workContract = {
     input: z.strictObject({ thread, board: thread, id: z.uuid() }),
     output: z.null(),
   },
+  place: {
+    input: z.strictObject({ thread, board: thread }),
+    output: placeState,
+  },
+  savePlace: {
+    input: z.strictObject({ thread, board: thread, place: placeInput }),
+    output: placeState,
+  },
   memory: {
     input: z.strictObject({ thread, board: thread, command: memoryCommand }),
     output: z.object({
@@ -140,8 +149,87 @@ export function createWork(
   const heads = db.prepare<[string], { header: string }>(
     `SELECT header FROM materials m WHERE board=? AND NOT EXISTS (SELECT 1 FROM materials WHERE previous=m.id) ORDER BY rowid DESC`,
   );
-  const list = (board: string) =>
-    heads.all(board).map((r) => JSON.parse(r.header) as Heading);
+  const versionRow = db.prepare<
+    [string, string],
+    { id: string; header: string; previous: string | null }
+  >("SELECT id,header,previous FROM materials WHERE board=? AND id=?");
+  const versionChild = db.prepare<
+    [string, string],
+    { id: string; header: string; previous: string | null }
+  >(
+    "SELECT id,header,previous FROM materials WHERE board=? AND previous=? ORDER BY rowid",
+  );
+  const versionLinks = db.prepare<
+    [string],
+    { id: string; previous: string | null }
+  >("SELECT id,previous FROM materials WHERE board=?");
+  function headingOf(row: {
+    header: string;
+    previous: string | null;
+  }): Heading {
+    const header = JSON.parse(row.header) as Heading;
+    return row.previous ? { ...header, previous: row.previous } : header;
+  }
+  function versionCounts(board: string) {
+    const links = versionLinks.all(board);
+    const previous = new Map(links.map((r) => [r.id, r.previous]));
+    const counts = new Map<string, number>();
+    for (const { id } of links) {
+      let count = 1;
+      let at = previous.get(id);
+      const seen = new Set([id]);
+      while (at && !seen.has(at)) {
+        count++;
+        seen.add(at);
+        at = previous.get(at);
+      }
+      counts.set(id, count);
+    }
+    return counts;
+  }
+  function withVersions(board: string, headings: Heading[]) {
+    const counts = versionCounts(board);
+    return headings.map((h) => {
+      const versions = counts.get(h.id);
+      return versions ? { ...h, versions } : h;
+    });
+  }
+  function list(board: string) {
+    return withVersions(
+      board,
+      heads.all(board).map((r) => JSON.parse(r.header) as Heading),
+    );
+  }
+  function chain(board: string, id: string) {
+    if (!versionRow.get(board, id))
+      throw Error("Material unavailable on this map.");
+    const rows: {
+      id: string;
+      header: string;
+      previous: string | null;
+    }[] = [];
+    const seen = new Set<string>();
+    let current = versionRow.get(board, id);
+    const ancestors: typeof rows = [];
+    while (current && !seen.has(current.id)) {
+      seen.add(current.id);
+      ancestors.push(current);
+      current = current.previous
+        ? versionRow.get(board, current.previous)
+        : undefined;
+    }
+    const root = ancestors.at(-1)!;
+    rows.push(root);
+    seen.clear();
+    seen.add(root.id);
+    let next = versionChild.get(board, root.id);
+    while (next && !seen.has(next.id)) {
+      seen.add(next.id);
+      rows.push(next);
+      next = versionChild.get(board, next.id);
+    }
+    return rows;
+  }
   function read(board: string, id: string) {
     const row = lookup.get(board, id);
     if (!row) throw Error("Material unavailable on this map.");
@@ -223,10 +311,24 @@ export function createWork(
         throw Error("Supply entry with title, body, source and targets.");
       return { id: publish(board, author, "voice", entry) };
     }
+    if (action === "versions") {
+      if (!id) throw Error("Use a material id to list versions.");
+      const rows = chain(board, id);
+      const total = rows.length;
+      return {
+        items: rows.map((row) => ({
+          ...headingOf(row),
+          versions: total,
+        })),
+      };
+    }
     if (action === "read") {
       if (!id) throw Error("Use a material id from search.");
       const row = read(board, id),
-        header: Heading = JSON.parse(row.header);
+        stored = versionRow.get(board, id),
+        header: Heading = stored ? headingOf(stored) : JSON.parse(row.header);
+      const count = versionCounts(board).get(id);
+      if (count) header.versions = count;
       // Page long tool results without truncating the stored material.
       const end = offset + 12000;
       log(board, "memory.read", {
@@ -512,6 +614,17 @@ export function createWork(
         notify(board);
         return null;
       },
+      place: ({ thread, board }: { thread: string; board: string }) =>
+        boards.place(thread, board),
+      savePlace: ({
+        thread,
+        board,
+        place,
+      }: {
+        thread: string;
+        board: string;
+        place: z.infer<typeof placeInput>;
+      }) => boards.savePlace(thread, board, place),
       memory: async ({
         thread,
         board,

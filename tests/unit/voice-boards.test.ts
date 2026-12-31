@@ -1255,3 +1255,231 @@ test.each(["gpt-realtime-2.1", "gpt-live-1.2"] as const)(
     }
   },
 );
+
+test.each([
+  ["gpt-realtime-2.1", "canvas"],
+  ["gpt-realtime-2.1", "agents"],
+  ["gpt-live-1.2", "canvas"],
+  ["gpt-live-1.2", "agents"],
+] as const)(
+  "voice %s / %s keeps two panels and their recording independent while reaching another map",
+  async (model, mode) => {
+    const { h, rpc, A, B, choose, open } = await setup();
+    try {
+      await choose(model, mode);
+      const live = model === "gpt-live-1.2";
+      const rec = recording.parse(
+        await rpc("startTrace", {
+          thread: "t1",
+          board: A.id,
+          panel: crypto.randomUUID(),
+        }),
+      );
+      const first = await open("t1", rec);
+      const second = await open("t2");
+      const api1 = sockets[0];
+      const api2 = sockets[1];
+      await first.receive(
+        JSON.stringify({
+          type: "view",
+          version: 1,
+          text: JSON.stringify({ boardId: A.id, sceneRevision: 1 }),
+        }),
+      );
+      await second.receive(
+        JSON.stringify({
+          type: "view",
+          version: 1,
+          text: JSON.stringify({ boardId: B.id, sceneRevision: 1 }),
+        }),
+      );
+      const commands = (client: { sent: readonly unknown[] }) =>
+        client.sent
+          .map((s) => JSON.parse(String(s)) as { type?: string })
+          .filter((m) => m.type === "command");
+      // Panel 1 requests B data and edits B; panel 2 receives no command.
+      emitTool(
+        api1,
+        live,
+        [
+          {
+            name: "canvas",
+            callId: "inspectB",
+            args: {
+              action: "inspect",
+              boardId: B.id,
+              targets: [],
+              option: "",
+            },
+          },
+        ],
+        1,
+      );
+      const inspected = await outputsAfter(api1, 0, 1);
+      expect(inspected[0].output).toContain("SECRET_B_9281");
+      expect(commands(first)).toHaveLength(0);
+      expect(commands(second)).toHaveLength(0);
+      emitTool(
+        api1,
+        live,
+        [
+          {
+            name: "edit_graph",
+            callId: "editB",
+            args: {
+              boardId: B.id,
+              rev: 1,
+              nodes: [
+                {
+                  id: "from-panel-1",
+                  template: "service",
+                  title: "B from panel 1",
+                  placement: { x: 0, y: 0 },
+                },
+              ],
+            },
+          },
+        ],
+        2,
+      );
+      const savedB = await outputsAfter(api1, 1, 1);
+      expect(JSON.parse(savedB[0].output)).toMatchObject({
+        ok: true,
+        boardId: B.id,
+        rev: 2,
+      });
+      expect(commands(first)).toHaveLength(0);
+      expect(commands(second)).toHaveLength(0);
+      // Panel 2 still inspects its own map without seeing panel 1's command stream.
+      emitTool(
+        api2,
+        live,
+        [
+          {
+            name: "canvas",
+            callId: "inspectB2",
+            args: {
+              action: "inspect",
+              boardId: B.id,
+              targets: [],
+              option: "",
+            },
+          },
+        ],
+        1,
+      );
+      await vi.waitFor(() => expect(commands(second)).toHaveLength(1));
+      const secondCommand = commands(second)[0] as {
+        id: string;
+        boardId?: string;
+      };
+      expect(secondCommand).toMatchObject({ boardId: B.id });
+      expect(commands(first)).toHaveLength(0);
+      await second.receive(
+        JSON.stringify({
+          type: "result",
+          id: secondCommand.id,
+          text: JSON.stringify({ ok: true, boardId: B.id, rev: 2 }),
+        }),
+      );
+      const secondInspect = await outputsAfter(api2, 0, 1);
+      expect(JSON.parse(secondInspect[0].output)).toMatchObject({
+        ok: true,
+        boardId: B.id,
+        rev: 2,
+      });
+      // Panel 1 edits its visible A through its own panel only.
+      emitTool(
+        api1,
+        live,
+        [
+          {
+            name: "edit_graph",
+            callId: "editA",
+            args: {
+              boardId: A.id,
+              rev: 1,
+              nodes: [
+                {
+                  id: "from-panel-1-a",
+                  template: "service",
+                  title: "A from panel 1",
+                  placement: { x: 40, y: 40 },
+                },
+              ],
+            },
+          },
+        ],
+        3,
+      );
+      await vi.waitFor(() => expect(commands(first)).toHaveLength(1));
+      expect(commands(second)).toHaveLength(1);
+      const command = commands(first)[0] as {
+        id: string;
+        command: {
+          action: string;
+          edit: { nodes?: object[] };
+        };
+      };
+      const appliedA = board.parse(
+        await rpc("read", { thread: "t1", board: A.id }),
+      );
+      const graphA = command.command;
+      expect(graphA.action).toBe("graph");
+      await rpc("patch", {
+        thread: "t1",
+        board: A.id,
+        edit: {
+          rev: appliedA.rev,
+          ...(graphA.edit.nodes?.length
+            ? { nodes: panelNodes(graphA.edit.nodes) }
+            : {}),
+        },
+      });
+      await first.receive(
+        JSON.stringify({
+          type: "result",
+          id: command.id,
+          text: JSON.stringify({
+            ok: true,
+            boardId: A.id,
+            rev: appliedA.rev + 1,
+          }),
+        }),
+      );
+      const editAOut = await outputsAfter(api1, 2, 1);
+      expect(JSON.parse(editAOut[0].output)).toMatchObject({
+        ok: true,
+        boardId: A.id,
+        rev: 2,
+      });
+      expect(commands(second)).toHaveLength(1);
+      // Panel 1's recording never receives B's raw data; A's own edit is present.
+      const rows = JSON.stringify(
+        await rpc("trace", {
+          thread: "t1",
+          board: A.id,
+          session: rec.session,
+        }),
+      );
+      expect(rows).not.toContain("SECRET_B_9281");
+      expect(rows).not.toContain("B from panel 1");
+      expect(
+        board.parse(await rpc("read", { thread: "t2", board: B.id })).nodes,
+      ).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ title: "B from panel 1" }),
+        ]),
+      );
+      await rpc("stopTrace", {
+        thread: "t1",
+        board: A.id,
+        session: rec.session,
+      });
+      await first.close();
+      await second.close();
+    } finally {
+      await h.lifecycle.dispose();
+    }
+  },
+);

@@ -14,11 +14,13 @@ export const heading = material.omit({ body: true }).extend({
   author: thread,
   run: z.uuid().optional(),
   final: z.boolean().optional(),
+  previous: z.uuid().optional(),
+  versions: z.number().int().positive().optional(),
   time: z.number(),
   origin: z.enum(["user", "voice", "agent"]),
 });
 export const memoryCommand = z.strictObject({
-  action: z.enum(["search", "read", "remember"]),
+  action: z.enum(["search", "read", "remember", "versions"]),
   query: z.string().optional(),
   run: z.uuid().optional(),
   id: z.uuid().optional(),

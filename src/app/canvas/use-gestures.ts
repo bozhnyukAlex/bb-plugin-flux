@@ -168,6 +168,7 @@ export function useGestures({
     }
     if (!d.node) {
       setView({ ...d.cam, x: d.cam.x + dx, y: d.cam.y + dy });
+      if (done) camera.commitView();
       return;
     }
     const next = d.resize

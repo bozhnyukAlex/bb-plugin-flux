@@ -78,7 +78,7 @@ type Options = {
   widgets: ReturnType<typeof useWidgets>;
   camera: ReturnType<typeof useCamera>;
   level: Level;
-  navigate: (to: Level) => void;
+  navigate: (to: Level, explicit?: boolean) => void;
   selected?: string;
   svg: RefObject<SVGSVGElement | null>;
   play: boolean;
@@ -339,15 +339,15 @@ export function useGuide({
               throw Error("No accessible child level.");
             if (action === "inside")
               return { info: mapView(scene, id, widgets).describe() };
-            camera.enter(node);
+            camera.enter(node, undefined, false);
             return { commit: true, navigate: true };
           case "back":
             if (!level.back) throw Error("At top level.");
-            navigate(level.back);
+            navigate(level.back, false);
             return { commit: true, navigate: true };
           case "fit":
             cancelCamera();
-            camera.fitAll();
+            camera.fitAll(false);
             return { commit: true };
           case "choose": {
             const matches =
@@ -374,7 +374,7 @@ export function useGuide({
               action === "compare" ||
               group.some((n) => !inFrame.includes(n.id))
             )
-              camera.frame(group, play);
+              camera.frame(group, play, false);
             frames.current = null;
             show({
               owner: channel,

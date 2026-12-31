@@ -15,7 +15,7 @@ import { guideOverlay, useGuide } from "../live/guide";
 import { useFrames } from "../trace/use-frames";
 import type { useWidgets } from "../widgets/use-widgets";
 import { Widget } from "../widgets/widget";
-import { halfHeight, halfWidth } from "./geometry";
+import { type Camera, halfHeight, halfWidth } from "./geometry";
 import { InsideBadge, Tile } from "./nodes/tile";
 import { type Level, useCamera } from "./use-camera";
 import { interactiveTarget, useGestures } from "./use-gestures";
@@ -36,7 +36,8 @@ type Props = {
   visibleTab: boolean;
   s: Scene;
   level: Level;
-  navigate: (to: Level) => void;
+  navigate: (to: Level, explicit?: boolean) => void;
+  onPlace: (view: Camera | null) => void;
   svg: RefObject<SVGSVGElement | null>;
   play: boolean;
   selected?: string;
@@ -60,6 +61,7 @@ export function MapView({
   s,
   level,
   navigate,
+  onPlace,
   svg,
   play,
   selected,
@@ -78,6 +80,7 @@ export function MapView({
     svg,
     level,
     navigate,
+    onPlace,
     fitRequest,
     visible,
     counts,

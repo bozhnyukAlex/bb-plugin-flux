@@ -1,5 +1,12 @@
 import { experimental_useTabVisible, useRpc } from "@get-bb/plugin-sdk/app";
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import type { rpcContract } from "../server";
 import type { HistoryStep } from "../server/history";
@@ -9,10 +16,18 @@ import { demo } from "../shared/examples/demo";
 import { layoutPlan } from "../shared/layout/plan";
 import { builtins, type Template } from "../shared/library/catalog";
 import { instantiate } from "../shared/library/instantiate";
+import type { PlaceState } from "../shared/place";
 import { empty, type Item } from "../shared/scene";
 import { mapView } from "../shared/view";
 import { useAnnotations } from "./annotations/use-annotations";
+import type { Camera } from "./canvas/geometry";
 import { MapView } from "./canvas/map";
+import {
+  fallbackLevel,
+  levelPath,
+  levelValid,
+  restoreLevel,
+} from "./canvas/place";
 import type { Level } from "./canvas/use-camera";
 import { Tool } from "./components/tool";
 import { Button } from "./components/ui/button";
@@ -60,6 +75,13 @@ function Board({
   const [error, setError] = useState("");
   const [selected, select] = useState<string>();
   const [level, setLevel] = useState<Level>({});
+  const [placeReady, setPlaceReady] = useState(false);
+  const [savedPlace, setSavedPlace] = useState<PlaceState>();
+  const [ready, setReady] = useState(false);
+  const levelRef = useRef(level);
+  levelRef.current = level;
+  const restored = useRef(false);
+  const placeClock = useRef(0);
   const [sample, choose] = useState<Template>();
   const [fitRequest, fitAll] = useState(0);
   const [renaming, setRenaming] = useState<string>();
@@ -72,6 +94,47 @@ function Board({
     (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
     [],
   );
+  const rpc = useRpc<typeof rpcContract>();
+  const recordPlace = useCallback(
+    (to: Level, view: Camera | null) => {
+      if (!restored.current) return;
+      const at = Math.max(Date.now(), placeClock.current + 1);
+      placeClock.current = at;
+      void rpc
+        .call("savePlace", {
+          thread: threadId,
+          board,
+          place: {
+            path: levelPath(to),
+            view: view ? { x: view.x, y: view.y, k: view.k } : null,
+            at,
+          },
+        })
+        .catch(report);
+    },
+    [board, report, rpc, threadId],
+  );
+  useEffect(() => {
+    let active = true;
+    setPlaceReady(false);
+    void rpc.call("place", { thread: threadId, board }).then(
+      (saved) => {
+        if (!active) return;
+        setSavedPlace(saved);
+        placeClock.current = Math.max(placeClock.current, saved.at);
+        setPlaceReady(true);
+      },
+      (failure) => {
+        if (!active) return;
+        setSavedPlace(undefined);
+        setPlaceReady(true);
+        report(failure);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [board, report, rpc, threadId]);
   const currentMap = maps.find((m) => m.id === board);
   const speech = useSpeech(report, trace.emit);
   const voice = useVoice(
@@ -112,8 +175,31 @@ function Board({
       },
     });
   }, [call.canvas, board, scene]);
-
-  const rpc = useRpc<typeof rpcContract>();
+  useEffect(() => {
+    if (!scene || !placeReady || restored.current) return;
+    restored.current = true;
+    if (!savedPlace) {
+      setReady(true);
+      return;
+    }
+    const result = restoreLevel(scene, savedPlace);
+    setLevel(result.level);
+    setReady(true);
+    if (result.fellBack)
+      report(
+        "The saved level was removed. Returned to the nearest available level.",
+      );
+  }, [placeReady, report, savedPlace, scene]);
+  useEffect(() => {
+    if (!scene || !ready) return;
+    if (levelValid(scene, level)) return;
+    const next = fallbackLevel(scene, level);
+    setLevel(next);
+    report(
+      "The open level was removed. Returned to the nearest available level.",
+    );
+    recordPlace(next, null);
+  }, [level, ready, recordPlace, report, scene]);
   const base = scene ?? empty;
   const view = useMemo(
     () => mapView(base, level.id, widgets),
@@ -177,7 +263,7 @@ function Board({
     };
     if (await send({ rev: scene.rev, nodes: [next] })) choose(undefined);
   }
-  function navigate(to: Level) {
+  function navigate(to: Level, explicit = true) {
     trace.emit?.("navigate", { target: to.id ?? "root", from: level.id });
     select(undefined);
     setLevel({
@@ -185,14 +271,7 @@ function Board({
       direction: to === level.back ? "out" : "in",
       changedAt: performance.now(),
     });
-  }
-  // An agent may delete the open branch or move it under a different parent.
-  if (
-    level.id &&
-    scene &&
-    (!parent || parent.parent !== level.back?.id || !children.length)
-  ) {
-    setLevel(level.back ?? {});
+    if (explicit) recordPlace(to, to.view ?? null);
   }
   function dictate() {
     if (speech.enabled) window.speechSynthesis.cancel();
@@ -383,7 +462,7 @@ function Board({
         />
       </div>
       <div className="flux-stage">
-        {scene && (
+        {scene && ready && (
           <MapView
             workers={work.workers}
             showWork={work.show}
@@ -400,6 +479,7 @@ function Board({
             key={level.id ?? ""}
             level={level}
             navigate={navigate}
+            onPlace={(next) => recordPlace(levelRef.current, next)}
             s={base}
             svg={svg}
             play={play && visible}
@@ -412,6 +492,7 @@ function Board({
           />
         )}
         {scene &&
+          ready &&
           !base.nodes.length &&
           !sample &&
           !call.canvas &&
