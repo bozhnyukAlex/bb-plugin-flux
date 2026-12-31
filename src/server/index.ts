@@ -55,7 +55,11 @@ export const rpcContract = defineRpcContract({
   removeTemplate: { input: customId, output: z.null() },
   layout: { input: plan, output: positions },
   read: {
-    input: z.strictObject({ thread, board: thread }),
+    input: z.strictObject({
+      thread,
+      board: thread,
+      visit: z.string().min(1).optional(),
+    }),
     output: board,
   },
   patch: {
@@ -391,8 +395,9 @@ export default function plugin(
       return null;
     },
     layout: async (input) => place(input),
-    read: async ({ thread: caller, board: boardId }) => {
+    read: async ({ thread: caller, board: boardId, visit }) => {
       await boards.authorize(caller, boardId);
+      boards.rememberVisitHead(boardId, visit);
       return state(boardId);
     },
     changes: async ({ thread: caller, board: boardId, before }) => {

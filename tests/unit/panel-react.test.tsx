@@ -11986,3 +11986,178 @@ test("a delayed summary keeps the shown workspace event boundary without confirm
     await host.harness.lifecycle.dispose();
   }
 });
+
+test.each(["place-delayed", "visit-delayed", "both-delayed"] as const)(
+  "first visit keeps its opening snapshot when Workspace is shown before delayed opening calls (%s)",
+  async (order) => {
+    vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
+    const host = createFakePluginHost({
+      pluginId: "flux",
+      agentSkillIds: ["flux"],
+      sdk: threadSdk(),
+    });
+    plugin(host.bb);
+    const rpc = host.harness.behavior.callRpc;
+    const publish = host.bb.realtime.publish.bind(host.bb.realtime);
+    host.bb.realtime.publish = (channel: string, payload: unknown) => {
+      publish(channel, payload);
+      for (const listener of [...(hoisted.realtime.get(channel) ?? [])])
+        listener(payload);
+    };
+    let releasePlace!: () => void;
+    let releaseVisit!: () => void;
+    let releaseMark!: () => void;
+    let second:
+      | { cleanup: () => Promise<void>; container: import("../dom").DomElement }
+      | undefined;
+    try {
+      const A = await createMap(host.harness, "t1", "Auth");
+      await rpc("openBoard", { thread: "t1", board: A.id });
+      let placeArrived!: () => void;
+      let visitArrived!: () => void;
+      let markArrived!: () => void;
+      releasePlace = () => {};
+      releaseVisit = () => {};
+      releaseMark = () => {};
+      const placeGate = new Promise<void>((resolve) => {
+        releasePlace = resolve;
+      });
+      const visitGate = new Promise<void>((resolve) => {
+        releaseVisit = resolve;
+      });
+      const markGate = new Promise<void>((resolve) => {
+        releaseMark = resolve;
+      });
+      const placeStarted = new Promise<void>((resolve) => {
+        placeArrived = resolve;
+      });
+      const visitStarted = new Promise<void>((resolve) => {
+        visitArrived = resolve;
+      });
+      const markStarted = new Promise<void>((resolve) => {
+        markArrived = resolve;
+      });
+      let held = 0;
+      let heldDone = 0;
+      let holdPlace = order !== "visit-delayed";
+      let holdVisit = order !== "place-delayed";
+      let holdMark = true;
+      const done = () => {
+        heldDone++;
+      };
+      hoisted.rpc.call = vi.fn(async (method: string, input: unknown) => {
+        const args = input as { thread?: string };
+        if (method === "place" && args.thread === "t1" && holdPlace) {
+          holdPlace = false;
+          held++;
+          placeArrived();
+          await placeGate;
+          const result = await rpc(method, input);
+          done();
+          return result;
+        }
+        if (method === "visitBoard" && args.thread === "t1" && holdVisit) {
+          holdVisit = false;
+          held++;
+          visitArrived();
+          await visitGate;
+          const result = await rpc(method, input);
+          done();
+          return result;
+        }
+        if (method === "markBoardSeen" && args.thread === "t1" && holdMark) {
+          holdMark = false;
+          markArrived();
+          await markGate;
+        }
+        return rpc(method, input);
+      });
+      const { default: Panel } = await import("../../src/app/panel");
+      const first = await mount(createElement(Panel, { threadId: "t1" }));
+      if (holdPlace) {
+        await placeStarted;
+      } else {
+        await vi.waitFor(() =>
+          expect(
+            first.container.querySelector('[aria-label="Tasks and memory"]'),
+          ).toBeTruthy(),
+        );
+      }
+      if (holdVisit) await visitStarted;
+      await vi.waitFor(() =>
+        expect(
+          first.container.querySelector('[aria-label="Tasks and memory"]'),
+        ).toBeTruthy(),
+      );
+      await clickLabel(first.container, "Tasks and memory");
+      await vi.waitFor(() =>
+        expect(first.container.textContent).toContain("Memory 0"),
+      );
+      await first.cleanup();
+      await markStarted;
+      await rpc("remember", {
+        thread: "t1",
+        board: A.id,
+        entry: {
+          title: "Late material",
+          body: "Saved after the shown empty workspace",
+          source: "synthetic",
+          targets: [],
+        },
+      });
+      await rpc("patch", {
+        thread: "t1",
+        board: A.id,
+        edit: {
+          rev: 0,
+          nodes: [
+            {
+              id: "late",
+              kind: "service",
+              title: "Late",
+              color: "mint",
+              x: 0,
+              y: 0,
+            },
+          ],
+        },
+      });
+      releasePlace();
+      releaseVisit();
+      await vi.waitFor(() => expect(heldDone).toBe(held));
+      releaseMark();
+      const db = host.bb.storage.database();
+      await vi.waitFor(() =>
+        expect(
+          db
+            .prepare("SELECT rev,event FROM board_visits WHERE board=?")
+            .get(A.id),
+        ).toEqual({ rev: 0, event: 0 }),
+      );
+      await rpc("openBoard", { thread: "t2", board: A.id });
+      second = await mount(createElement(Panel, { threadId: "t2" }));
+      await vi.waitFor(() => {
+        const text =
+          second!.container.querySelector(".flux-visit")?.textContent ?? "";
+        expect(text).toContain("1 component added");
+        expect(text).toContain("1 new material");
+        expect(text).not.toContain("2 new materials");
+      });
+      await vi.waitFor(() =>
+        expect(
+          db
+            .prepare("SELECT rev,event FROM board_visits WHERE board=?")
+            .get(A.id),
+        ).toEqual({ rev: 1, event: 1 }),
+      );
+      await second.cleanup();
+      second = undefined;
+    } finally {
+      releasePlace();
+      releaseVisit();
+      releaseMark();
+      await second?.cleanup();
+      await host.harness.lifecycle.dispose();
+    }
+  },
+);

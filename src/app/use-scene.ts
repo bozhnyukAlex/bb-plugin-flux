@@ -35,6 +35,7 @@ type SceneOptions = {
   panel: string;
   generation: number;
   visible: boolean;
+  visit?: string;
   captureGate?: RefObject<boolean>;
   svg: RefObject<SVGSVGElement | null>;
   onSay?: (text: string) => void;
@@ -57,6 +58,7 @@ export function useScene({
   panel,
   generation,
   visible,
+  visit,
   captureGate,
   svg,
   onSay,
@@ -91,6 +93,7 @@ export function useScene({
       const result = await rpc.call("read", {
         thread: threadId,
         board: requested,
+        ...(visit ? { visit } : {}),
       });
       if (activeBoard.current === requested) setReadFailed(false);
       accept(result, requested);
@@ -99,7 +102,7 @@ export function useScene({
       if (activeBoard.current === requested) setReadFailed(true);
       throw error;
     }
-  }, [accept, rpc, threadId, boardId]);
+  }, [accept, rpc, threadId, boardId, visit]);
   useEffect(() => {
     setReadFailed(false);
     setScene((old) => (old && old.boardId !== boardId ? undefined : old));

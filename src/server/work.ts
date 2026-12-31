@@ -128,7 +128,11 @@ export const workContract = {
   },
   tasks: { input: taskRequest, output: taskResult },
   workspace: {
-    input: z.strictObject({ thread, board: thread }),
+    input: z.strictObject({
+      thread,
+      board: thread,
+      visit: z.string().min(1).optional(),
+    }),
     output: workspace,
   },
   candidates: {
@@ -663,8 +667,10 @@ export function createWork(
       workspace: async ({
         thread,
         board,
+        visit,
       }: z.infer<typeof workContract.workspace.input>) => {
         await boards.authorize(thread, board);
+        boards.rememberVisitHead(board, visit);
         const result = await activity(board);
         return { ...result, event: boards.latestEvent(board) };
       },

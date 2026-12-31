@@ -109,6 +109,7 @@ function Board({
     panel,
     generation,
     visible,
+    visit: visitToken,
     captureGate,
     svg,
     emit: trace.emit,
@@ -205,6 +206,7 @@ function Board({
     ink,
     workspaceShown: !sample,
     onWorkspaceShown: visit.confirmWorkspace,
+    visit: visitToken,
   });
   async function insert() {
     if (!scene || !sample) return;

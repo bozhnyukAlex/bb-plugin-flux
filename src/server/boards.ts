@@ -462,25 +462,25 @@ export function createBoards(
     if (!result.success) throw Error("Saved map place is invalid.");
     return { boardId: board, ...result.data };
   }
+  function rememberVisitHead(board: string, visit?: string) {
+    if (!visit) return;
+    const prior = db
+      .prepare<[string], { rev: number; event: number }>(
+        "SELECT rev,event FROM board_visits WHERE board=?",
+      )
+      .get(board);
+    if (prior) return;
+    // The first server-observed opening snapshot for this visit is immutable.
+    db.prepare("INSERT OR IGNORE INTO board_meta(key,value) VALUES(?,?)").run(
+      "visit_pending:" + board + ":" + visit,
+      JSON.stringify(head(board)),
+    );
+  }
   async function place(thread: string, board: string, visit?: string) {
     await authorize(thread, board);
     return db.transaction(() => {
       assertAlive(board);
-      const prior = db
-        .prepare<[string], { rev: number; event: number }>(
-          "SELECT rev,event FROM board_visits WHERE board=?",
-        )
-        .get(board);
-      if (!prior && visit) {
-        // Capture this visit's opening head before later changes; the first
-        // confirmation combines it with what that visit actually displayed.
-        db.prepare(
-          "INSERT OR REPLACE INTO board_meta(key,value) VALUES(?,?)",
-        ).run(
-          "visit_pending:" + board + ":" + visit,
-          JSON.stringify(head(board)),
-        );
-      }
+      rememberVisitHead(board, visit);
       return readPlace(board);
     })();
   }
@@ -933,12 +933,11 @@ export function createBoards(
       if (!prior) {
         // Keep the initial head so a first panel that closes before its own
         // response still establishes the baseline without later changes.
-        db.prepare(
-          "INSERT OR IGNORE INTO board_meta(key,value) VALUES(?,?)",
-        ).run(
-          "visit_pending:" + board + ":" + (visit ?? thread),
-          JSON.stringify(to),
-        );
+        if (visit) rememberVisitHead(board, visit);
+        else
+          db.prepare(
+            "INSERT OR IGNORE INTO board_meta(key,value) VALUES(?,?)",
+          ).run("visit_pending:" + board + ":" + thread, JSON.stringify(to));
         // The first open reports no history from birth, and nothing advances
         // until the panel confirms that the state was actually shown.
         return { boardId: board, seen: null, head: to, summary: null };
@@ -1251,6 +1250,7 @@ export function createBoards(
     exclusive,
     event,
     visit,
+    rememberVisitHead,
     markSeen,
     latestEvent,
     recoverDeletions,

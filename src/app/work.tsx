@@ -38,6 +38,7 @@ type Props = {
   ink: ReturnType<typeof useAnnotations>;
   workspaceShown: boolean;
   onWorkspaceShown?: (event: number) => void;
+  visit?: string;
 };
 function statusOf(t: Activity) {
   if (t.status === "needs input" || t.status === "error") return t.status;
@@ -64,6 +65,7 @@ export function useWork({
   ink,
   workspaceShown,
   onWorkspaceShown,
+  visit,
 }: Props) {
   const rpc = useRpc<typeof rpcContract>();
   const connection = useRealtimeConnectionState();
@@ -74,7 +76,11 @@ export function useWork({
   const refresh = useCallback(async () => {
     const seq = ++serial.current;
     try {
-      const result = await rpc.call("workspace", { thread, board });
+      const result = await rpc.call("workspace", {
+        thread,
+        board,
+        ...(visit ? { visit } : {}),
+      });
       if (seq === serial.current) {
         set(result);
         fail("");
@@ -82,7 +88,7 @@ export function useWork({
     } catch (e) {
       if (seq === serial.current) fail(String(e));
     }
-  }, [thread, board, rpc]);
+  }, [thread, board, rpc, visit]);
   useEffect(() => {
     if (visible) void refresh();
   }, [visible, connection, refresh]);
