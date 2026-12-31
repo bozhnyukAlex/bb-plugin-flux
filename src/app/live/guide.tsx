@@ -80,6 +80,7 @@ type Options = {
   channel?: CanvasChannel;
   boardId: string;
   generation: number;
+  opening?: number;
   scene: Scene;
   widgets: ReturnType<typeof useWidgets>;
   camera: ReturnType<typeof useCamera>;
@@ -96,6 +97,7 @@ export function useGuide({
   channel,
   boardId,
   generation,
+  opening,
   scene,
   widgets,
   camera,
@@ -167,7 +169,13 @@ export function useGuide({
     if (!data) {
       channel.bind({
         key: boardId + ":unavailable",
-        context: { available: false, boardId, failed: false, generation },
+        context: {
+          available: false,
+          boardId,
+          failed: false,
+          generation,
+          ...(opening === undefined ? {} : { opening }),
+        },
         details: () => ({}),
         cancelCamera,
         pause: () => {},
@@ -187,6 +195,7 @@ export function useGuide({
       context: {
         boardId,
         generation,
+        ...(opening === undefined ? {} : { opening }),
         selected: selection ?? null,
         selectedDrawing: ink.panel?.focus ?? null,
         level: level.id ?? null,

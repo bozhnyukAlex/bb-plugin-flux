@@ -904,7 +904,12 @@ async function w4View(
     JSON.stringify({
       type: "view",
       version,
-      text: JSON.stringify({ boardId, sceneRevision: 1, ...extra }),
+      text: JSON.stringify({
+        boardId,
+        sceneRevision: 1,
+        opening: 0,
+        ...extra,
+      }),
     }),
   );
 }
@@ -2517,6 +2522,7 @@ test("voice switch never reports success for a loading placeholder or a stale ge
           boardId: B.id,
           available: false,
           generation: 1,
+          opening: 0,
         }),
       }),
     );

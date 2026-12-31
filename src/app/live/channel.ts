@@ -168,7 +168,12 @@ export class CanvasChannel {
 
   bind(view: View) {
     if (this.closed) return;
-    const moved = this.view?.key !== view.key;
+    const previousOpening = this.view?.context.opening;
+    const nextOpening = view.context.opening;
+    const openingChanged =
+      previousOpening !== nextOpening &&
+      (typeof previousOpening === "number" || typeof nextOpening === "number");
+    const moved = this.view?.key !== view.key || openingChanged;
     const previousBoard = this.view?.context.boardId;
     const nextBoard = view.context.boardId;
     const boardChanged =
@@ -421,6 +426,15 @@ export class CanvasChannel {
         ? this.view.context.boardId
         : undefined;
     if (!viewBoard) throw Error("No visible map.");
+    const viewOpening =
+      typeof this.view.context.opening === "number"
+        ? this.view.context.opening
+        : undefined;
+    if (
+      request.fromOpening !== undefined &&
+      viewOpening !== request.fromOpening
+    )
+      throw Error("The view changed. Switch again from the current map.");
     const from = request.fromBoard ?? viewBoard;
     if (from !== viewBoard)
       throw Error("The view changed. Switch again from the current map.");
@@ -563,6 +577,15 @@ export class CanvasChannel {
         (viewBoard !== undefined && boardId !== viewBoard)
       )
         throw Error("Stale action. Inspect the new view.");
+      const viewOpening =
+        typeof this.view.context.opening === "number"
+          ? this.view.context.opening
+          : undefined;
+      if (
+        request.fromOpening !== undefined &&
+        viewOpening !== request.fromOpening
+      )
+        throw Error("The view changed. Switch again from the current map.");
       if (
         (command.action === "graph" || command.action === "marks") &&
         rev !== undefined &&

@@ -34,6 +34,7 @@ type Props = {
   threadId: string;
   boardId: string;
   generation: number;
+  opening?: number;
   visibleTab: boolean;
   highlight?: string[] | null;
   s: Scene;
@@ -61,6 +62,7 @@ export function MapView({
   threadId,
   boardId,
   generation,
+  opening,
   visibleTab,
   highlight,
   s,
@@ -127,6 +129,7 @@ export function MapView({
     channel,
     boardId,
     generation,
+    opening,
     scene: s,
     widgets,
     camera,

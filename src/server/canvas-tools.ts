@@ -243,6 +243,7 @@ export type SavedTools = {
     error?: string;
     currentBoard?: string | null;
     currentGeneration?: number;
+    currentOpening?: number;
   }>;
   switchLive?(input: { panel?: string; call?: string }): boolean;
   watchSwitch?(
@@ -298,17 +299,17 @@ export function canvasBridge(
   let panelBinding: number | undefined;
   let panelReady = false;
   let viewGeneration: number | undefined;
+  let viewOpening: number | undefined;
   let viewFailed = false;
   let utterance: Utterance | undefined;
-  const currentUtterance = (): Utterance => {
-    const opening =
-      panelBoard && mapOpening ? mapOpening(panelBoard) : undefined;
-    return {
-      board: panelBoard,
-      binding: viewGeneration,
-      ...(opening === undefined ? {} : { opening }),
-      version,
-    };
+  // Capture only what the panel actually confirmed. Missing fields stay
+  // explicitly unconfirmed and are never filled from a later view or binding.
+  const snapshotUtterance = (): Utterance => {
+    const snapshot: Utterance = { version };
+    if (panelBoard !== undefined) snapshot.board = panelBoard;
+    if (viewGeneration !== undefined) snapshot.binding = viewGeneration;
+    if (viewOpening !== undefined) snapshot.opening = viewOpening;
+    return snapshot;
   };
 
   const owns = (board?: string) =>
@@ -549,7 +550,7 @@ export function canvasBridge(
           else
             delegations.set(turn.delegation, {
               version,
-              utterance: turn.utterance ?? currentUtterance(),
+              utterance: turn.utterance ?? { version },
             });
           if (!parallel) turn.version = version;
         }
@@ -605,6 +606,9 @@ export function canvasBridge(
         id,
         version,
         boardId: panelBoard,
+        ...(turn.utterance?.opening === undefined
+          ? {}
+          : { fromOpening: turn.utterance.opening }),
         ...(rev !== undefined ? { rev } : {}),
         command: args,
       });
@@ -715,24 +719,25 @@ export function canvasBridge(
       return "The visible Flux panel is unavailable.";
     const source = turn.utterance?.board;
     const expected = turn.utterance?.binding;
+    const opening = turn.utterance?.opening;
     if (!source || source !== panelBoard)
       return "The view changed. Switch again from the current map.";
     // The utterance keeps its own confirmed view generation; a later binding
     // of the same map never upgrades an older utterance.
-    if (expected !== viewGeneration)
+    if (
+      expected === undefined ||
+      viewGeneration === undefined ||
+      expected !== viewGeneration
+    )
       return "The view changed. Switch again from the current map.";
-    // A missing epoch at speech onset is not valid, and deleting a binding
-    // invalidates earlier openings even when the new binding starts again with
-    // the same map and generation. Never fill the epoch from a later state.
-    if (mapOpening) {
-      const opening = turn.utterance?.opening;
-      if (
-        opening === undefined ||
-        !panelBoard ||
-        mapOpening(panelBoard) !== opening
-      )
-        return "The view changed. Switch again from the current map.";
-    }
+    // The opening epoch belongs to the utterance snapshot. A missing or
+    // different server opening invalidates it even for the same map pair.
+    if (
+      opening === undefined ||
+      !panelBoard ||
+      (mapOpening && mapOpening(panelBoard) !== opening)
+    )
+      return "The view changed. Switch again from the current map.";
     return undefined;
   }
   function switchError(error: string): Result {
@@ -773,11 +778,10 @@ export function canvasBridge(
     )
       return "The view changed. Switch again from the current map.";
     if (
-      mapOpening &&
-      (turn.utterance?.opening === undefined ||
-        operation.opening === undefined ||
-        turn.utterance.opening !== operation.opening ||
-        mapOpening(operation.target) !== operation.opening)
+      turn.utterance?.opening === undefined ||
+      operation.opening === undefined ||
+      turn.utterance.opening !== operation.opening ||
+      (mapOpening && mapOpening(operation.target) !== operation.opening)
     )
       return "The view changed. Switch again from the current map.";
     if (panelBoard !== operation.target || !panelReady)
@@ -816,7 +820,7 @@ export function canvasBridge(
     if (turn.delegation) {
       const delegation = delegations.get(turn.delegation) ?? {
         version: turn.version,
-        utterance: turn.utterance ?? currentUtterance(),
+        utterance: turn.utterance ?? { version },
       };
       delegation.version = version;
       delegation.switched = {
@@ -846,16 +850,15 @@ export function canvasBridge(
       return switchError(
         "Open a Flux map in a visible panel before switching.",
       );
-    const source = turn.utterance!.board!;
-    const expected = turn.utterance!.binding;
-    const generation = expected ?? 0;
-    const opening = turn.utterance!.opening;
-    const switching = {
-      target: destination,
-      source,
-      generation,
-      ...(opening === undefined ? {} : { opening }),
-    };
+    const source = turn.utterance?.board;
+    const expected = turn.utterance?.binding;
+    const opening = turn.utterance?.opening;
+    if (source === undefined || expected === undefined || opening === undefined)
+      return switchError(
+        "The view changed. Switch again from the current map.",
+      );
+    const generation = expected;
+    const switching = { target: destination, source, generation, opening };
     const started = performance.now();
     return (async () => {
       try {
@@ -863,7 +866,7 @@ export function canvasBridge(
           boardId: destination,
           source,
           generation,
-          ...(opening === undefined ? {} : { opening }),
+          opening,
           panel,
           viewBoard: panelBoard,
           viewReady: panelReady,
@@ -897,7 +900,7 @@ export function canvasBridge(
           boardId: destination,
           source,
           generation,
-          ...(opening === undefined ? {} : { opening }),
+          opening,
           panel,
           call: voiceCall,
         });
@@ -1105,7 +1108,8 @@ export function canvasBridge(
             version,
             boardId: destination,
             fromBoard: source,
-            ...(expected !== undefined ? { fromGeneration: expected } : {}),
+            fromGeneration: generation,
+            fromOpening: opening,
             ...(voiceCall ? { callId: voiceCall } : {}),
             command: op,
           });
@@ -1373,6 +1377,12 @@ export function canvasBridge(
               typeof parsed.generation === "number"
                 ? parsed.generation
                 : undefined;
+            viewOpening =
+              typeof parsed.opening === "number" &&
+              Number.isSafeInteger(parsed.opening) &&
+              parsed.opening >= 0
+                ? parsed.opening
+                : undefined;
             viewFailed = parsed.failed === true;
           }
           viewBoard = panelBoard;
@@ -1487,21 +1497,15 @@ export function canvasBridge(
       ) {
         delegations.set(outer.delegation.id, {
           version,
-          utterance: utterance ? { ...utterance } : currentUtterance(),
+          utterance: utterance ? { ...utterance } : { version },
         });
         emit?.("model.delegated", { delegation: outer.delegation.id, version });
       }
       const e = live ? outer.event : outer;
       if (outer.type === "input_audio_buffer.speech_started") {
-        if (panelBoard) {
-          const opening = mapOpening ? mapOpening(panelBoard) : undefined;
-          utterance = {
-            board: panelBoard,
-            binding: viewGeneration,
-            ...(opening === undefined ? {} : { opening }),
-            version,
-          };
-        }
+        // Speech always fixes its own immutable source snapshot, including an
+        // explicit unconfirmed opening before the first view or while lagging.
+        utterance = snapshotUtterance();
         const ownedPending = [...pending.entries()]
           .filter(([pendingId, entry]) =>
             owns(entry.board ?? commandBoards.get(pendingId) ?? panelBoard),
@@ -1546,8 +1550,7 @@ export function canvasBridge(
         const delegation = live ? delegations.get(id) : undefined;
         const turnVersion = delegation?.version ?? version;
         const turnUtterance =
-          delegation?.utterance ??
-          (utterance ? { ...utterance } : currentUtterance());
+          delegation?.utterance ?? (utterance ? { ...utterance } : { version });
         if (live && !delegation)
           delegations.set(id, {
             version: turnVersion,

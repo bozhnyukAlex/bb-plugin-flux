@@ -44,6 +44,7 @@ type BoardProps = {
   board: string;
   panel: string;
   generation: number;
+  opening?: number;
   intent: number;
   maps: BoardCard[];
   trace: ReturnType<typeof useTrace>;
@@ -63,6 +64,7 @@ function Board({
   board,
   panel,
   generation,
+  opening,
   intent,
   maps,
   trace,
@@ -150,7 +152,13 @@ function Board({
     if (scene && !failed) return;
     channel.bind({
       key: board + ":unavailable",
-      context: { available: false, boardId: board, failed, generation },
+      context: {
+        available: false,
+        boardId: board,
+        failed,
+        generation,
+        ...(opening === undefined ? {} : { opening }),
+      },
       details: () => ({}),
       cancelCamera: () => {},
       pause: () => {},
@@ -159,7 +167,7 @@ function Board({
         throw Error("Map unavailable.");
       },
     });
-  }, [call.canvas, board, scene, blocked, readFailed, generation]);
+  }, [call.canvas, board, scene, blocked, readFailed, generation, opening]);
   const viewKey = board + ":" + (level.id ?? "");
   const onViewReady = useCallback(
     (isReady: boolean) => setViewReadyKey(isReady ? viewKey : undefined),
@@ -522,6 +530,7 @@ function Board({
             threadId={threadId}
             boardId={board}
             generation={generation}
+            opening={opening}
             visibleTab={visible}
             highlight={highlighted}
             key={level.id ?? ""}
@@ -706,6 +715,7 @@ function Source({ threadId }: { threadId: string }) {
   const {
     panel,
     generation,
+    opening,
     intent,
     board,
     maps,
@@ -760,6 +770,7 @@ function Source({ threadId }: { threadId: string }) {
       board={board}
       panel={panel}
       generation={generation}
+      opening={opening}
       intent={intent}
       maps={maps}
       trace={trace}

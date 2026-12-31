@@ -533,9 +533,12 @@ export function createBoards(
     }
     // Return the state read together with confirmation so activation and the
     // snapshot cannot be separated by an older in-flight selection.
+    const board = selected(thread);
+    const opening = bindingEpoch(thread);
     return {
-      board: selected(thread),
+      board,
       generation: bindingGeneration(thread),
+      ...(board !== null && opening !== undefined ? { opening } : {}),
       lease,
       boards: projectCards(p, thread, lease),
     };
@@ -613,11 +616,13 @@ export function createBoards(
           existing.call === guard.call &&
           existing.from === guard.from &&
           existing.generation === guard.generation;
-        // A rejected duplicate never touches the owner's operation: only the
-        // operation registered by its own command (ticket 0) may fail here.
+        // Only the operation registered by its own command (ticket 0) may
+        // fail here; an unknown ID is never created or filled from this RPC.
         if (
-          !existing ||
-          (existing.status === "reserved" && existing.ticket === 0 && same)
+          existing &&
+          existing.status === "reserved" &&
+          existing.ticket === 0 &&
+          same
         ) {
           voiceOperations.set(key, {
             thread,
@@ -626,7 +631,10 @@ export function createBoards(
             id: guard.id,
             from: guard.from,
             generation: guard.generation,
-            ...(existing?.target === undefined
+            ...(existing.opening === undefined
+              ? {}
+              : { opening: existing.opening }),
+            ...(existing.target === undefined
               ? {}
               : { target: existing.target }),
             ticket: 0,
@@ -648,10 +656,13 @@ export function createBoards(
       if (manualPending(thread))
         return stale("The view changed. Switch again from the current map.");
       const existing = voiceOperations.get(operationKey(thread, guard.id));
+      // Only switchBegin registers a voice operation. An unknown ID is refused
+      // without creating or filling it.
+      if (!existing) return stale();
       // Only the initial reservation of a registered operation may issue a
       // ticket. A duplicate of an active or finished operation leaves its
       // owner and ticket untouched instead of revoking them.
-      if (existing && (existing.status !== "reserved" || existing.ticket !== 0))
+      if (existing.status !== "reserved" || existing.ticket !== 0)
         return stale();
       if (
         existing &&
@@ -714,8 +725,7 @@ export function createBoards(
       operation: operationId,
     });
     if (guard && panel) {
-      const existing = voiceOperations.get(operationKey(thread, guard.id));
-      const opening = existing?.opening ?? bindingEpoch(thread);
+      const existing = voiceOperations.get(operationKey(thread, guard.id))!;
       voiceOperations.set(operationKey(thread, guard.id), {
         thread,
         panel,
@@ -723,10 +733,12 @@ export function createBoards(
         id: guard.id,
         from: guard.from,
         generation: guard.generation,
-        ...(existing?.target === undefined ? {} : { target: existing.target }),
+        ...(existing.target === undefined ? {} : { target: existing.target }),
         ticket,
         status: "reserved",
-        ...(opening === undefined ? {} : { opening }),
+        ...(existing.opening === undefined
+          ? {}
+          : { opening: existing.opening }),
       });
       notifyOperation(thread, guard.id);
     }
@@ -1027,6 +1039,7 @@ export function createBoards(
     selected: string | null,
     generation = 0,
     lease = 0,
+    opening?: number,
   ): BoardInfo | undefined {
     const r = row(id);
     if (!r) return;
@@ -1036,6 +1049,7 @@ export function createBoards(
       archived: !!r.archived,
       selected: selected === r.id,
       generation,
+      ...(opening === undefined ? {} : { opening }),
       lease,
       createdAt: r.created,
       lastActivity: r.last_activity,
@@ -1046,8 +1060,9 @@ export function createBoards(
     selected: string | null,
     generation: number,
     lease: number,
+    opening?: number,
   ): BoardCard | undefined {
-    const item = info(id, selected, generation, lease);
+    const item = info(id, selected, generation, lease, opening);
     return item ? { ...item, thumbnail: thumbnail(id) } : undefined;
   }
   function selected(thread: string): string | null {
@@ -1187,8 +1202,17 @@ export function createBoards(
   ): BoardInfo[] {
     const current = selected(selectedThread);
     const generation = bindingGeneration(selectedThread);
+    const opening = bindingEpoch(selectedThread);
     return boardIds(p)
-      .map((r) => info(r.id, current, generation, lease))
+      .map((r) =>
+        info(
+          r.id,
+          current,
+          generation,
+          lease,
+          r.id === current ? opening : undefined,
+        ),
+      )
       .filter((item): item is BoardInfo => !!item);
   }
   function projectCards(
@@ -1198,8 +1222,17 @@ export function createBoards(
   ): BoardCard[] {
     const current = selected(selectedThread);
     const generation = bindingGeneration(selectedThread);
+    const opening = bindingEpoch(selectedThread);
     return boardIds(p)
-      .map((r) => card(r.id, current, generation, lease))
+      .map((r) =>
+        card(
+          r.id,
+          current,
+          generation,
+          lease,
+          r.id === current ? opening : undefined,
+        ),
+      )
       .filter((item): item is BoardCard => !!item);
   }
   async function listProject(p: string, selectedThread: string, lease = 0) {
@@ -1303,6 +1336,7 @@ export function createBoards(
     error?: string;
     currentBoard?: string | null;
     currentGeneration?: number;
+    currentOpening?: number;
   }> {
     const operation = voiceOperations.get(operationKey(thread, input.id));
     if (
@@ -1320,6 +1354,11 @@ export function createBoards(
     const identity = {
       from: operation.from,
       sourceGeneration: operation.generation,
+    };
+    const current = {
+      currentBoard,
+      currentGeneration,
+      ...(currentOpening === undefined ? {} : { currentOpening }),
     };
     if (operation.status === "applied") {
       if (operation.target !== input.boardId)
@@ -1344,8 +1383,7 @@ export function createBoards(
             : { board: operation.target }),
           generation: currentGeneration,
           error: "The view changed. Switch again from the current map.",
-          currentBoard,
-          currentGeneration,
+          ...current,
         };
       }
       return {
@@ -1359,8 +1397,7 @@ export function createBoards(
           ? {}
           : { archived: operation.archived }),
         ...(operation.name === undefined ? {} : { name: operation.name }),
-        currentBoard,
-        currentGeneration,
+        ...current,
       };
     }
     if (operation.status === "failed") {
@@ -1372,8 +1409,7 @@ export function createBoards(
         ...(operation.target === undefined ? {} : { board: operation.target }),
         generation: currentGeneration,
         ...(operation.error === undefined ? {} : { error: operation.error }),
-        currentBoard,
-        currentGeneration,
+        ...current,
       };
     }
     if (operation.target !== undefined && operation.target !== input.boardId)
@@ -1393,8 +1429,7 @@ export function createBoards(
         ...(operation.target === undefined ? {} : { board: operation.target }),
         generation: currentGeneration,
         error: "The view changed. Switch again from the current map.",
-        currentBoard,
-        currentGeneration,
+        ...current,
       };
     }
     return {
@@ -1409,8 +1444,7 @@ export function createBoards(
         : { archived: operation.archived }),
       ...(operation.name === undefined ? {} : { name: operation.name }),
       ...(operation.error === undefined ? {} : { error: operation.error }),
-      currentBoard,
-      currentGeneration,
+      ...current,
     };
   }
   async function panelState(
@@ -1422,10 +1456,14 @@ export function createBoards(
     noteGeneration(thread, panel, generation);
     await chain;
     const p = await project(thread);
-    // Snapshot board, generation, lease and list without another async gap.
+    // Snapshot board, generation, opening, lease and list without another
+    // async gap so the panel echoes exactly the server opening identity.
+    const board = selected(thread);
+    const opening = bindingEpoch(thread);
     return {
-      board: selected(thread),
+      board,
       generation: bindingGeneration(thread),
+      ...(board !== null && opening !== undefined ? { opening } : {}),
       lease,
       boards: projectCards(p, thread, lease),
     };
@@ -1476,11 +1514,13 @@ export function createBoards(
       publish(p);
       publishList();
       notifyThreadOperations(thread);
+      const currentBoard = selected(thread) === id ? id : null;
       return info(
         id,
-        selected(thread) === id ? id : null,
+        currentBoard,
         bindingGeneration(thread),
         lease ?? activeLease(thread),
+        currentBoard === id ? bindingEpoch(thread) : undefined,
       )!;
     } finally {
       endSwitch(thread, request?.panel);
@@ -1503,28 +1543,12 @@ export function createBoards(
     request?: PanelRequest,
   ) {
     const guard = request?.guard;
-    let operation =
+    const operation =
       guard && request?.panel
         ? voiceOperations.get(operationKey(thread, guard.id))
         : undefined;
-    if (
-      !operation &&
-      guard &&
-      request?.panel &&
-      request?.ticket === undefined
-    ) {
-      operation = {
-        thread,
-        panel: request.panel,
-        call: guard.call,
-        id: guard.id,
-        from: guard.from,
-        generation: guard.generation,
-        ticket: 0,
-        status: "reserved" as const,
-      };
-      voiceOperations.set(operationKey(thread, guard.id), operation);
-    }
+    if (guard && request?.panel && !operation)
+      throw Error("The view changed. Switch again from the current map.");
     if (guard && operation && request?.panel) {
       if (
         operation.thread !== thread ||
@@ -1613,11 +1637,13 @@ export function createBoards(
           linked.id,
           "The view changed. Switch again from the current map.",
         );
+      const currentBoard = applied && selected(thread) === board ? board : null;
       return info(
         board,
-        applied && selected(thread) === board ? board : null,
+        currentBoard,
         bindingGeneration(thread),
         lease ?? activeLease(thread),
+        currentBoard === board ? bindingEpoch(thread) : undefined,
       )!;
     } catch (error) {
       const linked = currentOperation();
@@ -1958,13 +1984,14 @@ export function createBoards(
       // Epochs change only after the transaction committed, before any
       // publication or waiting-operation notification.
       for (const { thread: boundThread } of bound) bumpEpoch(boundThread);
+      // Deletion invalidates every thread bound to the map. Notify waiting
+      // operations immediately after the epochs change, before cleanup or
+      // publication can throw or trigger another subscriber.
+      const affected = new Set([thread, ...bound.map(({ thread: t }) => t)]);
+      for (const boundThread of affected) notifyThreadOperations(boundThread);
       cleanDeletion(board);
       publish(p);
       publishList();
-      // Deletion invalidates every thread bound to the map, so each affected
-      // thread's waiting operations must observe the new epoch.
-      const affected = new Set([thread, ...bound.map(({ thread: t }) => t)]);
-      for (const boundThread of affected) notifyThreadOperations(boundThread);
     });
     const running = task.catch(() => {});
     deletions.set(board, running);

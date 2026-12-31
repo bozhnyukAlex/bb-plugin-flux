@@ -30,6 +30,7 @@ import type { Log } from "./trace";
 const panelSnapshot = z.strictObject({
   board: thread.nullable(),
   generation: z.number().int().nonnegative(),
+  opening: z.number().int().nonnegative().optional(),
   lease: z.number().int().nonnegative(),
   boards: z.array(boardCard),
 });
@@ -91,6 +92,7 @@ export const workContract = {
       error: z.string().optional(),
       currentBoard: thread.nullable().optional(),
       currentGeneration: z.number().int().nonnegative().optional(),
+      currentOpening: z.number().int().nonnegative().optional(),
     }),
   },
   boardState: {

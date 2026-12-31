@@ -1454,7 +1454,12 @@ test.each([true, false])(
       );
     bridge.view(
       1,
-      JSON.stringify({ boardId: "A", sceneRevision: 1, generation: 0 }),
+      JSON.stringify({
+        boardId: "A",
+        sceneRevision: 1,
+        generation: 0,
+        opening: 0,
+      }),
     );
     bridge.event({ type: "input_audio_buffer.speech_started" });
     if (live)
@@ -1472,6 +1477,7 @@ test.each([true, false])(
         boardId: "B",
         source: "A",
         generation: 0,
+        opening: 0,
         panel: "panel-1",
         viewBoard: "A",
         viewReady: true,
@@ -1484,13 +1490,19 @@ test.each([true, false])(
       version: 1,
       fromBoard: "A",
       fromGeneration: 0,
+      fromOpening: 0,
       callId: "call-1",
       command: { action: "switch", targets: [], option: "" },
     });
     binding = 1;
     bridge.view(
       2,
-      JSON.stringify({ boardId: "B", sceneRevision: 1, generation: 1 }),
+      JSON.stringify({
+        boardId: "B",
+        sceneRevision: 1,
+        generation: 1,
+        opening: 0,
+      }),
     );
     bridge.result(
       send.mock.calls[0][0].id,
@@ -1508,12 +1520,22 @@ test.each([true, false])(
     binding = 2;
     bridge.view(
       3,
-      JSON.stringify({ boardId: "C", sceneRevision: 1, generation: 2 }),
+      JSON.stringify({
+        boardId: "C",
+        sceneRevision: 1,
+        generation: 2,
+        opening: 1,
+      }),
     );
     binding = 3;
     bridge.view(
       4,
-      JSON.stringify({ boardId: "A", sceneRevision: 1, generation: 3 }),
+      JSON.stringify({
+        boardId: "A",
+        sceneRevision: 1,
+        generation: 3,
+        opening: 2,
+      }),
     );
     bridge.view(5, "");
     event("response.created", { response: { id: "r2" } }, "delegation");
@@ -1542,6 +1564,7 @@ test.each([true, false])(
       boardId: "B",
       source: "A",
       generation: 3,
+      opening: 2,
       call: "call-1",
     });
     bridge.close();
@@ -1603,7 +1626,12 @@ test.each([true, false])(
       };
       bridge.view(
         1,
-        JSON.stringify({ boardId: "A", sceneRevision: 1, generation: 0 }),
+        JSON.stringify({
+          boardId: "A",
+          sceneRevision: 1,
+          generation: 0,
+          opening: 0,
+        }),
       );
       bridge.event({ type: "input_audio_buffer.speech_started" });
       if (live)
@@ -1774,7 +1802,7 @@ test.each([true, false])(
       () => 1,
       "call-1",
     );
-    bridge.view(1, JSON.stringify({ boardId: "A", generation: 0 }));
+    bridge.view(1, JSON.stringify({ boardId: "A", generation: 0, opening: 0 }));
     bridge.event({ type: "input_audio_buffer.speech_started" });
     if (live)
       bridge.event({
@@ -1812,7 +1840,7 @@ test.each([true, false])(
     const command = send.mock.calls[0][0] as { id: string };
     expect(statusCall).toBeGreaterThan(0);
     // The ready view and positive result arrive while the status RPC is pending.
-    bridge.view(2, JSON.stringify({ boardId: "B", generation: 1 }));
+    bridge.view(2, JSON.stringify({ boardId: "B", generation: 1, opening: 0 }));
     bridge.result(
       command.id,
       JSON.stringify({

@@ -17,6 +17,7 @@ type Rpc = ReturnType<typeof useRpc<typeof rpcContract>>;
 type BoardSnapshot = {
   board: string | null;
   generation: number;
+  opening?: number;
   lease?: number;
   boards: BoardCard[];
 };
@@ -31,6 +32,7 @@ type SwitchStatus = {
   error?: string;
   currentBoard?: string | null;
   currentGeneration?: number;
+  currentOpening?: number;
 };
 
 export function usePanelBoards(
@@ -41,6 +43,7 @@ export function usePanelBoards(
 ) {
   const [panel] = useState(() => crypto.randomUUID());
   const [generation, setGeneration] = useState(0);
+  const [opening, setOpening] = useState<number | undefined>(undefined);
   const attemptRef = useRef(0);
   const [intent, setIntent] = useState(0);
   const requestRef = useRef(0);
@@ -70,9 +73,11 @@ export function usePanelBoards(
       nextBoard: string | null,
       value: number | undefined,
       boards?: BoardCard[],
+      nextOpening?: number,
     ) => {
       if (typeof value !== "number") return false;
       setGeneration(value);
+      setOpening(typeof nextBoard === "string" ? nextOpening : undefined);
       setBoard(nextBoard);
       boardRef.current = nextBoard;
       if (typeof nextBoard === "string") addKnownBoard(nextBoard);
@@ -153,7 +158,12 @@ export function usePanelBoards(
       const result = await fetchConfirmed(intent);
       if (result.stale) return result.boards;
       const { confirmed } = result;
-      applySnapshot(confirmed.board, confirmed.generation, confirmed.boards);
+      applySnapshot(
+        confirmed.board,
+        confirmed.generation,
+        confirmed.boards,
+        confirmed.opening,
+      );
       return confirmed.boards;
     },
     [applySnapshot, fetchConfirmed, flushRevocations],
@@ -223,7 +233,12 @@ export function usePanelBoards(
     const result = await fetchConfirmed(intent);
     if (result.stale || requestRef.current !== request) return undefined;
     const { confirmed } = result;
-    applySnapshot(confirmed.board, confirmed.generation, confirmed.boards);
+    applySnapshot(
+      confirmed.board,
+      confirmed.generation,
+      confirmed.boards,
+      confirmed.opening,
+    );
     return confirmed;
   }
   async function reconcileBoard(request: number) {
@@ -313,7 +328,7 @@ export function usePanelBoards(
       status.generation !== undefined &&
       status.currentGeneration === status.generation
     ) {
-      applySnapshot(next, status.generation);
+      applySnapshot(next, status.generation, undefined, status.currentOpening);
       return {
         ok: true,
         board: next,
@@ -328,7 +343,12 @@ export function usePanelBoards(
       status.currentGeneration !== undefined &&
       (typeof status.currentBoard === "string" || status.currentBoard === null)
     )
-      applySnapshot(status.currentBoard, status.currentGeneration);
+      applySnapshot(
+        status.currentBoard,
+        status.currentGeneration,
+        undefined,
+        status.currentOpening,
+      );
     report(value);
     if (status?.status === "failed")
       return {
@@ -464,7 +484,12 @@ export function usePanelBoards(
             };
             return;
           }
-          applySnapshot(selected.id, selected.generation);
+          applySnapshot(
+            selected.id,
+            selected.generation,
+            undefined,
+            selected.opening,
+          );
           outcome = {
             ok: true,
             board: selected.id,
@@ -573,7 +598,12 @@ export function usePanelBoards(
             void reconcileBoard(request);
             return;
           }
-          applySnapshot(created.id, created.generation);
+          applySnapshot(
+            created.id,
+            created.generation,
+            undefined,
+            created.opening,
+          );
         },
       });
     } catch (value) {
@@ -626,6 +656,7 @@ export function usePanelBoards(
   return {
     panel,
     generation,
+    opening,
     intent,
     board,
     maps,
